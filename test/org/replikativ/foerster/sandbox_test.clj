@@ -10,7 +10,7 @@
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [sample observe]]
             [org.replikativ.foerster.sandbox :as sb]
-            [org.replikativ.foerster.runtime.async :refer [await-op]]
+            [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
             [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
 
 (def ^:private ns-maps (sb/namespaces {:world-policy :fresh :max-work 20000}))
@@ -68,7 +68,7 @@
 
 (deftest the-host-world-policy-is-every-method-s-default
   (let [seen (atom [])]
-    (with-redefs [infer/infer (fn [_ opts] (swap! seen conj opts) (task nil))]
+    (with-redefs [infer/infer-op (fn [_ opts] (swap! seen conj opts) (fn [resolve _] (resolve nil)))]
       (let [nss (sb/namespaces {:world-policy :fork})]
         (in-context #(do ((get-in nss ['infer 'run]) conjugate {:method :smc :particles 10})
                          ((get-in nss ['infer 'run]) conjugate {:method :nuts :iterations 10 :chains 1})))))
@@ -117,15 +117,35 @@
            (is (= 1 (count @started)) "the host gets the job itself")))
        (testing "a handle from elsewhere"
          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Not a job" (status {:job/id (random-uuid)}))))
-       ;; ~4 s: engine v2 does not stop a cancelled job's chains yet
-       ;; (world-fork-test/cancelling-inference-unwinds-its-particles), so
-       ;; it runs on after the test
        (testing "a long job is pending, then cancelled"
          (let [job (start conjugate {:method :mh :iterations 10000 :chains 2 :seed 2})]
            (is (= :pending (result job 500)))
            (is (= :running (:status (status job))))
            (cancel job)
            (is (= :cancelled (:status (status job))))))))))
+
+(deftest cancelling-a-sandbox-job-joins-its-inference-driver
+  (let [entered (promise)
+        cancelled (promise)
+        job (promise)
+        start (get-in (sb/namespaces {:on-start #(deliver job %)}) ['infer 'start])]
+    (in-context
+     (fn []
+       (with-redefs [infer/infer-op
+                     (fn [_ _]
+                       (fn [resolve _]
+                         (async/on-cancel! #(deliver cancelled true))
+                         (deliver entered resolve)))]
+         (start conjugate {:method :mh :iterations 1})
+         (let [finish (deref entered 5000 nil)
+               task (:task @job)]
+           (try
+             (is (some? finish))
+             (sb/cancel-job! @job)
+             (is (true? (deref cancelled 5000 false)))
+             (is (false? (v2/await-joined task 0 false)))
+             (finally (when finish (finish nil))))
+           (is (true? (v2/await-joined task 5000 false)))))))))
 
 (deftest log-densities-equal-the-distributions
   (let [rng (java.util.Random. 2)

@@ -215,9 +215,9 @@
   "A task of the posterior of `model` (a function creating a task) as data,
   in the current world."
   [model opts host next-seed]
-  (let [native (try (core/infer model (checked opts host next-seed))
-                    (catch Exception e (throw (sanitized e))))]
-    (async/as-task (pcps/async (try (posterior (pcps/await (async/op-of native)))
+  (let [op (try (core/infer-op model (checked opts host next-seed))
+                (catch Exception e (throw (sanitized e))))]
+    (async/as-task (pcps/async (try (posterior (pcps/await op))
                                     (catch Exception e (throw (sanitized e))))))))
 
 (defrecord Job [task terminal done])
