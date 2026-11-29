@@ -6,10 +6,11 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.foerster.core :as infer]
+            [org.replikativ.foerster.dist :as dist]
+            [org.replikativ.foerster.runtime.lifetime :as lifetime]
             [org.replikativ.spindel.v2.core :as v2 :refer [task]]
             [org.replikativ.foerster.runtime.async :refer [await-op]]
-            
-            ))
+            [org.replikativ.spindel.v2.savepoint :as sp]))
 
 (defn clean-context-fixture [f]
   (binding [v2/*world* nil]
@@ -61,3 +62,99 @@
               (is (re-find #"boom" (str (:cause-message result)))
                   "the original model error is preserved as the cause"))))
         (finally (v2/release-world! context))))))
+
+(deftest terminal-particle-does-not-release-worlds-during-launch
+  (let [caller (v2/world)
+        error (ex-info "first particle failed" {})
+        handled (promise)
+        launch (promise)
+        closed? (atom false)
+        install! sp/install-handlers!
+        resume! sp/resume
+        close! sp/close!]
+    (try
+      (with-redefs [sp/install-handlers!
+                    (fn [world handlers]
+                      (install! world
+                                (if-let [on-error (get handlers sp/error-site)]
+                                  (assoc handlers sp/error-site
+                                         (fn [event]
+                                           (on-error event)
+                                           (when (identical? error (:savepoint/payload event))
+                                             (deliver handled true))))
+                                  handlers)))
+                    sp/resume
+                    (fn [savepoint value]
+                      (let [first-particle? (and (= :first-choice (:savepoint/address savepoint))
+                                                 (zero? (v2/get-in-world (:savepoint/world savepoint)
+                                                                         [:inference :slot])))]
+                        (resume! savepoint value)
+                        (when first-particle?
+                          (deliver launch [(deref handled 5000 ::timed-out) @closed?]))))
+                    sp/close!
+                    (fn [session]
+                      (fn [resolve reject]
+                        (reset! closed? true)
+                        ((close! session) resolve reject)))]
+        (let [t (binding [v2/*world* caller]
+                  (infer/smc-infer
+                   (fn [] (task (infer/sample (dist/flip 0.5) :id :first-choice)
+                                (throw error)))
+                   2 {:seed 17}))
+              result (try (v2/value t 5000 ::timed-out)
+                          (catch Exception e e))]
+          (is (identical? error (ex-cause result)))
+          (is (= [true false] (deref launch 5000 ::timed-out))
+              "the first particle's error is handled while the launch still owns its worlds")
+          (is @closed?)))
+      (finally
+        (v2/release-world! caller)
+        (is (true? (v2/await-complete caller 5000 ::timed-out)))))))
+
+(deftest cancellation-waits-for-admitted-particle-setup-before-releasing-worlds
+  (let [caller (v2/world)
+        admitted (promise)
+        cancelled (promise)
+        updated (promise)
+        release-requested? (atom false)
+        update! v2/update-in-world!
+        release! v2/release-world!
+        cancel! lifetime/cancel!]
+    (try
+      (with-redefs [lifetime/cancel!
+                    (fn [l]
+                      (cancel! l)
+                      (deliver cancelled @release-requested?))
+                    v2/release-world!
+                    (fn [world]
+                      (reset! release-requested? true)
+                      (release! world))
+                    v2/update-in-world!
+                    (fn [world path f & args]
+                      (if (and (= [:inference :slot] path) (deliver admitted world))
+                        (do
+                          (deref cancelled 5000 ::timed-out)
+                          (try
+                            (let [result (apply update! world path f args)]
+                              (deliver updated :updated)
+                              result)
+                            (catch Exception e
+                              (deliver updated e)
+                              (throw e))))
+                        (apply update! world path f args)))]
+        (let [t (binding [v2/*world* caller]
+                  (infer/smc-infer
+                   (fn [] (task (infer/sample (dist/flip 0.5) :id :first-choice)
+                                (v2/await (v2/deferred))))
+                   2 {:seed 17}))
+              particle (deref admitted 5000 ::timed-out)]
+          (is (v2/world? particle))
+          (v2/cancel-task! t)
+          (is (false? (deref cancelled 5000 ::timed-out))
+              "cancellation defers requesting world release until admitted setup returns")
+          (is (= :updated (deref updated 5000 ::timed-out)))
+          (when (v2/world? particle)
+            (is (true? (v2/await-complete particle 5000 ::timed-out))))))
+      (finally
+        (v2/release-world! caller)
+        (is (true? (v2/await-complete caller 5000 ::timed-out)))))))

@@ -21,7 +21,7 @@
   (:require [org.replikativ.spindel.v2.core :as v2]
             [org.replikativ.spindel.v2.host :as hs]))
 
-(defn create [] (atom {:state :running :roots [] :prune 8}))
+(defn create [] (atom {:state :running :roots [] :prune 8 :admitting 0}))
 
 (defn of
   "The lifetime `opts` name, or nil."
@@ -90,16 +90,38 @@
   [opts source]
   (own! opts (v2/fork! source)))
 
-(defn cancel!
-  "Cancels lifetime `l`: releases every root it holds. Once only; does
-  nothing after the inference finished."
-  [l]
-  (let [[before _] (swap-vals! l (fn [s] (if (= :running (:state s)) (assoc s :state :cancelled :roots []) s)))]
-    (when (= :running (:state before))
+(defn- cancel-update! [l update-state]
+  (let [[before after] (swap-vals! l (fn [s]
+                                       (let [s (update-state s)]
+                                         (if (and (= :cancelled (:state s)) (zero? (:admitting s)))
+                                           (assoc s :roots [])
+                                           s))))]
+    (when (and (= :cancelled (:state after)) (zero? (:admitting after)))
       (doseq [r (:roots before)]
         (when-let [w (hs/deref-weak r)]
-          (try (v2/release-world! w) (catch #?(:clj Throwable :cljs :default) _ nil)))))
-    nil))
+          (try (v2/release-world! w) (catch #?(:clj Throwable :cljs :default) _ nil)))))))
+
+(defn with-admission
+  "Run synchronous world setup while retaining the lifetime's roots. A
+  cancellation request refuses new admissions and releases the roots when
+  existing admissions return. Do not wait for model completion in `f`."
+  [opts f]
+  (if-let [l (of opts)]
+    (do
+      (swap! l (fn [s]
+                 (when (= :cancelled (:state s)) (throw (cancelled-ex)))
+                 (update s :admitting inc)))
+      (try (f)
+           (finally (cancel-update! l #(update % :admitting dec)))))
+    (f)))
+
+(defn cancel!
+  "Cancels lifetime `l`: releases every root it holds. Once only; does
+  nothing after the inference finished. Admitted world setup finishes before
+  the roots are released."
+  [l]
+  (cancel-update! l #(if (= :running (:state %)) (assoc % :state :cancelled) %))
+  nil)
 
 (defn finish!
   "The inference that created `l` ended: later cancellation does nothing,
