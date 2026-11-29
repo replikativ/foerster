@@ -63,5 +63,5 @@
    (let [tables (crp-tables name)
          k (sample (dist/discrete (conj tables alpha)) :id id)]
      (v2/update-in-world! (world) [:inference :crp name]
-                      (fn [ts] (let [ts (or ts [])] (if (= k (count ts)) (conj ts 1) (update ts k inc)))))
+                          (fn [ts] (let [ts (or ts [])] (if (= k (count ts)) (conj ts 1) (update ts k inc)))))
      k)))

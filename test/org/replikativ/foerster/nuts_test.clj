@@ -28,7 +28,7 @@
 
 (deftest nuts-adapts-to-an-ill-conditioned-target
   (let [measure (b/run-infer 121 #(infer/infer (fn [] (task (sample (block/block-dist scaled-gaussian nil) :id :x
-                                                             :init (vec (repeat 10 0.5)))))
+                                                                    :init (vec (repeat 10 0.5)))))
                                                {:method :nuts :iterations 1000 :chains 4 :burn 500}))]
     (doseq [j (range 10)]
       (let [cs (d/chains measure #(nth % j))]
@@ -45,7 +45,7 @@
 
 (deftest nuts-adapts-a-fisher-metric
   (let [measure (b/run-infer 122 #(infer/infer (fn [] (task (sample (block/block-dist scaled-gaussian nil) :id :x
-                                                             :init (vec (repeat 10 0.5)))))
+                                                                    :init (vec (repeat 10 0.5)))))
                                                {:method :nuts :iterations 1000 :chains 4 :burn 500 :metric :fisher}))]
     (doseq [j (range 10)]
       (let [cs (d/chains measure #(nth % j))]
@@ -109,8 +109,8 @@
                         :value+grad (fn [th _] (let [m (aget ^doubles th 0)] [(* -0.5 m m) (double-array [(- m)])]))})]
     (is (= ::nuts/incomplete-target
            (try (b/run-infer 124 #(infer/infer (fn [] (task (let [[mu] (sample (block/block-dist b nil) :id :mu :init [0.0])]
-                                                       (observe (dist/normal mu 1.0) 2.0 :id :y)
-                                                       mu)))
+                                                              (observe (dist/normal mu 1.0) 2.0 :id :y)
+                                                              mu)))
                                                {:method :nuts :iterations 20 :chains 1 :burn 10}))
                 nil
                 (catch Exception e
@@ -267,7 +267,7 @@
     (with-redefs-fn {#'nuts/init-step-size (fn [_ _ _ _ eps] (swap! heuristic conj eps) 0.25)
                      #'nuts/da-init (fn [eps] (swap! restarts conj eps) (da-init eps))}
       #(b/run-infer 41 (fn [] (infer/infer (fn [] (task (sample (block/block-dist (isotropic-gaussian 2 1.0) nil) :id :x
-                                                         :init [0.1 0.2])))
+                                                                :init [0.1 0.2])))
                                            {:method :nuts :seed 3 :iterations 210 :burn 200 :chains 1}))))
     (is (= 3 (count @heuristic)))
     (is (= 0.1 (first @heuristic)))
@@ -454,9 +454,9 @@
         p-z1 (/ (weights 1) (reduce + weights))
         e-mu (+ (* (- 1 p-z1) (/ y (+ 1 (* 0.25)))) (* p-z1 (/ y (+ 1 4.0))))
         measure (b/run-infer 132 #(infer/infer (fn [] (task (let [z (sample (dist/bernoulli 0.5) :id :z :init 0)
-                                                           [mu] (sample (block/block-dist sloppy {:s (nth sigmas z)})
-                                                                        :id :mu :init [0.0])]
-                                                       [z mu])))
+                                                                  [mu] (sample (block/block-dist sloppy {:s (nth sigmas z)})
+                                                                               :id :mu :init [0.0])]
+                                                              [z mu])))
                                                {:method :nuts :seed 13 :iterations 3000 :burn 500 :chains 4}))
         z (d/summary measure #(double (first %)))
         mu (d/summary measure second)]

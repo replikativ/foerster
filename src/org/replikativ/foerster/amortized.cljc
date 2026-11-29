@@ -16,7 +16,7 @@
             [org.replikativ.spindel.v2.core :as v2]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]])
   #?(:cljs (:require-macros [org.replikativ.spindel.v2.core :as v2]
-            [org.replikativ.foerster.runtime.async :as async :refer [await-op]])))
+                            [org.replikativ.foerster.runtime.async :as async :refer [await-op]])))
 
 (defn- finite? [x] (and (number? x) (< ##-Inf x ##Inf)))
 (defn- fail [message data] (throw (ex-info message (assoc data :type ::invalid-task))))
@@ -233,8 +233,8 @@
    (loop [i 0 out []]
      (if (= i n) out
          (let [t (pcps/await (async/op-of (gfi/run-policy (:simulator task)
-                                        (generative-policy (:simulate-observed? task))
-                                        {:seed (+ seed i)})))
+                                                          (generative-policy (:simulate-observed? task))
+                                                          {:seed (+ seed i)})))
                row (try
                      (when (some #(or (= trace/factor-site (:site %))
                                       (and (get-in % [:note :observed?]) (not (:simulate-observed? task))))
@@ -312,7 +312,7 @@
          held-out (or validation-examples
                       (when (and (nil? examples) (pos? validation-simulations))
                         (pcps/await (async/op-of (org.replikativ.foerster.amortized/examples task validation-simulations
-                                                                           {:seed (+ seed simulations)})))))]
+                                                                                             {:seed (+ seed simulations)})))))]
      (when-not (seq encoded) (fail "Training examples cannot be empty" {}))
      (let [payload (pcps/await (async/op-of (async/with-world caller
                                               #((:train backend) task encoded
@@ -391,7 +391,7 @@
    (when-not (get-in artifact [:task :model]) (fail "Task needs a causal replay model" {}))
    (let [abductions (pcps/await (async/op-of (abduct artifact posterior evidence)))]
      (pcps/await (async/op-of (cf/query (get-in artifact [:task :model])
-                      {:abductions abductions :worlds specs}))))))
+                                        {:abductions abductions :worlds specs}))))))
 
 (defn predictive
   "A spin generating forward rollouts from learned posterior draws. model-fn

@@ -44,10 +44,10 @@
 
 (deftest a-trajectory-keeps-what-is-recorded
   (let [measure (b/run-infer 53 #(smc/smc (fn [] (steer/model {:init {:heads 0 :cache (range 100)}
-                                                        :step (fn [s] (task (update s :heads + (if (< (random/uniform01) 0.5) 1 0))))
-                                                        :done? (constantly false)
-                                                        :max-steps 3
-                                                        :record :heads}))
+                                                               :step (fn [s] (task (update s :heads + (if (< (random/uniform01) 0.5) 1 0))))
+                                                               :done? (constantly false)
+                                                               :max-steps 3
+                                                               :record :heads}))
                                           20 {}))]
     (is (every? #(every? number? (:states %)) (learn/trajectories measure)))))
 

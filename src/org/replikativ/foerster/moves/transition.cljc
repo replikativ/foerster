@@ -331,7 +331,7 @@
                         model-task)]
        (try
          (let [initial (pcps/await (async/op-of (trace/run session model-task (itrace/policy {:init? true})
-                                         {:anchor? (if source itrace/canonical-anchor? itrace/anchor?)})))
+                                                           {:anchor? (if source itrace/canonical-anchor? itrace/anchor?)})))
                _ (when (contains? initial :trace/error)
                    (throw (ex-info "Inference failed during model execution"
                                    {:type :org.replikativ.foerster.core/inference-failed}
@@ -376,8 +376,7 @@
                                         "or mixture the warm-up counts that kernel's own moves, which a mixture "
                                         "makes only when it picks it: raise the iterations or lower its :burn")
                                    {:type :org.replikativ.foerster.core/warm-up-unfinished
-                                    :iterations iterations})))
-               ]
+                                    :iterations iterations})))]
            (if (= :all (:samples kernel))
              @samples
              ;; the final state as a Sample: the chain's worlds are given back
@@ -413,8 +412,8 @@
                        (mapv #(sp/derive-seed seed :org.replikativ.foerster.core/chain %) (range num-chains))
                        (vec (repeatedly num-chains random/fresh-seed)))
                chain-tasks (mapv #(run-markov-chain model-task kernel executor %
-                                                     (:org.replikativ.foerster.core/source opts)
-                                                     opts)
+                                                    (:org.replikativ.foerster.core/source opts)
+                                                    opts)
                                  seeds)
                chains (pcps/await (execution/parallel nil (count chain-tasks)
                                                       (fn [i res rej] ((nth chain-tasks i) res rej))))]

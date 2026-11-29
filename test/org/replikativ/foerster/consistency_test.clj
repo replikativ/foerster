@@ -33,13 +33,13 @@
 (deftest a-misspelt-site-option-is-refused
   (is (some #{::effects/invalid-site-options}
             (error-types #(b/run-infer 1 (fn [] (infer/infer (fn [] (task (sample (dist/normal 0.0 1.0) :id :x
-                                                                           :proposl (dist/normal 0.0 1.0))))
+                                                                                  :proposl (dist/normal 0.0 1.0))))
                                                              {:method :smc :particles 2}))))))
   (is (some #{::effects/invalid-site-options}
             (error-types #(b/run-infer 1 (fn [] (infer/infer (fn [] (task (observe (dist/normal 0.0 1.0) 0.1 :idd :y)))
                                                              {:method :smc :particles 2}))))))
   (is (= :ok (do (b/run-infer 1 #(infer/infer (fn [] (task (sample (dist/normal 0.0 1.0) :id :x
-                                                            :proposal (dist/normal 0.1 1.0))))
+                                                                   :proposal (dist/normal 0.1 1.0))))
                                               {:method :smc :particles 2}))
                  :ok))))
 
@@ -62,11 +62,11 @@
     (testing "one proposer per run"
       (is (some #{::itrace/invalid-proposal}
                 (error-types #(b/run-infer 5 (fn [] (infer/smc-infer (fn [] (line)) 4 {:proposal q
-                                                                               :policy (itrace/policy {:draw (fn [_ _] nil)})})))))))
+                                                                                       :policy (itrace/policy {:draw (fn [_ _] nil)})})))))))
     (testing "a proposal is not a Markov kernel"
       (is (= [::infer/not-a-markov-kernel] (error-types #(b/run-infer 5 (fn [] (infer/kernel-infer (fn [] (line)) q 4))))))
       (is (= [::infer/unknown-options] (error-types #(b/run-infer 5 (fn [] (infer/infer (fn [] (line)) {:method :mh :iterations 5
-                                                                                                :proposal q})))))
+                                                                                                        :proposal q})))))
           "chains take their proposals in their kernels"))))
 
 (deftest pmmh-checks-its-options-and-its-filter
@@ -87,7 +87,7 @@
 
 (deftest pmmh-takes-a-proposal-of-theta
   (let [run #(b/run-infer 6 (fn [] (infer/infer (fn [] (line)) {:method :pmmh :params #{:mu} :particles 20 :iterations 300
-                                                        :burn 50 :propose %})))
+                                                                :burn 50 :propose %})))
         mu-mean (fn [r] (b/w-mean identity (b/weighted-values r)))]
     ;; mu ~ N(0, 1), 0.8 ~ N(mu, 0.5): mu | y ~ N(0.64, 0.2)
     (is (< (Math/abs (- (mu-mean (run (proposal/random-walk 0.4))) 0.64)) 0.2))

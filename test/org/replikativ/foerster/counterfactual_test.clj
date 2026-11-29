@@ -44,8 +44,8 @@
   ;; X = Ux, Y = 2X + Uy. Seen X = 1, Y = 3 (so Uy = 1); had X been 2, Y = 5.
   (let [[pair] (await-cps (cf/counterfactual
                            (fn [] (model (let [x (sample (dist/normal 0.0 1.0) :id :x)
-                                        y (sample (dist/normal (* 2.0 x) 1.0) :id :y)]
-                                    {:x x :y y})))
+                                               y (sample (dist/normal (* 2.0 x) 1.0) :id :y)]
+                                           {:x x :y y})))
                            {:evidence {:x 1.0 :y 3.0} :interventions {:x {:do 2.0}}}))]
     (is (= {:x 1.0 :y 3.0} (:factual pair)))
     (is (close? 5.0 (:y (:counterfactual pair))))
@@ -57,9 +57,9 @@
   (random/set-seed! 2)
   (let [pairs (await-cps (cf/counterfactual
                           (fn [] (model (let [z (sample (dist/normal 0.0 1.0) :id :z)
-                                       x (sample (dist/normal z 1.0) :id :x)
-                                       y (sample (dist/normal (+ x z) 1.0) :id :y)]
-                                   {:z z :x x :y y})))
+                                              x (sample (dist/normal z 1.0) :id :x)
+                                              y (sample (dist/normal (+ x z) 1.0) :id :y)]
+                                          {:z z :x x :y y})))
                           {:evidence {:x 1.0 :y 2.5} :interventions {:x {:do 2.0}} :particles 50}))]
     (is (< 1 (count (distinct (map (comp :z :factual) pairs)))) "Z is sampled, not fixed")
     (is (every? #(close? 3.5 (:y (:counterfactual %))) pairs))
@@ -71,8 +71,8 @@
   (random/set-seed! 3)
   (let [pairs (await-cps (cf/counterfactual
                           (fn [] (model (let [x (sample (dist/flip 0.5) :id :x)
-                                       y (sample (dist/flip (if x 1.0 0.3)) :id :y)]
-                                   {:x x :y y})))
+                                              y (sample (dist/flip (if x 1.0 0.3)) :id :y)]
+                                          {:x x :y y})))
                           {:evidence {:x true :y true} :interventions {:x {:do false}} :particles 1500}))
         ws (weights/normalize-log-weights (mapv :weight pairs))
         pn (reduce + (map (fn [p w] (if (:y (:counterfactual p)) 0.0 w)) pairs ws))]
@@ -81,7 +81,7 @@
 (deftest a-site-only-the-counterfactual-reaches-is-reported
   (let [[pair] (await-cps (cf/counterfactual
                            (fn [] (model (let [b (sample (dist/flip 0.5) :id :b)]
-                                    (if b (sample (dist/normal 0.0 1.0) :id :u) :none))))
+                                           (if b (sample (dist/normal 0.0 1.0) :id :u) :none))))
                            {:evidence {:b false} :interventions {:b {:do true}}}))]
     (is (= :none (:factual pair)))
     (is (number? (:counterfactual pair)))
@@ -93,7 +93,7 @@
   (let [boom (fn [x] (when (= 2.0 x) (throw (ex-info "boom" {:x x}))) x)
         outcome (try (await-cps (cf/counterfactual
                                  (fn [] (model (let [x (sample (dist/normal 0.0 1.0) :id :x)]
-                                          (boom x))))
+                                                 (boom x))))
                                  {:evidence {:x 1.0} :interventions {:x {:do 2.0}}}))
                      (catch Exception e e))]
     (is (instance? Exception outcome))
@@ -104,9 +104,9 @@
   ;; X -> M -> Y plus X -> Y. Both intermediate and outcome noise must
   ;; survive interventions; natural direct effect fixes M from world x=0.
   (let [program (fn [] (model (let [x (sample (dist/normal 0 1) :id :x)
-                             z (sample (dist/normal x 1) :id :z)
-                             y (sample (dist/normal (+ x z) 1) :id :y)]
-                         {:x x :z z :y y})))
+                                    z (sample (dist/normal x 1) :id :z)
+                                    y (sample (dist/normal (+ x z) 1) :id :y)]
+                                {:x x :z z :y y})))
         {t :trace} (await-cps (gfi/generate program {:x 1.0 :z 3.0 :y 7.0}))]
     (try
       (let [a (cf/abduct-trace t 0.0)
@@ -124,7 +124,7 @@
 
 (deftest shifts-and-deterministic-interventions
   (let [program (fn [] (model (let [x (sample (dist/normal 2 3) :id :x)
-                             z (deterministic (* 2 x) :id :z)] [x z])))
+                                    z (deterministic (* 2 x) :id :z)] [x z])))
         {t :trace} (await-cps (gfi/generate program {:x 8.0}))]
     (try
       (let [a (cf/abduct-trace t)
@@ -180,7 +180,7 @@
 
 (deftest noise-attribution-and-joint-repairs
   (let [program (fn [] (model (let [x (sample (dist/normal 0 1) :id :x)
-                             y (sample (dist/normal 0 1) :id :y)] (+ x y))))
+                                    y (sample (dist/normal 0 1) :id :y)] (+ x y))))
         a {:factual 5.0 :noise {:x 2.0 :y 3.0} :unsupported [] :weight 0.0}
         report (await-cps (attr/attribute-noise program a [{:x 0.0 :y 0.0}]
                                                 {:nodes [:x :y] :score identity}))

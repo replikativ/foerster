@@ -58,7 +58,7 @@
                (let [n (atom 0)]
                  (with-redefs [nuts/within-gibbs (fn [opts] (swap! n inc) (within-gibbs opts))]
                    (b/run-infer 72 #(infer/kernel-infer (fn [] (model)) (k/cycle iterations [(k/within-gibbs (k/nuts-kernel 1 {:burn 10}))
-                                                                                     (k/single-site-mh-kernel 1)])
+                                                                                             (k/single-site-mh-kernel 1)])
                                                         2)))
                  @n))]
     (is (= (made 12) (made 30)))))

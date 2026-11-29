@@ -23,8 +23,8 @@
   "x' ~ N(x, 0.6), then y' ~ N(y − (x' − x), 0.15): a joint move."
   [{:keys [x y]}]
   (fn [] (task
-   (let [x' (sample (dist/normal x 0.6) :id :x)]
-     (sample (dist/normal (- y (- x' x)) 0.15) :id :y)))))
+          (let [x' (sample (dist/normal x 0.6) :id :x)]
+            (sample (dist/normal (- y (- x' x)) 0.15) :id :y)))))
 
 (defn- await* [op]
   (let [p (promise)] ((async/op-of op) #(deliver p %) #(deliver p %))

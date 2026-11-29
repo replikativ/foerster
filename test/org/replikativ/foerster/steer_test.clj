@@ -64,9 +64,9 @@
 (deftest a-weighted-proposal-keeps-the-target
   ;; the steps come from another coin; their weights restore the fair one
   (let [measure (b/run-infer 43 #(smc/smc (fn [] (steer/model {:init 0 :step biased-step :done? (constantly false)
-                                                        :max-steps steps
-                                                        :value (fn [heads] (* lambda heads))
-                                                        :reward (fn [heads] (* lambda heads))}))
+                                                               :max-steps steps
+                                                               :value (fn [heads] (* lambda heads))
+                                                               :reward (fn [heads] (* lambda heads))}))
                                           2000 {:resampling :stratified}))
         mean (b/w-mean identity (b/weighted-values measure))
         [particle] (first (m/get-particles measure))]

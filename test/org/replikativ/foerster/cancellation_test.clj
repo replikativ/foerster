@@ -67,20 +67,20 @@
         starts (atom 0)]
     (try
       (capturing-worlds [worlds]
-        (let [t (binding [v2/*world* caller] (task (await-op (run (model starts) {:world-policy policy}))))
-              started? (wait-until 20000 #(>= @starts 50))]
-          (v2/cancel-task! t)
-          (let [outcome (try (v2/value t 5000 ::timed-out) (catch Exception e (if (v2/cancelled? e) ::cancelled e)))
+                        (let [t (binding [v2/*world* caller] (task (await-op (run (model starts) {:world-policy policy}))))
+                              started? (wait-until 20000 #(>= @starts 50))]
+                          (v2/cancel-task! t)
+                          (let [outcome (try (v2/value t 5000 ::timed-out) (catch Exception e (if (v2/cancelled? e) ::cancelled e)))
                 ;; the driver notices at its next await or loop head
-                _ (Thread/sleep 300)
-                at-rest @starts
-                _ (Thread/sleep 700)
-                made @worlds]
-            {:started? started?
-             :outcome outcome
-             :quiet? (= at-rest @starts)
-             :released? (wait-until 5000 #(every? released? (remove #{caller} (live made))))
-             :worlds (count made)})))
+                                _ (Thread/sleep 300)
+                                at-rest @starts
+                                _ (Thread/sleep 700)
+                                made @worlds]
+                            {:started? started?
+                             :outcome outcome
+                             :quiet? (= at-rest @starts)
+                             :released? (wait-until 5000 #(every? released? (remove #{caller} (live made))))
+                             :worlds (count made)})))
       (finally (v2/release-world! caller)))))
 
 (deftest cancelling-stops-every-method

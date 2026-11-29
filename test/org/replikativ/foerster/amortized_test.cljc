@@ -32,7 +32,7 @@
 (defn run-case [factory check done]
   (binding [v2/*world* (v2/world)]
     ((async/op-of (factory)) (fn [value] (check value) (done))
-               (fn [error] (is false (str error)) (done)))))
+                             (fn [error] (is false (str error)) (done)))))
 
 #?(:clj (defn sync-case [factory check]
           (let [p (promise)]
@@ -76,11 +76,11 @@
 
 (deftest embedding-encoders-can-return-native-numeric-arrays
   (let [atask (a/task simulator
-                     {:id :native-array :schema [{:name :z :role :target :type :real}
-                                                 {:name :text :role :observation :type :embedding :shape [2]
-                                                  :encoder {:id :encoder :version "v1"
-                                                            :encode (fn [_] #?(:clj (float-array [3 1])
-                                                                               :cljs (js/Float32Array. #js [3 1])))}}]})]
+                      {:id :native-array :schema [{:name :z :role :target :type :real}
+                                                  {:name :text :role :observation :type :embedding :shape [2]
+                                                   :encoder {:id :encoder :version "v1"
+                                                             :encode (fn [_] #?(:clj (float-array [3 1])
+                                                                                :cljs (js/Float32Array. #js [3 1])))}}]})]
     (is (= [0.0 3.0 1.0] (a/encode-row atask {:z 0 :text "abc"})))))
 
 (deftest checkpoints-do-not-contain-runtime-closures
@@ -136,9 +136,9 @@
 
 (deftest causal-reconstruction-is-explicit-and-composable
   (let [atask (a/task simulator
-                     (assoc options :model simulator
-                            :abduct (fn [{:keys [z]} {:keys [x]}]
-                                      {:factual {:z z :x x} :noise {:z z :x (- x z)} :unsupported []})))
+                      (assoc options :model simulator
+                             :abduct (fn [{:keys [z]} {:keys [x]}]
+                                       {:factual {:z z :x x} :noise {:z z :x (- x z)} :unsupported []})))
         factory #(task (let [artifact (a/artifact atask backend {})
                              posterior (await-op (a/infer artifact {:x 4.0} {:draws 3}))]
                          (await-op (a/worlds artifact posterior {:x 4.0} [[:changed {:z {:do 0.0}}]]))))
@@ -170,8 +170,8 @@
                   (let [artifact (a/artifact basic backend {})
                         posterior (await-op (a/infer artifact {:x 4.0} {:draws 2}))]
                     (await-op (a/predictive posterior
-                                         (fn [{:keys [z]}] (task (sample (dist/normal z 0.00001) :id :future)))
-                                         8 {:seed 45}))))
+                                            (fn [{:keys [z]}] (task (sample (dist/normal z 0.00001) :id :future)))
+                                            8 {:seed 45}))))
         check (fn [rollouts]
                 (is (= 8 (count rollouts)))
                 (is (every? #(< (Math/abs (- (:value %) 2.0)) 0.001) rollouts)))]

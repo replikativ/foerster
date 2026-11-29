@@ -8,8 +8,7 @@
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.spindel.v2.core :as v2 :refer [task]]
-            [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
-            ))
+            [org.replikativ.foerster.runtime.async :as async :refer [await-op]]))
 
 (defn normalized
   "Normalize a settled sweep for pooling (`weights/from-log`'s normalized log

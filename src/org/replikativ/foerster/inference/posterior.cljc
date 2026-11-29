@@ -10,8 +10,7 @@
             [org.replikativ.foerster.runtime.gfi :as gfi]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.spindel.v2.core :as v2 :refer [task]]
-            [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
-            ))
+            [org.replikativ.foerster.runtime.async :as async :refer [await-op]]))
 
 (defn query
   "Weighted statistics of a numeric function of the program's value over
@@ -67,8 +66,8 @@
                                       (when-not (or observed? deterministic?) [address value])))
                            (m/get-trace particle))
              t (pcps/await (async/op-of (gfi/run-policy model (itrace/policy {:constraints latents
-                                                            :interventions interventions
-                                                            :simulate-observed? true}))))
+                                                                              :interventions interventions
+                                                                              :simulate-observed? true}))))
              drawn (into {} (mapcat (fn [[address {:keys [value note]}]]
                                       (cond
                                         (:simulated? note) [[address value]]

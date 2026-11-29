@@ -166,13 +166,13 @@
                                (if (= k :ok) v (throw v)))))]
     (try
       (let [model (fn [] (task (let [mu (sample (block/block-dist b inputs) :id :mu :init [0.0 0.0])]
-                            (loop [i 0]
-                              (when (< i (count ys))
-                                (let [y (nth ys i)]
-                                  (observe (dist/normal (nth mu 0) 1.0) (nth y 0) :id [:y i 0])
-                                  (observe (dist/normal (nth mu 1) 1.0) (nth y 1) :id [:y i 1]))
-                                (recur (inc i))))
-                            mu)))
+                                 (loop [i 0]
+                                   (when (< i (count ys))
+                                     (let [y (nth ys i)]
+                                       (observe (dist/normal (nth mu 0) 1.0) (nth y 0) :id [:y i 0])
+                                       (observe (dist/normal (nth mu 1) 1.0) (nth y 1) :id [:y i 1]))
+                                     (recur (inc i))))
+                                 mu)))
             t0 (await-cps (trace/run session model (itrace/policy {:init? true}) {:anchor? itrace/anchor?}))]
         (await-cps (itrace/mh-chain t0 1500
                                     {:step (hmc/within-gibbs {:step-size 0.1 :steps 8})
@@ -237,7 +237,7 @@
                                (if (= k :ok) v (throw v)))))]
     (try
       (let [model (fn [] (task [(sample (block/block-dist b gauss-inputs) :id :mu :init [0.0])
-                           (sample (dist/normal 0.0 1.0) :id :z)]))
+                                (sample (dist/normal 0.0 1.0) :id :z)]))
             t0 (await-cps (trace/run session model (itrace/policy {:init? true}) {:anchor? itrace/anchor?}))
             {:keys [moves accepted]} (await-cps (itrace/mh-chain t0 20 {:step (hmc/within-gibbs {:step-size 0.1 :steps 8})}))]
         (is (= 40 moves))

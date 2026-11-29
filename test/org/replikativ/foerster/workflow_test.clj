@@ -77,7 +77,7 @@
 
 (deftest kernel-infer-keeps-its-chains
   (let [measure (b/run-infer 81 #(infer/infer (fn [] (gaussian)) {:method :rmh :iterations 1500 :chains 4
-                                                          :burn 300 :step-size 0.6}))
+                                                                  :burn 300 :step-size 0.6}))
         s (d/summary measure :mu)]
     (is (= [1200 1200 1200 1200] (:chain-lengths measure)))
     (is (= 4 (:chains s)))
@@ -87,8 +87,8 @@
     (testing "a chain started far off is flagged before it mixes"
       (let [short (b/run-infer 82 #(infer/kernel-infer
                                     (fn [] (task (let [mu (sample (dist/normal 0.0 1.0) :id :mu :init 8.0)]
-                                            (observe (dist/normal mu 0.5) 1.0 :id :y1)
-                                            mu)))
+                                                   (observe (dist/normal mu 0.5) 1.0 :id :y1)
+                                                   mu)))
                                     (k/random-walk-mh-kernel 40 {:samples :all :step-size 0.05})
                                     4))]
         (is (> (:rhat (d/summary short :mu)) 1.01))))))

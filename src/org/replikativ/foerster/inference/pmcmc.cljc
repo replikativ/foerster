@@ -238,7 +238,7 @@
          ;; what is left, decided before any of them starts
          node-grant (fn [opts]
                       (pcps/async (when (and (frozen-source opts) (:authority opts))
-                              (share (pcps/await (async/op-of (balance-op (:authority opts) (frozen-source opts)))) num-nodes))))
+                                    (share (pcps/await (async/op-of (balance-op (:authority opts) (frozen-source opts)))) num-nodes))))
          sweep-opts (fn [iteration grant]
                       (cond-> (assoc node-opts :seed (sp/derive-seed seed ::core/sweep iteration))
                         grant (assoc ::core/grant grant)))]
@@ -247,8 +247,8 @@
      (loop [iteration 0
             ;; iteration 0 runs plain SMC on every node
             measures (pcps/await (async/op-of (run-parallel-sweeps model-task num-particles
-                                                 (vec (repeat num-nodes nil))
-                                                 (sweep-opts :initial (pcps/await (async/op-of (node-grant opts)))))))
+                                                                   (vec (repeat num-nodes nil))
+                                                                   (sweep-opts :initial (pcps/await (async/op-of (node-grant opts)))))))
             all-samples []]
        (if (>= iteration num-iterations)
          (m/markov-measure all-samples)
@@ -284,7 +284,7 @@
            (log/trace :ichains/gibbs-update {:iteration iteration :csmc-indices csmc-indices})
            (recur (inc iteration)
                   (pcps/await (async/op-of (run-parallel-sweeps model-task num-particles retained-traces
-                                              (sweep-opts iteration (pcps/await (async/op-of (node-grant opts)))))))
+                                                                (sweep-opts iteration (pcps/await (async/op-of (node-grant opts)))))))
                   (into all-samples samples))))))))
 
 (defn pgas-infer

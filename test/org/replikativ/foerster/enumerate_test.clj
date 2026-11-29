@@ -42,9 +42,9 @@
 (deftest branches-depend-on-earlier-choices
   ;; k ~ uniform{1,2,3}; x ~ binomial(k, ½); observe x = 1 through a factor
   (let [measure (b/run-infer 92 #(infer/infer (fn [] (task (let [k (sample (dist/uniform-discrete 1 4) :id :k)
-                                                          x (sample (dist/binomial k 0.5) :id :x)]
-                                                      (factor (if (= x 1) 0.0 ##-Inf))
-                                                      k)))
+                                                                 x (sample (dist/binomial k 0.5) :id :x)]
+                                                             (factor (if (= x 1) 0.0 ##-Inf))
+                                                             k)))
                                               {:method :enumerate}))
         ;; P(x = 1 | k) = k / 2^k: 1/2, 1/2, 3/8
         w {1 0.5 2 0.5 3 0.375}
@@ -67,8 +67,8 @@
   ;; the only possible outcome is :ok; the branch with the continuous site
   ;; has probability zero and must not be run on
   (let [measure (b/run-infer 1 #(infer/infer (fn [] (task (if (sample (dist/flip 0.0) :id :z)
-                                                     (sample (dist/normal 0.0 1.0) :id :x)
-                                                     :ok)))
+                                                            (sample (dist/normal 0.0 1.0) :id :x)
+                                                            :ok)))
                                              {:method :enumerate}))]
     (is (= [:ok] (mapv (comp m/get-value first) (m/get-particles measure))))))
 

@@ -20,8 +20,7 @@
             [org.replikativ.foerster.runtime.trace :as it]
             [org.replikativ.spindel.v2.savepoint :as sp]
             [org.replikativ.spindel.v2.core :as v2 :refer [task]]
-            [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
-            ))
+            [org.replikativ.foerster.runtime.async :as async :refer [await-op]]))
 
 (defn- options! [opts allowed]
   (when-let [unknown (seq (remove allowed (keys opts)))]
@@ -234,10 +233,10 @@
                     (pcps/async
                      (let [context (lt/carry
                                     {:resources resources :seed (or (:seed opts) (random/fresh-seed))
-                                    :owner (random-uuid) :population-counter (atom -1)
-                                    :population-ids (atom #{}) :live-populations (atom {}) :retired (atom [])
-                                    :canonical-source (canonical/frozen-source copts)
-                                    :world-opts (:world-opts opts)}
+                                     :owner (random-uuid) :population-counter (atom -1)
+                                     :population-ids (atom #{}) :live-populations (atom {}) :retired (atom [])
+                                     :canonical-source (canonical/frozen-source copts)
+                                     :world-opts (:world-opts opts)}
                                     copts)
                            result (pcps/await (async/op-of (body context)))]
                        (when-not (satisfies? m/PMeasure result)
@@ -300,7 +299,7 @@
                      (conj ids population-id)))
           seed (sp/derive-seed (:seed scope) ::population population-id)
           draws (pcps/await (async/op-of (initialize-particles (:representation target) (:resources scope) target n
-                                             (assoc scope :seed seed))))
+                                                               (assoc scope :seed seed))))
           _ (population-size! draws n)]
       (remember! scope
                  {:target target :particles (mapv :particle draws) :mass (w/from-log (mapv :log-weight draws))
@@ -340,8 +339,8 @@
           plan (path/selection-plan population n {:method method :seed (:seed population)
                                                   :key [::resample (:step population)]})
           copies (pcps/await (async/op-of (copy-particles (get-in population [:target :representation]) (:resources scope)
-                                        (:target population) (:particles population) (:ancestors plan)
-                                        (assoc scope :seed (:seed population) :step (:step population)))))
+                                                          (:target population) (:particles population) (:ancestors plan)
+                                                          (assoc scope :seed (:seed population) :step (:step population)))))
           next (-> (path/selected population plan copies) (assoc :transitions {})
                    (update :step inc) (update :history conj {:operation :resample :ancestors (:ancestors plan)}))]
       (pcps/await (async/op-of (reclaim scope population [] next)))
@@ -378,11 +377,11 @@
          _ (w/selection (:mass population))
          current (when traced? (atom (:particles population)))
          moved (pcps/await (async/op-of (move-particles (get-in population [:target :representation]) (:resources scope)
-                                      (:target population) (:particles population) kernel
-                                      (assoc scope :seed (:seed population) :step (:step population)
-                                             :prepared prepared
-                                             :on-visit (when traced?
-                                                         #(visit-trace! scope population current %1 %2))))))
+                                                        (:target population) (:particles population) kernel
+                                                        (assoc scope :seed (:seed population) :step (:step population)
+                                                               :prepared prepared
+                                                               :on-visit (when traced?
+                                                                           #(visit-trace! scope population current %1 %2))))))
          next (cond-> (-> (path/moved population moved) (update :step inc)
                           (update :history conj {:operation :move}))
                 traced? (assoc-in [:transitions kernel] prepared))]
@@ -409,8 +408,8 @@
                      {:type ::zero-weight-transport})))
    (claim! scope population)
    (let [results (pcps/await (async/op-of (transport-particles (get-in population [:target :representation])
-                                             (:target population) destination (:particles population) kernel
-                                             (assoc scope :seed (:seed population) :step (:step population)))))
+                                                               (:target population) destination (:particles population) kernel
+                                                               (assoc scope :seed (:seed population) :step (:step population)))))
          _ (population-size! results (count (:particles population)))
          next (-> (path/moved population (mapv :particle results))
                   (path/reweight (mapv :log-increment results))
@@ -429,9 +428,9 @@
          id [:fork (:population-id population) i]
          seed (sp/derive-seed (:seed population) ::fork i)
          copies (pcps/await (async/op-of (copy-particles (get-in population [:target :representation]) (:resources scope)
-                                       (:target population) (:particles population)
-                                       (vec (range (count (:particles population))))
-                                       (assoc scope :seed seed :step (:step population)))))
+                                                         (:target population) (:particles population)
+                                                         (vec (range (count (:particles population))))
+                                                         (assoc scope :seed seed :step (:step population)))))
          child (assoc population :population-id id :seed seed :particles copies
                       :lease (when (:lease population) (atom {:phase :idle :version 0}))
                       :version 0 :forks (atom 0) :transitions {})]

@@ -805,7 +805,7 @@
                        {:type ::no-replay-origin :targets (vec targets)})))
      (assoc (pcps/await (stopping-replay
                          (trace/replay t from move (assoc opts :anchor? (or (:anchor? opts)
-                                                                          (if canonical canonical-anchor? anchor?))))))
+                                                                            (if canonical canonical-anchor? anchor?))))))
             ::restart from))))
 
 (defn mh-step
@@ -1010,7 +1010,7 @@
                  (into legacy (legacy-entries trace) (subvec order n))
                  (legacy-trace trace))]
     (v2/update-in-world! world [:inference ::legacy-cache]
-                     (constantly {:n (count order) :last-address (peek order) :legacy legacy}))
+                         (constantly {:n (count order) :last-address (peek order) :legacy legacy}))
     legacy))
 
 ;; A read-only map equal to `(legacy-trace trace)` that converts on demand: a

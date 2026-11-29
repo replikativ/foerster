@@ -35,21 +35,21 @@
   "x ~ N(0,1), z | x ~ N(x,1), y = 2 | z ~ N(z,1): x | y ~ N(2/3, 2/3)."
   [root]
   (task
-     (let [x (sample (dist/normal 0.0 1.0) :id :x)
-           z (sample (dist/normal x 1.0) :id :z)]
-       (observe (dist/normal z 1.0) 2.0 :id :y)
-       x)))
+   (let [x (sample (dist/normal 0.0 1.0) :id :x)
+         z (sample (dist/normal x 1.0) :id :z)]
+     (observe (dist/normal z 1.0) 2.0 :id :y)
+     x)))
 
 (defn- switch
   "Which latent exists depends on b."
   [root]
   (task
-     (let [b (sample (dist/flip 0.5) :id :b)
-           v (if b
-               (sample (dist/normal 0.0 1.0) :id :v0)
-               (sample (dist/normal 5.0 1.0) :id :v1))]
-       (observe (dist/normal v 1.0) 5.0 :id :y)
-       b)))
+   (let [b (sample (dist/flip 0.5) :id :b)
+         v (if b
+             (sample (dist/normal 0.0 1.0) :id :v0)
+             (sample (dist/normal 5.0 1.0) :id :v1))]
+     (observe (dist/normal v 1.0) 5.0 :id :y)
+     b)))
 
 (deftest assess-is-the-log-joint
   (with-root [root]
