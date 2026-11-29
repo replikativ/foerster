@@ -41,8 +41,7 @@
             #?(:clj [org.replikativ.foerster.inference.compiled :as compiled])
             [org.replikativ.spindel.v2.core :as v2 :refer [task]]
             [org.replikativ.foerster.dist :as dist]
-            [org.replikativ.foerster.effects :as effects]
-))
+            [org.replikativ.foerster.effects :as effects]))
 
 ;; =============================================================================
 ;; Modelling primitives
@@ -366,12 +365,12 @@
       :rmh (if (:compiled? rest-opts)
              (compiled-rmh model iterations burn step-size chains (dissoc rest-opts :compiled?))
              (kernel-infer-op model (k/random-walk-mh-kernel iterations (merge chain-output (when step-size {:step-size step-size})))
-                           (or chains 4) rest-opts))
+                              (or chains 4) rest-opts))
       :nuts (let [nuts-opts [:target-accept :max-depth :metric :inverse-metric :jitter]]
               (kernel-infer-op model (k/within-gibbs
-                                   (k/nuts-kernel iterations (cond-> (merge chain-output (select-keys rest-opts nuts-opts))
-                                                               step-size (assoc :step-size step-size))))
-                            (or chains 4) (apply dissoc rest-opts nuts-opts)))
+                                      (k/nuts-kernel iterations (cond-> (merge chain-output (select-keys rest-opts nuts-opts))
+                                                                  step-size (assoc :step-size step-size))))
+                               (or chains 4) (apply dissoc rest-opts nuts-opts)))
       :kernel (kernel-infer-op model kernel (or chains 4) rest-opts)
       :pmmh (pmmh model particles iterations (cond-> rest-opts burn (assoc :burn burn))))))
 

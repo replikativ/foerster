@@ -73,9 +73,9 @@
   ;; in the mode it starts in; the tempered chains carry states between them
   (let [res (b/run-infer 9 #(pt/parallel-tempering
                              (fn [] (block-model (fn [[a b]]
-                                            (+ (weights/log-sum-exp [(+ (Math/log 0.3) (lnorm a -4.0 0.4))
-                                                                     (+ (Math/log 0.7) (lnorm a 4.0 0.4))])
-                                               (lnorm b 0.0 0.4)))))
+                                                   (+ (weights/log-sum-exp [(+ (Math/log 0.3) (lnorm a -4.0 0.4))
+                                                                            (+ (Math/log 0.7) (lnorm a 4.0 0.4))])
+                                                      (lnorm b 0.0 0.4)))))
                              {:chains 12 :rounds 11}))
         right (/ (count (filter #(pos? (:a (:result %))) (m/get-contexts res)))
                  (double (count (m/get-particles res))))]
@@ -91,8 +91,8 @@
   (testing "a model that is more than one block"
     (let [e (try (b/run-infer 3 #(pt/parallel-tempering
                                   (fn [] (task (let [x (sample (dist/normal 0.0 1.0) :id :x)]
-                                          (observe (dist/normal x 1.0) 0.5 :id :y)
-                                          x)))))
+                                                 (observe (dist/normal x 1.0) 0.5 :id :y)
+                                                 x)))))
                  nil
                  (catch Exception e e))]
       (is (= ::pt/not-one-block (:type (ex-data (or (ex-cause e) e))))))))

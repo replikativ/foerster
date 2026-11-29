@@ -21,7 +21,7 @@
             [org.replikativ.spindel.v2.core :as v2 :refer [task]]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]])
   #?(:cljs (:require-macros [org.replikativ.spindel.v2.core :as v2 :refer [task]]
-            [org.replikativ.foerster.runtime.async :as async :refer [await-op]])))
+                            [org.replikativ.foerster.runtime.async :as async :refer [await-op]])))
 
 (defn trajectory
   "A particle's steered trajectory: {:states [s₀ s₁ …] :reward r}, the states

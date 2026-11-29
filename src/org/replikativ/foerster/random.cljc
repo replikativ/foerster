@@ -140,8 +140,8 @@
         (if (= s seed)
           g
           (do (v2/update-in-world! world [:random/free]
-                               (fn [{s :seed :as cur}]
-                                 (if (= s seed) cur {:seed seed :generator (generator [seed ::free])})))
+                                   (fn [{s :seed :as cur}]
+                                     (if (= s seed) cur {:seed seed :generator (generator [seed ::free])})))
               (:generator (v2/get-in-world world [:random/free]))))))))
 
 (defn current

@@ -11,7 +11,7 @@
             [org.replikativ.spindel.v2.core :as v2 :refer [task]]
             [org.replikativ.foerster.runtime.async :refer [await-op]])
   #?(:cljs (:require-macros [org.replikativ.spindel.v2.core :as v2 :refer [task]]
-            [org.replikativ.foerster.runtime.async :refer [await-op]])))
+                            [org.replikativ.foerster.runtime.async :refer [await-op]])))
 
 (defn- finite? [x] (and (number? x) (< ##-Inf x ##Inf)))
 (defn- mean [xs] (/ (reduce + 0.0 xs) (count xs)))

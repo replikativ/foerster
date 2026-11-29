@@ -8,20 +8,18 @@
 ;; **block**: one site whose value is a vector.
 
 (ns foerster.blocks
-  (:require [org.replikativ.foerster.block :as block]
+  (:require [foerster.notebook :as notebook]
+            [org.replikativ.foerster.block :as block]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [sample]]
             [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.core :as sp]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
+            [org.replikativ.spindel.v2.core :refer [task]]
             [scicloj.kindly.v4.kind :as kind]
             [scicloj.tableplot.v1.plotly :as plotly]
             [tablecloth.api :as tc]))
-
-(def world (sp/create-execution-context))
 
 ;; ## Data
 ;;
@@ -72,7 +70,7 @@
 ;; again. In the model the block is one site:
 
 (defn regression []
-  (spin (sample (block/block-dist logistic {:xs xs :ys ys}) :id :beta :init [0.0 0.0])))
+  (task (sample (block/block-dist logistic {:xs xs :ys ys}) :id :beta :init [0.0 0.0])))
 
 ;; A block that cannot be drawn from (no `:sample` capability) starts from
 ;; its `:init`. A block drawn from under importance sampling or SMC also
@@ -89,8 +87,8 @@
 (random/set-seed! 1)
 
 (def posterior
-  (sp/with-context world
-    @(infer/kernel-infer (regression)
+  (notebook/run!
+   #(infer/kernel-infer regression
                          (k/within-gibbs (k/hmc-kernel 1500 {:step-size 0.1 :steps 8 :samples :all :burn 200}))
                          2)))
 

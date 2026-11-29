@@ -41,26 +41,26 @@
   E[x] = 1 and E[z] = 1/2. Moving x below z leaves z outside its support."
   [root]
   (task (let [x (sample (dist/exponential 1.0) :id :x)
-                z (sample (dist/uniform 0.0 x) :id :z)]
-            [x z])))
+              z (sample (dist/uniform 0.0 x) :id :z)]
+          [x z])))
 
 (defn- hierarchical
   "x ~ N(0,1), z | x ~ N(x,1), y = 2 | z ~ N(z,1)."
   [root]
   (task (let [x (sample (dist/normal 0.0 1.0) :id :x)
-                z (sample (dist/normal x 1.0) :id :z)]
-            (observe (dist/normal z 1.0) 2.0 :id :y)
-            x)))
+              z (sample (dist/normal x 1.0) :id :z)]
+          (observe (dist/normal z 1.0) 2.0 :id :y)
+          x)))
 
 (defn- switch
   "Which latent exists depends on b."
   [root]
   (task (let [b (sample (dist/flip 0.5) :id :b)
-                v (if b
-                    (sample (dist/normal 0.0 1.0) :id :v0)
-                    (sample (dist/normal 5.0 1.0) :id :v1))]
-            (observe (dist/normal v 1.0) 5.0 :id :y)
-            b)))
+              v (if b
+                  (sample (dist/normal 0.0 1.0) :id :v0)
+                  (sample (dist/normal 5.0 1.0) :id :v1))]
+          (observe (dist/normal v 1.0) 5.0 :id :y)
+          b)))
 
 (def ^:private y-switch 2.0)
 
@@ -69,11 +69,11 @@
   else v1 ~ N(5,1); y = 2 ~ N(v,1). P(b | y) = N(2;0,√2) / (N(2;0,√2) + N(2;5,√2))."
   [root]
   (task (let [b (sample (dist/flip 0.5) :id :b)
-                v (if b
-                    (sample (dist/normal 0.0 1.0) :id :v0 :proposal (dist/normal 3.0 1.0))
-                    (sample (dist/normal 5.0 1.0) :id :v1))]
-            (observe (dist/normal v 1.0) y-switch :id :y)
-            b)))
+              v (if b
+                  (sample (dist/normal 0.0 1.0) :id :v0 :proposal (dist/normal 3.0 1.0))
+                  (sample (dist/normal 5.0 1.0) :id :v1))]
+          (observe (dist/normal v 1.0) y-switch :id :y)
+          b)))
 
 (def ^:private exact-p-b
   (let [a (Math/exp (lp (dist/normal 0.0 (Math/sqrt 2.0)) y-switch))
@@ -249,8 +249,8 @@
 (deftest update-reports-a-failing-replay
   (with-root [root]
     (let [model (fn [] (task (let [x (sample (dist/normal 0.0 1.0) :id :x)]
-                          (when (> x 5.0) (throw (ex-info "too large" {})))
-                          (sample (dist/normal x 1.0) :id :z))))
+                               (when (> x 5.0) (throw (ex-info "too large" {})))
+                               (sample (dist/normal x 1.0) :id :z))))
           t (await-cps (gfi/simulate model))
           r (await-cps (gfi/update t {:x 10.0 :z 1.0}))]
       (is (= ##-Inf (:weight r)))
@@ -262,8 +262,8 @@
   ;; reverse redraws it back, so the ratio is the prior ratio of x alone
   (with-root [root]
     (let [model (fn [] (task (let [x (sample (dist/normal 0.0 1.0) :id :x)
-                              z (sample (dist/uniform x (+ x 0.5)) :id :z)]
-                          [x z])))
+                                   z (sample (dist/uniform x (+ x 0.5)) :id :z)]
+                               [x z])))
           shift {:propose (fn [_] {:aux 2.0 :log-q 0.0})
                  :log-q (fn [_ _] 0.0)
                  :involution (fn [{x :x} u] {:choices {:x (+ x u)} :aux (- u) :log-jacobian 0.0})}]

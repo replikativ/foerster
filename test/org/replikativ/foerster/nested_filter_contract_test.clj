@@ -28,9 +28,9 @@
   (with-root
     (fn []
       (let [model (fn [] (task (let [z (sample (d/flip 0.5) :id :z)
-                              theta (sample (d/flip (if z 0.9 0.1)) :id :theta)]
-                          (sample (d/flip (if theta 0.8 0.2)) :id :y :stream true)
-                          theta)))]
+                                     theta (sample (d/flip (if z 0.9 0.1)) :id :theta)]
+                                 (sample (d/flip (if theta 0.8 0.2)) :id :y :stream true)
+                                 theta)))]
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"parameters must precede"
                               (run (smc2/smc2 model {:params #{:theta} :n-theta 2 :n-x 2 :seed 17}))))))))
 
@@ -39,8 +39,8 @@
     (fn []
       (let [executed (atom 0)
             model (fn [] (task (swap! executed inc)
-                        (sample (d/flip 0.5) :id :theta)
-                        (sample (d/flip 0.5) :id :y :stream true)))]
+                               (sample (d/flip 0.5) :id :theta)
+                               (sample (d/flip 0.5) :id :y :stream true)))]
         (doseq [[option value type] [[:world-policy :fork ::smc2/unsupported-world-policy]
                                      [:world-opts {:systems :all} ::smc2/unsupported-world-policy]
                                      [:anchors :all ::smc2/nonforkable-inner-filter]
@@ -58,9 +58,9 @@
   (with-root
     (fn []
       (let [model (fn [] (task (let [a (sample (d/flip 0.5) :id :a)
-                              b (sample (d/flip (if a 0.9 0.1)) :id :b)]
-                          (sample (d/flip (if b 0.8 0.2)) :id :y :stream true)
-                          {:a a :b b})))
+                                     b (sample (d/flip (if a 0.9 0.1)) :id :b)]
+                                 (sample (d/flip (if b 0.8 0.2)) :id :y :stream true)
+                                 {:a a :b b})))
             step (run (smc2/smc2 model {:params #{:a :b} :n-theta 3 :n-x 2 :seed 19}))]
         (try
           (is (false? (:done? step)))
@@ -75,8 +75,8 @@
   (with-root
     (fn []
       (let [model (fn [] (task (let [a (sample (d/normal 0 1) :id :y0 :stream true)
-                              b (sample (d/normal 0 1) :id :y1 :stream true)]
-                          [a b])))
+                                     b (sample (d/normal 0 1) :id :y1 :stream true)]
+                                 [a b])))
             start (run (smc/stream model 2 {:seed 23}))]
         (try
           (let [next-step (run ((:push start) 1.0))]
@@ -92,10 +92,10 @@
   (with-root
     (fn []
       (let [model (fn [] (task (let [a (sample (d/uniform 0 1) :id :a)
-                              _ (when (> a 0.5) (sample (d/flip 0.5) :id :z))
-                              b (sample (d/uniform 0 1) :id :b)]
-                          (sample (d/flip 0.5) :id :y :stream true)
-                          [a b])))]
+                                     _ (when (> a 0.5) (sample (d/flip 0.5) :id :z))
+                                     b (sample (d/uniform 0 1) :id :b)]
+                                 (sample (d/flip 0.5) :id :y :stream true)
+                                 [a b])))]
         (with-redefs-fn {#'smc2/prior-draw (fn [& _]
                                              (fn [resolve _] (resolve {:a 0.25 :b 0.25})))
                          #'smc2/random-walk (fn [_]
@@ -111,8 +111,8 @@
   (with-root
     (fn []
       (let [model (fn [] (task (sample (d/flip 0.5) :id :a)
-                        (sample (d/flip 0.5) :id :y :stream true)
-                        (sample (d/flip 0.5) :id :b)))]
+                               (sample (d/flip 0.5) :id :y :stream true)
+                               (sample (d/flip 0.5) :id :b)))]
         (with-redefs-fn {#'smc2/prior-draw (fn [& _]
                                              (fn [resolve _] (resolve {:a true :b true})))}
           #(is (thrown-with-msg? clojure.lang.ExceptionInfo #"first inner stream barrier"

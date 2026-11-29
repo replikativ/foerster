@@ -162,7 +162,7 @@
 (deftest an-involutive-move-is-an-smcp3-step-and-an-mcmc-move
   (let [as-map (b/run-infer 31 #(smc/smc (fn [] (static-model)) 400 {:anchors #{:mu} :smcp3 random-walk-kernel}))
         as-pair (b/run-infer 31 #(smc/smc (fn [] (static-model)) 400 {:anchors #{:mu}
-                                                              :smcp3 (pair/from-involution random-walk-involution)}))]
+                                                                      :smcp3 (pair/from-involution random-walk-involution)}))]
     (is (= (mapv second (m/get-particles as-map)) (mapv second (m/get-particles as-pair)))
         "the pair draws as the map kernel does: the same weights")
     (is (= (mapv (comp m/get-value first) (m/get-particles as-map))

@@ -105,7 +105,7 @@
                                   (swap! log conj :mine)
                                   [x @log])))
              posterior (infer! #(inference/smc-infer model 400 (assoc F :batch 16 :executor exec
-                                                                    :resample-threshold 1.0 :seed 3)))
+                                                                      :resample-threshold 1.0 :seed 3)))
              values (mapv measure/get-value (measure/get-contexts posterior))
              ws (mapv #(Math/exp (second %)) (measure/get-particles posterior))
              mean (/ (reduce + (map * (map first values) ws)) (reduce + ws))]
@@ -122,9 +122,9 @@
   (in-root
    (let [calls (atom 0)
          posterior (infer! #(inference/smc-infer (fn [] (task (let [answer (swap! calls inc)]
-                                                              (observe (dist/normal 0.0 1.0) 0.0 :id :evidence)
-                                                              answer)))
-                                               4 F))]
+                                                                (observe (dist/normal 0.0 1.0) 0.0 :id :evidence)
+                                                                answer)))
+                                                 4 F))]
      (is (= 4 @calls))
      (is (= #{1 2 3 4} (set (map measure/get-value (measure/get-contexts posterior))))))))
 
@@ -137,10 +137,10 @@
     (try
       (in-root
        (let [posterior (infer! #(inference/smc-infer
-                               (fn [] (task (try (observe (dist/normal 0.0 1.0) 0.0 :id :evidence)
-                                                 :done
-                                                 (finally (swap! finalized conj (v2/current-world))))))
-                               n (assoc F :executor exec :resample-threshold 2.0)))]
+                                 (fn [] (task (try (observe (dist/normal 0.0 1.0) 0.0 :id :evidence)
+                                                   :done
+                                                   (finally (swap! finalized conj (v2/current-world))))))
+                                 n (assoc F :executor exec :resample-threshold 2.0)))]
          (is (= (repeat n :done) (map measure/get-value (measure/get-contexts posterior))))
          (is (= n (count @finalized)))
          (is (apply distinct? (map #(System/identityHashCode %) @finalized)) "each world reaches one end")))
@@ -201,10 +201,10 @@
                                  (binding [v2/*world* caller] (reset! state :changed)))
                                (apply smc args))]
          (let [posterior (infer! #(run (fn [] (task (let [x (sample (dist/normal 0.0 1.0) :id :x)]
-                                                    (observe (dist/normal x 1.0) 0.5 :id :y)
-                                                    (swap! log conj :mine)
-                                                    [@state @log])))
-                                     F))]
+                                                      (observe (dist/normal x 1.0) 0.5 :id :y)
+                                                      (swap! log conj :mine)
+                                                      [@state @log])))
+                                       F))]
            (is (> @runs 1) (str method ": several runs"))
            (is (= :changed @state) (str method ": the caller changed meanwhile"))
            (is (every? #{[:before [:root :mine]]} (map measure/get-value (measure/get-contexts posterior)))
@@ -297,11 +297,11 @@
   (in-root
    (let [log (v2/atom [:root])
          posterior (infer! #(inference/infer (fn [] (task (let [x (sample (dist/flip 0.5) :id :x)]
-                                                          (swap! log conj x)
-                                                          (let [y (sample (dist/categorical {:a 0.2 :b 0.8}) :id :y)]
-                                                            (swap! log conj y)
-                                                            @log))))
-                                           (assoc F :method :enumerate)))]
+                                                            (swap! log conj x)
+                                                            (let [y (sample (dist/categorical {:a 0.2 :b 0.8}) :id :y)]
+                                                              (swap! log conj y)
+                                                              @log))))
+                                             (assoc F :method :enumerate)))]
      (is (= #{[:root true :a] [:root true :b] [:root false :a] [:root false :b]}
             (set (map (comp measure/get-value first) (measure/get-particles posterior))))
          "each branch sees its own writes and no other branch's")
@@ -342,12 +342,12 @@
   (in-root
    (let [queue (v2/atom backlog)
          posterior (infer! #(inference/infer (fn [] (queue-model queue))
-                                           (assoc F :method :pmmh :particles 60 :iterations 600 :burn 50
-                                                  :params #{:speed}
-                                                  :propose (fn [{:keys [speed]}]
-                                                             {:theta {:speed (if (= speed 0.8) 1.4 0.8)}
-                                                              :log-ratio 0.0})
-                                                  :seed 21)))]
+                                             (assoc F :method :pmmh :particles 60 :iterations 600 :burn 50
+                                                    :params #{:speed}
+                                                    :propose (fn [{:keys [speed]}]
+                                                               {:theta {:speed (if (= speed 0.8) 1.4 0.8)}
+                                                                :log-ratio 0.0})
+                                                    :seed 21)))]
      (is (< (Math/abs (- p-fast (fast-fraction posterior))) 0.1)
          (str (fast-fraction posterior) " vs exact " p-fast))
      (is (served-once? (map measure/get-value (measure/get-contexts posterior))))
@@ -355,15 +355,15 @@
 
 (defn- program-run [queue n seed]
   (infer! #(ip/run {:seed seed :world-policy :fork}
-                 (fn [scope]
-                   (task
+                   (fn [scope]
+                     (task
                     ;; importance weights, resampling (copies of the
                     ;; particles' worlds), then moves
-                    (let [p (await-op (ip/initialize scope (ip/trace-target (fn [] (queue-model queue)) F) n))
-                          p (ip/advance scope p (ip/temperature (:target p) 1.0))
-                          p (await-op (ip/resample scope p))
-                          p (await-op (ip/move scope p (kernel/single-site-mh-kernel 2)))]
-                      (ip/finish scope p)))))))
+                      (let [p (await-op (ip/initialize scope (ip/trace-target (fn [] (queue-model queue)) F) n))
+                            p (ip/advance scope p (ip/temperature (:target p) 1.0))
+                            p (await-op (ip/resample scope p))
+                            p (await-op (ip/move scope p (kernel/single-site-mh-kernel 2)))]
+                        (ip/finish scope p)))))))
 
 (deftest inference-programs-run-trace-targets-on-the-caller-s-state
   (in-root
@@ -382,9 +382,9 @@
    (testing "a :fork target needs a :fork program"
      (is (thrown-with-msg? Exception #"world-policy :fork"
                            (infer! #(ip/run {:seed 1}
-                                          (fn [scope]
-                                            (task (ip/finish scope (await-op (ip/initialize scope (ip/trace-target (fn [] (queue-model (v2/atom backlog))) F)
-                                                                                            4))))))))))))
+                                            (fn [scope]
+                                              (task (ip/finish scope (await-op (ip/initialize scope (ip/trace-target (fn [] (queue-model (v2/atom backlog))) F)
+                                                                                              4))))))))))))
 
 ;; -----------------------------------------------------------------------------
 ;; Blocks read the caller's state as inputs
@@ -403,10 +403,10 @@
    (let [center (v2/atom 3.0)
          log (v2/atom [])
          posterior (infer! #(inference/infer (fn [] (task (let [[x] (sample (block/block-dist centred {:center @center})
-                                                                          :id :x :init [0.0])]
-                                                          (swap! log conj x)
-                                                          x)))
-                                           (assoc F :method :nuts :iterations 600 :chains 2 :burn 300 :seed 7)))
+                                                                            :id :x :init [0.0])]
+                                                            (swap! log conj x)
+                                                            x)))
+                                             (assoc F :method :nuts :iterations 600 :chains 2 :burn 300 :seed 7)))
          xs (map measure/get-value (measure/get-contexts posterior))]
      (is (< (Math/abs (- 3.0 (/ (reduce + xs) (count xs)))) 0.2))
      (is (= [] @log) "nothing reaches the caller"))))
@@ -430,11 +430,11 @@
    (let [center (v2/atom 1.5)
          log (v2/atom [])
          posterior (infer! #(inference/parallel-tempering-infer
-                           (fn [] (task (let [[a b] (sample (block/block-dist pt-block {:center @center})
-                                                            :id :theta :init [0.0 0.0])]
-                                          (swap! log conj :mine)
-                                          {:a a :b b :log @log})))
-                           6 (assoc F :rounds 8 :seed 3)))
+                             (fn [] (task (let [[a b] (sample (block/block-dist pt-block {:center @center})
+                                                              :id :theta :init [0.0 0.0])]
+                                            (swap! log conj :mine)
+                                            {:a a :b b :log @log})))
+                             6 (assoc F :rounds 8 :seed 3)))
          values (map measure/get-value (measure/get-contexts posterior))
          mean-a (/ (reduce + (map :a values)) (count values))]
      (is (< (Math/abs (- 1.5 mean-a)) 0.1) (str mean-a))

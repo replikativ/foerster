@@ -132,9 +132,9 @@
      (loop [iteration 0]
        (let [qs @q-dists
              measure (pcps/await (async/op-of (particles model-task num-particles
-                                       (assoc opts
-                                              :resample-threshold 0.0
-                                              :policy (itrace/policy {:draw (variational-draw q-dists)})))))]
+                                                         (assoc opts
+                                                                :resample-threshold 0.0
+                                                                :policy (itrace/policy {:draw (variational-draw q-dists)})))))]
          (if (>= iteration num-iterations)
            (assoc measure :variational-dists @q-dists)
            (let [ps (m/get-particles measure)

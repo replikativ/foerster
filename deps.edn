@@ -21,8 +21,8 @@
         ;; 0.1.202: a released world gives back its state once quiescent,
         ;; so a long stream (smc/stream with :retain) runs in bounded memory.
         ;; (0.1.201 retired a world mid-drain: do not use it.)
-        ;; engine v2 (0.2), during the port: a local checkout of engine-v2
-        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "97514a6ad49d297cc3aaa614cb982d3fc2952b27"}
+        ;; engine v2 (0.2): pin the integrated engine-v2 revision
+        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "12d59c94799860e8c6c051bc28cd4e1a14b4937f"}
         ;; seeds: generator states from content hashes (`foerster.random`)
         org.replikativ/hasch {:mvn/version "0.4.104"}
         org.replikativ/logging {:mvn/version "0.1.3"}}

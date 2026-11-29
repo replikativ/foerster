@@ -39,8 +39,8 @@
   ;; x ~ N(0,1), 2 ~ N(x,1)  =>  x | y ~ N(1, 1/2).  (x, u) -> (x+u, -u).
   (random/set-seed! 4)
   (let [model (fn [] (task (let [x (sample (dist/normal 0.0 1.0) :id :x)]
-                        (observe (dist/normal x 1.0) 2.0 :id :y)
-                        x)))
+                             (observe (dist/normal x 1.0) 2.0 :id :y)
+                             x)))
         q (dist/normal 0.0 0.8)
         move {:propose (fn [_] (let [u (dist/draw q)] {:aux u :log-q (dist/logpdf q u)}))
               :log-q (fn [_ u] (dist/logpdf q u))
@@ -52,8 +52,8 @@
 (defn- gamma-poisson []
   ;; λ ~ Gamma(2, 1), 5 ~ Poisson(λ)  =>  λ | y ~ Gamma(7, 2): mean 3.5
   (task (let [l (sample (dist/gamma 2.0 1.0) :id :l)]
-            (observe (dist/poisson l) 5 :id :y)
-            l)))
+          (observe (dist/poisson l) 5 :id :y)
+          l)))
 
 (defn- scale-move
   "(λ, s) -> (λ·s, 1/s), log s ~ U(-1, 1): q(s) = 1/(2s) on [e⁻¹, e].

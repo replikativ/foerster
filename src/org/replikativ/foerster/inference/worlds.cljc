@@ -113,6 +113,11 @@
 ;; every world discarded before the result or error is delivered; particles
 ;; keep their worlds' descriptors.
 
+(def ^:private canonical-start-address
+  ;; The initial savepoint's address salts each particle's seed. Keep the
+  ;; address from the v2 port explicitly so edits cannot change those streams.
+  [[] 486564049190912])
+
 (defn in-canonical-worlds
   "A savepoint driver's run of `model` in canonical worlds of the caller's
   (see above): `(run model' root scope)` is a CPS operation resolving the
@@ -132,12 +137,12 @@
      (let [root (lt/fork opts source)]
        (itrace/mark-canonical! root)
        (try
-       (pcps/await (async/op-of (run (fn []
+         (pcps/await (async/op-of (run (fn []
                         ;; every particle runs the whole model: a canonical
                         ;; model's effects may be random without a sample site
-                        (task (sp/savepoint smc/start-site nil)
-                              (v2/await (model))))
-                      root nil)))
+                                         (task (sp/savepoint smc/start-site nil {:id canonical-start-address})
+                                               (v2/await (model))))
+                                       root nil)))
          (catch #?(:clj Throwable :cljs :default) e
            (throw (if (lt/stopping? e)
                     e

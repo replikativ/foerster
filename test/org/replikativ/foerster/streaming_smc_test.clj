@@ -28,11 +28,11 @@
 
 (defn- random-walk [root]
   (task
-     (loop [t 0 x (sample (dist/normal 0.0 1.0) :id [:x 0])]
-       (sample (dist/normal x 1.0) :id [:y t] :stream true)
-       (if (= t (dec (count ys)))
-         x
-         (recur (inc t) (sample (dist/normal x 1.0) :id [:x (inc t)]))))))
+   (loop [t 0 x (sample (dist/normal 0.0 1.0) :id [:x 0])]
+     (sample (dist/normal x 1.0) :id [:y t] :stream true)
+     (if (= t (dec (count ys)))
+       x
+       (recur (inc t) (sample (dist/normal x 1.0) :id [:x (inc t)]))))))
 
 (defn- kalman
   "[mean var log-likelihood] of the filtering distribution after each y."
@@ -133,9 +133,9 @@
 
 (defn- endless-walk [root]
   (task
-     (loop [t 0 x (sample (dist/normal 0.0 1.0) :id [:x 0])]
-       (sample (dist/normal x 1.0) :id [:y t] :stream true)
-       (recur (inc t) (sample (dist/normal x 1.0) :id [:x (inc t)])))))
+   (loop [t 0 x (sample (dist/normal 0.0 1.0) :id [:x 0])]
+     (sample (dist/normal x 1.0) :id [:y t] :stream true)
+     (recur (inc t) (sample (dist/normal x 1.0) :id [:x (inc t)])))))
 
 (deftest a-push-does-not-convert-the-history
   ;; The step measure is built at every push. Converting every particle's

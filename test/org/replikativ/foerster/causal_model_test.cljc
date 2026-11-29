@@ -6,9 +6,7 @@
             [org.replikativ.foerster.causal.counterfactual :as cf]
             [org.replikativ.foerster.causal.attribution :as attribution]
             [org.replikativ.foerster.dist :as dist]
-            [org.replikativ.foerster.random :as random]
-            
-            ))
+            [org.replikativ.foerster.random :as random]))
 
 (def dag {:directed [[:z :x] [:z :y] [:x :y]]})
 

@@ -34,11 +34,24 @@
     (is (= vs (values opts 2)) ":seed fixes the run, whatever the process generator")
     (is (not= vs (values (assoc opts :seed 100) 1)) "another seed, another run")))
 
+(deftest canonical-particle-seeds-preserve-the-v2-baseline
+  (let [model (fn []
+                (task
+                 (let [x (sample (dist/flip 0.3) :id :x)
+                       y (sample (dist/flip (if x 0.8 0.2)) :id :y)]
+                   (observe (dist/flip (if x 0.9 0.2)) true :id :obs-x)
+                   (observe (dist/flip (if y 0.7 0.1)) true :id :obs-y)
+                   [x y])))
+        posterior (b/run-infer 1 #(infer/smc-infer model 40 {:seed 91 :world-policy :fork}))]
+    (is (= {[false false] 17 [false true] 4 [true false] 1 [true true] 18}
+           (frequencies (map m/get-value (m/get-contexts posterior)))))
+    (is (= -1.1768441369376839 (m/log-marginal posterior)))))
+
 (deftest impossible-and-empty-runs-say-so
   (testing "a population whose particles are all impossible has no posterior"
     (let [measure (b/run-infer 3 #(infer/infer (fn [] (task (let [x (sample (dist/normal 0.0 1.0) :id :x)]
-                                                       (observe (dist/uniform 5.0 6.0) x :id :y)
-                                                       x)))
+                                                              (observe (dist/uniform 5.0 6.0) x :id :y)
+                                                              x)))
                                                {:method :smc :particles 20}))]
       (is (= ##-Inf (m/log-marginal measure)))
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"probability zero"
@@ -53,8 +66,8 @@
                   {:method :ipmcmc :particles 5 :iterations 2 :num-nodes 4}]]
       (testing [(:method opts) wp]
         (let [measure (b/run-infer 3 #(infer/infer (fn [] (task (let [x (sample (dist/normal 0.0 1.0) :id :x)]
-                                                           (observe (dist/uniform 5.0 6.0) x :id :y)
-                                                           x)))
+                                                                  (observe (dist/uniform 5.0 6.0) x :id :y)
+                                                                  x)))
                                                    (assoc opts :world-policy wp)))]
           (is (nil? (m/log-marginal measure)) "pooled chains do not estimate evidence")
           (is (every? #(= ##-Inf (second %)) (m/get-particles measure))

@@ -178,12 +178,12 @@
                     (when (compare-and-set! failed false true) (reject t)))]
         (try
           (execution/spread! executor chains
-                         (fn [i]
-                           (try
-                             (when-not @failed
-                               (aset results i (random/with-stream* (nth seeds i) ::rmh chain)))
-                             (catch Throwable t (fail! t))
-                             (finally (done!)))))
+                             (fn [i]
+                               (try
+                                 (when-not @failed
+                                   (aset results i (random/with-stream* (nth seeds i) ::rmh chain)))
+                                 (catch Throwable t (fail! t))
+                                 (finally (done!)))))
           (catch Throwable t (fail! t))
           (finally (done!))))
       (catch Throwable t (reject t)))))

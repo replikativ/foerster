@@ -3,31 +3,28 @@
 ;; foerster runs probabilistic programs: ordinary Clojure code with
 ;; **sample** and **observe** sites, whose posterior an inference algorithm
 ;; approximates with weighted samples. Programs are
-;; [spindel](https://github.com/replikativ/spindel) spins, and every site is a
+;; [spindel](https://github.com/replikativ/spindel) tasks, and every site is a
 ;; spindel *savepoint*, so inference forks, copies and abandons the worlds the
 ;; program runs in.
 
 (ns foerster.getting-started
-  (:require [org.replikativ.foerster.core :as infer]
+  (:require [foerster.notebook :as notebook]
+            [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [sample observe factor]]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.core :as sp]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
+            [org.replikativ.spindel.v2.core :refer [task]]
             [scicloj.kindly.v4.kind :as kind]
             [scicloj.tableplot.v1.plotly :as plotly]
             [tablecloth.api :as tc]))
 
 ;; ## A world to run in
 ;;
-;; Spins run in an *execution context*, a spindel world. Creating a spin
-;; needs one bound, and so does running one: at the REPL one world is
-;; enough, and `sp/with-context` binds it for the code inside. (Inference
-;; makes its own worlds for the particles; this one is only where the model
-;; is created and the result delivered.)
-
-(def world (sp/create-execution-context))
+;; Spindel tasks run in a world. The notebook's `run!` helper binds an owned
+;; world while starting inference, reads the task's value, then releases
+;; and joins the world. Inference calls the model function in its particle
+;; worlds. [Models in Worlds](foerster.worlds.html) shows the lifecycle.
 
 ;; Seeding the generator makes every draw below reproducible
 ;; (see [Distributions and Reproducibility](https://github.com/replikativ/foerster/blob/main/doc/distributions.md)).
@@ -44,15 +41,15 @@
 (def tosses [true true false true true true true])
 
 (defn coin []
-  (spin
+  (task
    (let [p (sample (dist/beta 1.0 1.0) :id :p)]
      (doseq [t tosses]
        (observe (dist/flip p) t))
      p)))
 
-;; A few rules come from spindel: effects belong to an explicit `spin`
+;; A few rules come from spindel: effects belong to an explicit `task`
 ;; scope. Native `doseq` and `loop`/`recur` work inside it. An effectful
-;; callback passed to a higher-order function needs its own `spin`, whose
+;; callback passed to a higher-order function needs its own `task`, whose
 ;; result the caller explicitly awaits. Lazy `for` keeps Clojure's ordinary
 ;; semantics (see the [Language](https://github.com/replikativ/foerster/blob/main/doc/language.md) guide).
 
@@ -66,12 +63,11 @@
 ;; observations it *resamples*, duplicating the particles that explain the
 ;; data well and dropping the others.
 ;;
-;; `smc-infer` returns a spin. At the REPL we deref it (blocking until it is
-;; done); inside another spin we would `await` it.
+;; `smc-infer` takes a model function and returns a task handle. At the REPL
+;; use `spindel.v2.core/value`. Inside a task use `spindel.v2.core/await`.
 
 (def posterior
-  (sp/with-context world
-    @(infer/smc-infer (coin) 2000)))
+  (notebook/run! #(infer/smc-infer coin 2000)))
 
 ;; The result is an *empirical measure*: weighted samples of the program's
 ;; value. `query` summarizes it:
@@ -119,7 +115,7 @@
 (def measurements [1.3 0.7 1.9 1.0])
 
 (defn normal-mean []
-  (spin
+  (task
    (let [mu (sample (dist/normal 0.0 10.0) :id :mu)]
      (loop [[y & more] measurements]
        (when y
@@ -128,8 +124,7 @@
      mu)))
 
 (def mu-posterior
-  (sp/with-context world
-    @(infer/smc-infer (normal-mean) 2000)))
+  (notebook/run! #(infer/smc-infer normal-mean 2000)))
 
 (select-keys (infer/query mu-posterior identity) [:mean :std-dev])
 
@@ -140,7 +135,7 @@
 ;; directly — here a soft preference for small `sigma`:
 
 (defn location-and-scale []
-  (spin
+  (task
    (let [mu (sample (dist/normal 0.0 10.0) :id :mu)
          sigma (sample (dist/gamma 2.0 1.0) :id :sigma)]
      (factor (- sigma))
@@ -150,7 +145,7 @@
          (recur more)))
      {:mu mu :sigma sigma})))
 
-(def both (sp/with-context world @(infer/smc-infer (location-and-scale) 2000)))
+(def both (notebook/run! #(infer/smc-infer location-and-scale 2000)))
 
 {:mu (:mean (infer/query both :mu))
  :sigma (:mean (infer/query both :sigma))}

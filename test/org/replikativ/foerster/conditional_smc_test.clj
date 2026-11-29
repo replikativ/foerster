@@ -21,7 +21,7 @@
 
 (deftest the-retained-particle-is-conditioned-like-the-others
   (let [measure (b/run-infer 21 #(infer/infer (fn [] (model)) {:method :pgibbs :particles 2 :iterations 4000
-                                                       :policy (itrace/policy {:constraints {:y true}})}))
+                                                               :policy (itrace/policy {:constraints {:y true}})}))
         {:keys [mean]} (d/summary measure identity)]
     (is (< (Math/abs (- mean 0.9)) 0.03) (str "P(x = 1) " mean))))
 
@@ -45,8 +45,8 @@
   ;; the retained particle moves too (`smc/retained-stages`); its exactness is
   ;; checked by enumeration in `sweep-enumeration-test`, this is the API path
   (let [measure (b/run-infer 23 #(infer/infer (fn [] (model)) {:method :pgibbs :particles 3 :iterations 3000
-                                                       :anchors :all :rejuvenate {:moves 1}
-                                                       :policy (itrace/policy {:constraints {:y true}})}))
+                                                               :anchors :all :rejuvenate {:moves 1}
+                                                               :policy (itrace/policy {:constraints {:y true}})}))
         {:keys [mean]} (d/summary measure identity)]
     (is (< (Math/abs (- mean 0.9)) 0.03) (str "P(x = 1) " mean))))
 

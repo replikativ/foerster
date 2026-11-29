@@ -8,20 +8,19 @@
 
 (ns foerster.streaming
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.foerster.dist :as dist]
+  (:require [foerster.notebook :as notebook]
+            [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [sample]]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.inference.smc :as smc]
-            [org.replikativ.spindel.core :as sp]
-            [org.replikativ.spindel.effects.await :refer [await]]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
+            [org.replikativ.spindel.v2.core :refer [task]]
+            [org.replikativ.foerster.runtime.async :refer [await-op]]
             [scicloj.kindly.v4.kind :as kind]
             [scicloj.tableplot.v1.plotly :as plotly]
             [tablecloth.api :as tc]))
 
-(def world (sp/create-execution-context))
 (random/set-seed! 5)
 
 ;; ## A tracking model
@@ -33,7 +32,7 @@
 (def measurements [0.8 1.9 1.2 3.0 2.5 3.9 4.1 3.6 5.2 6.0])
 
 (defn tracker []
-  (spin
+  (task
    (loop [t 0
           x (sample (dist/normal 0.0 1.0) :id [:x 0])]
      (sample (dist/normal x 1.0) :id [:y t] :stream true)
@@ -45,11 +44,8 @@
 ;;
 ;; `smc/stream` is a CPS operation: it resolves a *step* once every particle
 ;; waits at its next stream site. A step carries the current `:measure`, a
-;; `:push` function taking the next value, and `:done?`. Inside a spin
-;; `await` takes a CPS operation; at the REPL we deref such a spin.
-
-(defn run [operation]
-  (sp/with-context world @(spin (await operation))))
+;; `:push` function taking the next value, and `:done?`. Use `await-op`
+;; inside a task to await these operations.
 
 (defn filtered
   "Posterior mean and standard deviation of x_t."
@@ -61,14 +57,16 @@
     [mu (Math/sqrt (reduce + (map (fn [w x] (* w (let [d (- x mu)] (* d d)))) ws xs)))]))
 
 (def steps
-  (sp/with-context world
-    (loop [step (run (smc/stream (tracker) 2000))
-           t 0
-           out []]
-      (if (= t (count measurements))
-        out
-        (let [step' (run ((:push step) (nth measurements t)))]
-          (recur step' (inc t) (conj out (filtered (:measure step') t))))))))
+  (notebook/run!
+   (fn []
+     (task
+      (loop [step (await-op (smc/stream tracker 2000))
+             t 0
+             out []]
+        (if (= t (count measurements))
+          (do (await-op (:close-operation step)) out)
+          (let [step' (await-op ((:push step) (nth measurements t)))]
+            (recur step' (inc t) (conj out (filtered (:measure step') t))))))))))
 
 ;; ## Against the exact answer
 ;;

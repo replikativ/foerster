@@ -14,7 +14,7 @@
   (doseq [scheme [:systematic :stratified :residual :multinomial]]
     (testing (name scheme)
       (let [measure (b/run-infer 21 #(smc/smc (fn [] (b/conjugate-model)) 1000 {:resampling scheme
-                                                                        :resample-threshold 1.0}))]
+                                                                                :resample-threshold 1.0}))]
         (is (< (Math/abs (- (m/log-marginal measure) b/conjugate-log-evidence)) 0.2)
             (str (m/log-marginal measure) " vs " b/conjugate-log-evidence))))))
 

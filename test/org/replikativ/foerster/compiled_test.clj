@@ -54,7 +54,7 @@
   (let [ys [0.8 1.4 0.3 1.9 1.1 0.6 1.5 0.9]
         exact (/ (reduce + ys) (inc (count ys)))
         run #(b/run-infer 3 (fn [] (infer/infer (fn [] (normal-mean ys)) {:method :rmh :compiled? true :iterations 8000
-                                                                  :burn 500 :chains 2 :step-size 0.6 :seed [1 2]})))
+                                                                          :burn 500 :chains 2 :step-size 0.6 :seed [1 2]})))
         measure (run)
         mus (map m/get-value (m/get-contexts measure))]
     (is (= [7500 7500] (:chain-lengths measure)))
@@ -85,8 +85,8 @@
         run (fn [executor]
               (with-redefs [clojure.core/future-call (fn [_] (throw (ex-info "a chain on a future" {})))]
                 (b/run-infer 4 (fn [] (infer/infer (fn [] (normal-mean ys)) {:method :rmh :compiled? true :iterations 300
-                                                                     :chains 3 :step-size 0.6 :seed [3 4]
-                                                                     :executor executor})))))
+                                                                             :chains 3 :step-size 0.6 :seed [3 4]
+                                                                             :executor executor})))))
         tasks (atom 0)
         pool (sched/thread-pool-executor {:threads 2})]
     (try

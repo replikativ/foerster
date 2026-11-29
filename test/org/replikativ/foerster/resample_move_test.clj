@@ -53,16 +53,16 @@
   (let [plain (b/hmm-error (b/weighted-values (b/run-infer 11 #(smc/smc (fn [] (hmm)) 300 {:resample-threshold 1.0}))))
         moved (b/hmm-error (b/weighted-values
                             (b/run-infer 11 #(smc/smc (fn [] (hmm)) 300 {:resample-threshold 1.0
-                                                                 :anchors :all
-                                                                 :rejuvenate {:moves 2}}))))]
+                                                                         :anchors :all
+                                                                         :rejuvenate {:moves 2}}))))]
     (is (< moved 0.045) (str "rms " moved))
     (is (< moved plain) (str moved " vs plain " plain))))
 
 (deftest a-lag-window-bounds-the-live-anchors
   (let [n 100
         measure (b/run-infer 12 #(smc/smc (fn [] (hmm)) n {:resample-threshold 1.0
-                                                   :anchors {:lag 2}
-                                                   :rejuvenate {:moves 1}}))
+                                                           :anchors {:lag 2}
+                                                           :rejuvenate {:moves 1}}))
         {:keys [max-anchors moves]} (:rejuvenation measure)]
     ;; one latent state per step: the window holds at most lag + 1 per particle
     (is (<= max-anchors (* n 3)) (str max-anchors))
@@ -149,11 +149,11 @@
 
 (defn- random-walk [root]
   (task
-     (loop [t 0 x (sample (dist/normal 0.0 1.0) :id [:x 0])]
-       (sample (dist/normal x 1.0) :id [:y t] :stream true)
-       (if (= t (dec (count stream-ys)))
-         x
-         (recur (inc t) (sample (dist/normal x 1.0) :id [:x (inc t)]))))))
+   (loop [t 0 x (sample (dist/normal 0.0 1.0) :id [:x 0])]
+     (sample (dist/normal x 1.0) :id [:y t] :stream true)
+     (if (= t (dec (count stream-ys)))
+       x
+       (recur (inc t) (sample (dist/normal x 1.0) :id [:x (inc t)]))))))
 
 (deftest streaming-with-a-lag-tracks-the-kalman-filter
   ;; the stream data stay fixed in every move; the last state follows the
@@ -186,8 +186,8 @@
   ;; sweep, which needs stream values not yet seen
   (let [root (v2/world)
         model (fn [] (task (let [x (sample (dist/bernoulli 0.5) :id :x)]
-                        (sample (dist/flip 0.5) :id :y :stream true)
-                        x)))
+                             (sample (dist/flip 0.5) :id :y :stream true)
+                             x)))
         p (promise)]
     (try ((smc/stream model 2 {:retained {:x 1} :anchors :all :rejuvenate {}})
           #(deliver p %) #(deliver p %))

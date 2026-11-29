@@ -10,9 +10,7 @@
             [org.replikativ.foerster.runtime.trace-owner :as owner]
             [org.replikativ.spindel.v2.savepoint :as sp]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
-            
-            ))
+            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
 
 (defn- run [make]
   (binding [v2/*world* (v2/world)]
@@ -209,8 +207,8 @@
                                         (task
                                          (let [p (await-op (ip/initialize scope (ip/trace-target (fn [] (coin-model)) {:beta 1.0}) 2))
                                                p (await-op (ip/move scope p
-                                                                 (k/cycle 1 [(k/single-site-mh-kernel 1)
-                                                                             (k/random-walk-mh-kernel 2 {:burn 1})])))]
+                                                                    (k/cycle 1 [(k/single-site-mh-kernel 1)
+                                                                                (k/random-walk-mh-kernel 2 {:burn 1})])))]
                                            (ip/finish scope p)))))))))
 
 (deftest transport-requires-resampling-away-zero-weight-slots
@@ -244,8 +242,8 @@
                              (fn [scope]
                                (task
                                 (let [model (fn [] (task (let [h (sample (d/flip 0.5) :id :h)]
-                                                    (observe (d/flip (if h 1.0 0.0)) true :id :y)
-                                                    h)))
+                                                           (observe (d/flip (if h 1.0 0.0)) true :id :y)
+                                                           h)))
                                       source (ip/trace-target model {:beta 1.0})
                                       destination (ip/temperature source 1.0)
                                       kernel (ip/transport-kernel source destination

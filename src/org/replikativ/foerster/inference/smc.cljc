@@ -161,8 +161,8 @@
   (let [pairs (vec pairs)]
     (when (seq pairs)
       (execution/spread! nil (count pairs)
-                  (fn [i] (try (let [[sp value] (nth pairs i)] (sp/resume sp value))
-                               (catch #?(:clj Throwable :cljs :default) e (fail! e))))))))
+                         (fn [i] (try (let [[sp value] (nth pairs i)] (sp/resume sp value))
+                                      (catch #?(:clj Throwable :cljs :default) e (fail! e))))))))
 
 (defn- all-forked
   "Fork each of `sps` (a vector) into a world; resolves the child savepoints
@@ -595,10 +595,17 @@
         ;; the session lives in the caller's scope, which quiesces only when
         ;; the caller ends it, after the outcome
         finish! (fn [callback outcome]
-                  (when-not (:finished? (first (swap-vals! state assoc :finished? true)))
-                    (if (:scope opts)
-                      (do (callback outcome) (close!))
-                      (close! #(callback outcome)))))
+                  (let [deliver! #(if (:scope opts)
+                                    (do (callback outcome) (close!))
+                                    (close! (fn [] (callback outcome))))
+                        [before _] (swap-vals! state
+                                               (fn [s]
+                                                 (if (:finished? s)
+                                                   s
+                                                   (cond-> (assoc s :finished? true)
+                                                     (:launching? s) (assoc :deliver! deliver!)))))]
+                    (when-not (or (:finished? before) (:launching? before))
+                      (deliver!))))
         fail! #(finish! on-error %)
         ;; without `on-idle` the caller takes no stream: waiting at a
         ;; stream site is a failure, and the session closes with it
@@ -763,18 +770,31 @@
                   (finish! on-done (measure @state)))))
 
             (spawn! [first-sp]
-              ;; the root's first savepoint becomes N particle worlds
-              ((if copy?
-                 (all-copied (vec (repeat n first-sp)))
-                 (all-forked (vec (repeat n first-sp))))
-               (fn [children]
-                 (when-not copy? (sp/abandon first-sp))
-                 (doseq [[slot child] (map-indexed vector children)]
-                   (v2/update-in-world! (:savepoint/world child) [:inference :slot] (constantly slot))
-                   (if (= start-site (:savepoint/site child))
-                     (sp/resume child nil)
-                     (run-site! child))))
-               fail!))
+              ;; A particle can fail during activation. Finish claims the
+              ;; outcome then, but closing the session must wait until the
+              ;; launch is done borrowing the other children.
+              (let [[before _] (swap-vals! state #(if (:finished? %) % (assoc % :launching? true)))]
+                (when-not (:finished? before)
+                  (try
+                    (lt/with-admission
+                      opts
+                      (fn []
+                        (let [sources (vec (repeat n first-sp))]
+                          ((if copy? (all-copied sources) (all-forked sources))
+                           (fn [children]
+                             (when-not copy? (sp/abandon first-sp))
+                             (doseq [[slot child] (map-indexed vector children)
+                                     :while (not (:finished? @state))]
+                               (lt/check! opts)
+                               (v2/update-in-world! (:savepoint/world child) [:inference :slot] (constantly slot))
+                               (if (= start-site (:savepoint/site child))
+                                 (sp/resume child nil)
+                                 (run-site! child))))
+                           fail!))))
+                    (catch #?(:clj Throwable :cljs :default) e (fail! e))
+                    (finally
+                      (let [[before _] (swap-vals! state dissoc :launching? :deliver!)]
+                        (when-let [deliver! (:deliver! before)] (deliver!))))))))
 
             (barrier! []
               (let [k (swap! barriers inc)
@@ -812,9 +832,9 @@
                   (if (empty? updates)
                     ;; staying is a move too: its densities still weigh
                     (do (v2/update-in-world! world0 [:inference :log-weight]
-                                         (constantly (+ w0 (transport/correction 0.0 (or log-q 0.0)
-                                                                                 ((:backward smcp3) (itrace/choices t0) reverse)
-                                                                                 log-jacobian))))
+                                             (constantly (+ w0 (transport/correction 0.0 (or log-q 0.0)
+                                                                                     ((:backward smcp3) (itrace/choices t0) reverse)
+                                                                                     log-jacobian))))
                         (done entry))
                     (let [from (trace/earliest t0 (keys updates))
                           _ (when-let [fixed (seq (filter #(let [n (:note (get-in t0 [:trace/entries %]))]
@@ -902,18 +922,18 @@
                   (dotimes [i k]
                     (let [{:keys [sp value]} (nth entries i)]
                       ((async/now sp/fork sp {:handlers
-                                    {sp/any-site (fn [s] (sp/resume s (:value (decide! scoring s))))
-                                     sp/result-site (fn [{w :savepoint/world}]
-                                                      (let [score (weight-of w)]
-                                                        (sp/release-world! session w)
-                                                        (done! i score)))
-                                     sp/error-site (fn [{w :savepoint/world}]
-                                                     (sp/release-world! session w)
-                                                     (done! i ##-Inf))
+                                              {sp/any-site (fn [s] (sp/resume s (:value (decide! scoring s))))
+                                               sp/result-site (fn [{w :savepoint/world}]
+                                                                (let [score (weight-of w)]
+                                                                  (sp/release-world! session w)
+                                                                  (done! i score)))
+                                               sp/error-site (fn [{w :savepoint/world}]
+                                                               (sp/release-world! session w)
+                                                               (done! i ##-Inf))
                                      ;; given back by its owner: the inference stops
-                                     sp/abandoned-site (fn [e] (when (lt/released-end? e)
-                                                                 (when (compare-and-set! failed? false true)
-                                                                   (reject (:savepoint/payload e)))))}})
+                                               sp/abandoned-site (fn [e] (when (lt/released-end? e)
+                                                                           (when (compare-and-set! failed? false true)
+                                                                             (reject (:savepoint/payload e)))))}})
                        (fn [child]
                          (v2/update-in-world! (:savepoint/world child) [:inference :log-weight] (constantly 0.0))
                          (sp/resume child value))
