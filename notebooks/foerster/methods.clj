@@ -15,7 +15,8 @@
 
 (ns foerster.methods
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.foerster.block :as block]
+  (:require [foerster.notebook :as notebook]
+            [org.replikativ.foerster.block :as block]
             [org.replikativ.foerster.inference.cascade :as cascade]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.diagnostics :as d]
@@ -27,19 +28,16 @@
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.inference.scmc :as scmc]
             [org.replikativ.foerster.proposal :as proposal]
-            [org.replikativ.spindel.core :as sp]
-            [org.replikativ.spindel.effects.await :refer [await]]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
+            [org.replikativ.spindel.v2.core :refer [task]]
+            [org.replikativ.foerster.runtime.async :refer [await-op]]
             [scicloj.kindly.v4.kind :as kind]))
-
-(def world (sp/create-execution-context))
 
 (defn run
   "Run the inference `(make)` returns, seeded, in `world`, and time it."
   [seed make]
   (random/set-seed! seed)
   (let [t0 (System/nanoTime)
-        measure (sp/with-context world @(make))]
+        measure (notebook/run! make)]
     {:measure measure
      :ms (long (/ (- (System/nanoTime) t0) 1e6))}))
 
@@ -72,7 +70,7 @@
 (def ys [0.9 1.4 0.3 1.1 0.6 1.8 0.7 1.2 0.4 1.0])
 
 (defn normal-mean []
-  (spin
+  (task
    (let [mu (sample (dist/normal 0.0 1.0) :id :mu)]
      (loop [i 0]
        (when (< i (count ys))
@@ -121,7 +119,7 @@ exact
 (defn block-model
   "A model that is one block site and nothing else."
   [blk]
-  (spin (let [[a b] (sample (block/block-dist blk nil) :id :theta :init [0.0 0.0])]
+  (task (let [[a b] (sample (block/block-dist blk nil) :id :theta :init [0.0 0.0])]
           {:a a :b b})))
 
 ;; **A bimodal block**: a ~ 0.3·N(−4, 0.4²) + 0.7·N(4, 0.4²), b ~ N(0, 0.4²),
@@ -162,7 +160,7 @@ exact
 ;; John reports. P(burglary | John calls) is a sum over eight joint states:
 
 (defn burglary []
-  (spin
+  (task
    (let [burglary (sample (dist/flip 0.01) :id :burglary)
          quake (sample (dist/flip 0.02) :id :quake)
          alarm (sample (dist/flip (cond (and burglary quake) 0.95 burglary 0.94 quake 0.29 :else 0.001)) :id :alarm)]
@@ -176,7 +174,7 @@ exact
         z (reduce + (map second states))]
     {:p (/ (reduce + (map second (filter first states))) z) :log-z (Math/log z)}))
 
-(let [{:keys [measure]} (run 1 #(infer/infer (burglary) {:method :enumerate}))]
+(let [{:keys [measure]} (run 1 #(infer/infer burglary {:method :enumerate}))]
   {:particles (count (m/get-particles measure))
    :p-burglary (:mean (d/summary measure #(if % 1.0 0.0)))
    :log-evidence (m/log-marginal measure)
@@ -212,10 +210,10 @@ exact
  {:column-names particle-columns
   :row-vectors
   (into [["exact" (:mean exact) (:sd exact) "–" (:log-evidence exact) "–"]
-         (particle-row "importance sampling" identity (run 2 #(infer/infer (normal-mean) {:method :importance :particles 1000})))]
+         (particle-row "importance sampling" identity (run 2 #(infer/infer normal-mean {:method :importance :particles 1000})))]
         (for [scheme [:systematic :stratified :residual :multinomial]]
           (particle-row (str "SMC, " (name scheme)) identity
-                        (run 3 #(infer/smc-infer (normal-mean) 1000 {:resampling scheme})))))})
+                        (run 3 #(infer/smc-infer normal-mean 1000 {:resampling scheme})))))})
 
 ;; The resampling schemes differ in the variance they add (multinomial adds
 ;; the most); all are unbiased. After resampling the weights are equal, so
@@ -243,9 +241,9 @@ exact
  {:column-names particle-columns
   :row-vectors
   [["exact" (:mean exact) (:sd exact) "–" (:log-evidence exact) "–"]
-   (particle-row "SMC, :batch 50" identity (run 4 #(infer/smc-infer (normal-mean) 1000 {:batch 50})))
+   (particle-row "SMC, :batch 50" identity (run 4 #(infer/smc-infer normal-mean 1000 {:batch 50})))
    (particle-row "particle cascade, n = 300" identity
-                 (run 5 #(spin (await (cascade/cascade (normal-mean) 300)))))]})
+                 (run 5 #(task (await-op (cascade/cascade normal-mean 300)))))]})
 
 ;; *References*: Paige, Wood, Doucet & Teh (2014); Murray, Singh & Lee
 ;; (2021) on why a run ends by count, not by wall clock.
@@ -281,11 +279,11 @@ exact
 
 (def rejuvenation-runs
   (array-map
-   "SMC" (run 6 #(infer/smc-infer (normal-mean) 500))
-   "resample-move" (run 6 #(infer/smc-infer (normal-mean) 500
+   "SMC" (run 6 #(infer/smc-infer normal-mean 500))
+   "resample-move" (run 6 #(infer/smc-infer normal-mean 500
                                             {:anchors #{:mu}
                                              :rejuvenate {:moves 2 :propose (proposal/random-walk 0.2)}}))
-   "SMCP3" (run 6 #(infer/smc-infer (normal-mean) 500 {:anchors #{:mu} :smcp3 random-walk-kernel}))))
+   "SMCP3" (run 6 #(infer/smc-infer normal-mean 500 {:anchors #{:mu} :smcp3 random-walk-kernel}))))
 
 (kind/table
  {:column-names (conj particle-columns "distinct μ")
@@ -322,9 +320,9 @@ exact
  {:column-names particle-columns
   :row-vectors
   [["exact" (:mean exact) (:sd exact) "–" (:log-evidence exact) "–"]
-   (particle-row "tempered SMC" identity (run 7 #(infer/infer (normal-mean) {:method :tempered :particles 400})))
+   (particle-row "tempered SMC" identity (run 7 #(infer/infer normal-mean {:method :tempered :particles 400})))
    (particle-row "waste-free, P = 10" identity
-                 (run 7 #(infer/tempered-infer (normal-mean) 400 {:waste-free 10})))]})
+                 (run 7 #(infer/tempered-infer normal-mean 400 {:waste-free 10})))]})
 
 ;; *References*: Del Moral, Doucet & Jasra (2006); Zhou, Johansen & Aston
 ;; (2016); Dau & Chopin (2022).
@@ -356,13 +354,13 @@ exact
  {:column-names ["method" "mean" "sd" "ms"]
   :row-vectors
   (into [["exact" (:mean exact) (:sd exact) "–"]]
-        (for [[label make] [["PIMH, 100 × 20" #(infer/pimh-infer (normal-mean) 100 20)]
-                            ["particle Gibbs, 50 × 40" #(infer/pgibbs-infer (normal-mean) 50 40)]
-                            ["particle Gibbs with moves" #(infer/pgibbs-infer (normal-mean) 50 40
+        (for [[label make] [["PIMH, 100 × 20" #(infer/pimh-infer normal-mean 100 20)]
+                            ["particle Gibbs, 50 × 40" #(infer/pgibbs-infer normal-mean 50 40)]
+                            ["particle Gibbs with moves" #(infer/pgibbs-infer normal-mean 50 40
                                                                               {:anchors #{:mu}
                                                                                :rejuvenate {:moves 2 :propose (proposal/random-walk 0.2)}})]
-                            ["PGAS, 50 × 20" #(infer/pgas-infer (normal-mean) 50 20)]
-                            ["IPMCMC, 4 nodes" #(infer/ipmcmc-infer (normal-mean) 50 10 {:num-nodes 4})]]]
+                            ["PGAS, 50 × 20" #(infer/pgas-infer normal-mean 50 20)]
+                            ["IPMCMC, 4 nodes" #(infer/ipmcmc-infer normal-mean 50 10 {:num-nodes 4})]]]
           (let [{:keys [measure ms]} (run 8 make)
                 {:keys [mean sd]} (d/summary measure identity)]
             [label mean sd ms])))})
@@ -395,7 +393,7 @@ exact
 (def walk-ys [0.4 -0.6 1.9 0.2 2.8 1.1 3.5 2.0])
 
 (defn random-walk-model []
-  (spin (let [s (sample (dist/uniform 0.3 2.0) :id :s)]
+  (task (let [s (sample (dist/uniform 0.3 2.0) :id :s)]
           (loop [t 0 x 0.0]
             (if (= t (count walk-ys))
               s
@@ -416,7 +414,7 @@ exact
         ls (map #(Math/exp (kalman-log-lik %)) ss)]
     (/ (reduce + (map * ss ls)) (reduce + ls))))
 
-(let [{:keys [measure ms]} (run 9 #(infer/infer (random-walk-model)
+(let [{:keys [measure ms]} (run 9 #(infer/infer random-walk-model
                                                 {:method :pmmh :particles 40 :iterations 150 :burn 30
                                                  :params #{:s} :scale 0.3}))
       thetas (map :s (:thetas measure))]
@@ -426,7 +424,7 @@ exact
    :ms ms})
 
 ;; SMC² is a CPS operation like `smc/stream`: with the observations at
-;; `:stream` sites, `(smc2/smc2 (model) {:params #{:s} :n-theta 50 :n-x
+;; `:stream` sites, `(smc2/smc2 model {:params #{:s} :n-theta 50 :n-x
 ;; 100})` resolves a step whose `:push` takes the next observation and whose
 ;; `:measure` is the posterior over θ so far.
 ;;
@@ -462,8 +460,8 @@ exact
  {:column-names chain-columns
   :row-vectors
   [["exact" (:mean exact) (:sd exact) "–" "–" "–"]
-   (chain-row "single-site MH" identity (run 10 #(infer/infer (normal-mean) {:method :mh :iterations 2000 :burn 500})))
-   (chain-row "random-walk MH" identity (run 10 #(infer/infer (normal-mean) {:method :rmh :iterations 2000 :burn 500 :step-size 0.3})))]})
+   (chain-row "single-site MH" identity (run 10 #(infer/infer normal-mean {:method :mh :iterations 2000 :burn 500})))
+   (chain-row "random-walk MH" identity (run 10 #(infer/infer normal-mean {:method :rmh :iterations 2000 :burn 500 :step-size 0.3})))]})
 
 ;; A `:seed` makes a chain reproducible without the process generator, which
 ;; other sessions in the same JVM may be using: under two different process
@@ -471,7 +469,7 @@ exact
 
 (let [draws (fn [process-seed]
               (mapv m/get-value (m/get-contexts
-                                 (:measure (run process-seed #(infer/infer (normal-mean)
+                                 (:measure (run process-seed #(infer/infer normal-mean
                                                                            {:method :rmh :iterations 300 :chains 2
                                                                             :step-size 0.3 :seed 42}))))))]
   {:same-draws? (= (draws 11) (draws 12))})
@@ -504,14 +502,14 @@ exact
  {:column-names chain-columns
   :row-vectors
   [["exact" 1.0 0.3 "–" "–" "–"]
-   (chain-row "HMC, 0.1 × 8 steps" :a (run 13 #(infer/kernel-infer (block-model gauss-block)
+   (chain-row "HMC, 0.1 × 8 steps" :a (run 13 #(infer/kernel-infer (fn [] (block-model gauss-block))
                                                                    (k/within-gibbs (k/hmc-kernel 600 {:step-size 0.1 :steps 8 :samples :all :burn 100}))
                                                                    2)))
-   (chain-row "NUTS, variance metric" :a (run 13 #(infer/infer (block-model gauss-block)
+   (chain-row "NUTS, variance metric" :a (run 13 #(infer/infer (fn [] (block-model gauss-block))
                                                                {:method :nuts :iterations 600 :burn 300 :chains 2})))
-   (chain-row "NUTS, Fisher metric" :a (run 13 #(infer/infer (block-model gauss-block)
+   (chain-row "NUTS, Fisher metric" :a (run 13 #(infer/infer (fn [] (block-model gauss-block))
                                                              {:method :nuts :iterations 600 :burn 300 :chains 2 :metric :fisher})))
-   (chain-row "random-walk MH on the block" :a (run 13 #(infer/infer (block-model gauss-block)
+   (chain-row "random-walk MH on the block" :a (run 13 #(infer/infer (fn [] (block-model gauss-block))
                                                                      {:method :rmh :iterations 1500 :burn 500 :chains 2})))]})
 
 ;; *References*: Duane et al. (1987); Neal (2011); Hoffman & Gelman (2014);
@@ -556,7 +554,7 @@ exact
                                          [(* -0.5 (+ (* a a) (* b b))) (double-array [(- a) (- b)])]))}))
 
 (defn line-model []
-  (spin (let [[a b] (sample (block/block-dist prior-block nil) :id :theta :init [0.0 0.0])]
+  (task (let [[a b] (sample (block/block-dist prior-block nil) :id :theta :init [0.0 0.0])]
           (loop [i 0]
             (when (< i (count xs))
               (observe (dist/normal (+ a (* b (nth xs i))) 0.5) (nth line-ys i) :id [:y i])
@@ -568,7 +566,7 @@ exact
         sds [(* 1.5 (:a-sd line-exact)) (* 0.7 (:b-sd line-exact))]]
     (fn [th] (reduce + (map (fn [x m s] (let [z (/ (- x m) s)] (* -0.5 z z))) th mu sds)))))
 
-(let [r (run 14 #(infer/kernel-infer (line-model)
+(let [r (run 14 #(infer/kernel-infer line-model
                                      (k/delayed-acceptance-kernel 2000 {:theta poor-coarse}
                                                                   {:scales 0.15 :samples :all :burn 300})
                                      4))]
@@ -610,8 +608,8 @@ exact
 
 (def tempering-runs
   (array-map
-   "tempered SMC, 1000 particles" (run 15 #(infer/infer (block-model bimodal-block) {:method :tempered :particles 1000}))
-   "parallel tempering, 12 chains, 11 rounds" (run 15 #(infer/infer (block-model bimodal-block)
+   "tempered SMC, 1000 particles" (run 15 #(infer/infer (fn [] (block-model bimodal-block)) {:method :tempered :particles 1000}))
+   "parallel tempering, 12 chains, 11 rounds" (run 15 #(infer/infer (fn [] (block-model bimodal-block))
                                                                     {:method :parallel-tempering :chains 12 :rounds 11}))))
 
 (kind/table
@@ -680,7 +678,7 @@ exact
 (kind/table
  {:column-names particle-columns
   :row-vectors [["exact" (:mean exact) (:sd exact) "–" (:log-evidence exact) "–"]
-                (particle-row "BBVI, 200 × 40" identity (run 17 #(infer/bbvi-infer (normal-mean) 200 40)))]})
+                (particle-row "BBVI, 200 × 40" identity (run 17 #(infer/bbvi-infer normal-mean 200 40)))]})
 
 ;; Related: `learn/maximize-evidence` fits a model's parameters by maximum
 ;; marginal likelihood, Adam steps on central differences of an SMC

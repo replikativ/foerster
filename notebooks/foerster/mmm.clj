@@ -18,20 +18,18 @@
 ;; number is computed as the notebook renders, with fixed seeds.
 
 (ns foerster.mmm
-  (:require [org.replikativ.foerster.block :as block]
+  (:require [foerster.notebook :as notebook]
+            [org.replikativ.foerster.block :as block]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.diagnostics :as diagnostics]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [sample]]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.core :as sp]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
+            [org.replikativ.spindel.v2.core :refer [task]]
             [scicloj.kindly.v4.kind :as kind]
             [scicloj.tableplot.v1.plotly :as plotly]
             [tablecloth.api :as tc]))
-
-(def world (sp/create-execution-context))
 
 (defn r3 [x] (/ (Math/round (* 1000.0 (double x))) 1000.0))
 
@@ -291,7 +289,7 @@
 (def init (vec (concat [0.0 0.0] (repeat 3 0.0) (repeat 3 0.0) (repeat 3 0.0) (repeat 4 0.0) [0.0])))
 
 (defn model [inputs]
-  (spin (sample (block/block-dist mmm inputs) :id :theta :init init)))
+  (task (sample (block/block-dist mmm inputs) :id :theta :init init)))
 
 ;; ## Fitting
 ;;
@@ -301,11 +299,11 @@
 (defn run [seed f]
   (random/set-seed! seed)
   (let [t0 (System/nanoTime)
-        out (sp/with-context world @(f))]
+        out (notebook/run! f)]
     {:measure out :ms (long (/ (- (System/nanoTime) t0) 1e6))}))
 
 (def fit
-  (run 1 #(infer/infer (model inputs) {:method :nuts :iterations 1500 :burn 500 :chains 4})))
+  (run 1 #(infer/infer (fn [] (model inputs)) {:method :nuts :iterations 1500 :burn 500 :chains 4})))
 
 (defn natural
   "The parameter map of a draw (θ in unconstrained coordinates)."
@@ -438,7 +436,7 @@
 (def lift {:channel 2 :x 0.5 :dx 0.3 :delta 0.019 :sd 0.003})
 
 (def calibrated
-  (run 2 #(infer/infer (model (assoc inputs :lift lift)) {:method :nuts :iterations 1500 :burn 500 :chains 4})))
+  (run 2 #(infer/infer (fn [] (model (assoc inputs :lift lift))) {:method :nuts :iterations 1500 :burn 500 :chains 4})))
 
 (recovery-table (:measure calibrated))
 

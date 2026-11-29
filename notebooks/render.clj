@@ -8,7 +8,7 @@
    ["queue" "Inference in a Running Application" "a live queue, speculative application state, SMC checked against enumeration"]
    ["algorithms" "Choosing an Inference Algorithm" "importance sampling, SMC, particle MCMC, MCMC, BBVI on known posteriors; guides; composed kernels"]
    ["methods" "Inference Methods" "every inference method with a run on a known answer, its options, its cost and its papers"]
-   ["worlds" "Models in Worlds" "canonical forks, budgets, what cannot be copied"]
+   ["worlds" "Models in Worlds" "owned worlds, isolated writes and joined release"]
    ["blocks" "Blocks and HMC" "numerical blocks, HMC-within-Gibbs, checking gradients"]
    ["streaming" "Streaming SMC" "online filtering against the Kalman filter"]
    ["programmable" "Trace Programming and Custom Moves" "the generative function interface, MH by selection, involutive MCMC"]
@@ -33,7 +33,7 @@
    ["causal.md" "Causal Queries and Identifiability" "structural assumptions, counterfactual worlds, identification and attribution"]
    ["amortized.md" "Amortized Inference" "simulator schemas, masks, artifacts and validation limits"]
    ["extending.md" "Extending" "distributions, policies, proposals and kernels"]
-   ["worlds.md" "Worlds" "canonical worlds, lifecycle, resources and recovery"]
+   ["worlds.md" "Worlds" "world policies, managed state and lifecycle"]
    ["distributions.md" "Distributions and Reproducibility" "foerster.dist, seeds and streams"]
    ["design.md" "Design" "savepoints, traces and numerical engines"]
    ["literature.md" "Literature" "papers and systems foerster builds on"]])
