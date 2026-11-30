@@ -35,11 +35,14 @@ the SCMC likelihood includes them.
 * Runtime path
 
 The source signal contains a revision, base revision, scorer identity, and
-an immutable vector of observations with unique IDs. A tracked Spin owns
-one synchronous consumer; a Spindel runtime atom stores its inference state
+an immutable vector of observations with unique IDs. A tracked spin owns
+one synchronous consumer; a Spindel world atom stores its inference state
 inside the current world. Inference runs before resetting that atom, never
-inside a retryable swap callback. The fixture awaits the reactive drain
-before reading a published result and closes its contexts afterward.
+inside a retryable swap callback. Each publication carries a number, and
+the consumer's result names the publication it consumed: the fixture waits
+for its observer to deliver that acknowledgement before reading the
+receipt. It owns its world and the forks it speculates in, and releases
+and joins each afterward.
 
 The library now exposes scmc/start, scmc/append-batch and scmc/result.
 The existing scmc/scmc entry point delegates to these operations. Numeric
