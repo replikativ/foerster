@@ -3,7 +3,8 @@
             [clojure.test :refer [deftest is]]
             [is.simm.partial-cps.async :as pcps]
             [org.replikativ.foerster.runtime.scope :as scope]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.v2.core :as v2 :refer [task]])
+  (:import [java.util.concurrent CompletableFuture]))
 
 (defn- completion [operation]
   (let [p (promise)]
@@ -48,40 +49,62 @@
       (is (identical? original (ex-cause error)))
       (is (= ::scope/cleanup-failed (:type (ex-data error)))))))
 
-(deftest ^:engine-v2-gap cancellation-awaits-asynchronous-resource-finalization
-  ;; engine v2 has no finalizer join yet (spec T23-T26): a cancelled run starts
-  ;; its resources' release without awaiting it; scope/run documents this
+(deftest cancellation-awaits-asynchronous-resource-finalization
   (let [root (v2/world)
-        entered (promise) releasing (promise) proceed (promise)
-        task* (atom nil)
-        outcome (future
-                  (binding [v2/*world* root]
-                    (let [task (scope/run
-                                (fn [s]
-                                  (scope/acquire! s (constantly :resource)
-                                                  (fn [_]
-                                                    (fn [resolve _]
-                                                      (deliver releasing true)
-                                                      (future
-                                                        @proceed
-                                                        (binding [pcps/*in-trampoline* false]
-                                                          (resolve nil))))))
-                                  (task
-                                   (deliver entered true)
-                                   (v2/external (fn [_] nil)))))]
-                      (reset! task* task)
-                      (try @task (catch Throwable e e)))))]
+        child (v2/fork! root)
+        resources (scope/create)
+        close (scope/close! resources)
+        proceed (CompletableFuture.)
+        cleanup (promise)
+        releasing (promise)
+        entered (promise)
+        finalized (promise)]
     (try
-      (is (= true (deref entered 5000 ::timeout)))
-      (binding [v2/*world* root]
-        (v2/cancel-task! @task*))
-      (is (= true (deref releasing 5000 ::timeout)))
-      (is (= ::waiting (deref outcome 20 ::waiting)))
-      (deliver proceed true)
-      (let [error (deref outcome 5000 ::timeout)]
-        (is (instance? Throwable error))
-        (is (v2/cancelled? error)))
-      (finally (deliver proceed true) (v2/release-world! root)))))
+      (binding [v2/*world* child]
+        (task
+         (v2/await-op
+          (fn [resolve reject]
+            (scope/acquire! resources (constantly :resource)
+                            (fn [_]
+                              (fn [released _]
+                                (deliver releasing true)
+                                (.thenRunAsync proceed #(binding [pcps/*in-trampoline* false]
+                                                          (released nil))))))
+            (v2/on-cancel! #(close resolve reject))
+            ;; The child owns the native operation for as long as its scope
+            ;; has a resource to release. Its parent can join that close.
+            (deliver cleanup
+                     (v2/cleanup-operation
+                      root
+                      (fn [ok fail]
+                        (close (fn [v] (resolve v) (ok v))
+                               (fn [e] (reject e) (fail e)))
+                        nil)))))))
+      (let [operation (deref cleanup 5000 nil)]
+        (when (is (some? operation))
+          (binding [v2/*world* root]
+            (let [t (task (try
+                            (deliver entered true)
+                            (v2/await (v2/deferred))
+                            (finally
+                              (v2/await-finalization operation)
+                              (deliver finalized true))))
+                  joined (promise)]
+              (v2/on-joined t #(deliver joined (realized? finalized)))
+              (is (true? (deref entered 5000 false)))
+              (v2/cancel-task! t)
+              (is (true? (deref releasing 5000 false)))
+              ;; T14 publishes cancellation before T26 permits retirement.
+              (is (= :cancelled (try (v2/value t 5000 ::timeout)
+                                     (catch clojure.lang.ExceptionInfo e
+                                       (if (v2/cancelled? e) :cancelled (throw e))))))
+              (is (not (realized? joined)))
+              (.complete proceed nil)
+              (is (true? (deref joined 5000 false)))))))
+      (finally
+        (.complete proceed nil)
+        (v2/release-world! root)
+        (is (true? (v2/await-complete root 5000 false)))))))
 
 (deftest thousands-of-synchronous-releases-are-stack-safe-and-exactly-once
   (let [s (scope/create) released (atom [])]

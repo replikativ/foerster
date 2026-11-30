@@ -81,10 +81,10 @@
           (and (= :closing (:phase after)) (zero? (:acquiring after))) (ready!))))))
 
 (defn run
-  "A task executing (body scope), which returns a v2 handle or a CPS
-  operation. Failure and success finalize owned resources before the task
-  ends. On cancellation the release is started but not awaited: engine v2
-  has no finalizer join yet (spec T23-T26)."
+  "A host CPS operation executing (body scope), which returns a v2 handle or
+  a CPS operation. This operation settles after releasing its resources,
+  including when the body reports cancellation. A task waiting on it can
+  publish cancellation while release is still in progress."
   [body]
   (pcps/async
    (let [scope (create)
