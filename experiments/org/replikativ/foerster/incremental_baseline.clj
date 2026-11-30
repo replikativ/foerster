@@ -16,11 +16,12 @@
            under its index (`with-key`): the shape Gen's Map combinator
            incrementalizes
     keyed  the points as one `for-keyed` loop of item computations: a move
-           of a point re-runs only its key (`update-step`); the mixture also
-           times an exact Gibbs update of one assignment (`update-gibbs`).
-           Not run by default (`gap-shapes`): engine v2 refuses a savepoint
-           in a computation body, and a `for-keyed` item is a computation
-           whose sites are savepoints
+           of a point re-runs only its key (`update-step`). Engine v2
+           currently refuses a savepoint in a computation body, and a
+           `for-keyed` item is a computation whose sample sites are
+           savepoints; whether that refusal is by design or a planned
+           feature is an open engine decision. `run` measures flat and
+           items; `incremental-baseline-test` runs keyed (^:engine-v2-gap)
 
   Robust regression is the artifact's model (m, b ~ N(0, 1); a point is an
   outlier with probability 0.1, y ~ N(0, 100), else y ~ N(m x + b, 0.5); x
@@ -40,7 +41,9 @@
     mid      flip point N/2's: replays half
     last     flip the last point's: replays one point
     param    shift a parameter (b, or component 0's mean), which every
-             point reads"
+             point reads
+    gibbs    the mixture only, items and keyed: an exact Gibbs update of
+             point N/2's assignment (`update-gibbs`)"
   (:require [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.runtime.gfi :as gfi]
@@ -232,17 +235,11 @@
                :mid (move-ms step t (at [site (quot n 2)] flip-value) reps)
                :last (move-ms step t (at [site (dec n)] flip-value) reps)
                :param (move-ms step t (at param shift-value) reps)}
-        (and (= :keyed shape) (= :z site))
+        (and (#{:items :keyed} shape) (= :z site))
         (assoc :gibbs (median (for [i (range reps)]
                                 (ms #(await* (itrace/update-gibbs t [site (quot n 2)]
                                                                   {:iteration (+ 1000 i) :keep-old? true})))))))
       (finally (await* (gfi/close! t))))))
-
-(def gap-shapes
-  "Shapes engine v2 cannot run yet: a `for-keyed` item computation reaches
-  a sample site, a savepoint, and the engine refuses a savepoint in a
-  computation body. `measure` on one reports the model's failure."
-  #{:keyed})
 
 (def shapes
   "The shapes `run` measures."
