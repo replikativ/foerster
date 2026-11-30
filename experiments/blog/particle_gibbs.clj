@@ -33,19 +33,39 @@
                  (let [ws (weights/normalize-log-weights (mapv second sweep))]
                    (reduce + (map (fn [[p _] w] (* w (double (f p)))) sweep ws))))))))
 
+(defn in-world
+  "`(f)` with a new world bound. The world is then released and must
+  complete within a minute. A failure of `f` is rethrown, with a failed
+  release attached to it as suppressed."
+  [f]
+  (let [world (v2/world)
+        release! #(do (v2/release-world! world)
+                      (when-not (v2/await-complete world 60000 false)
+                        (throw (ex-info "The world did not complete within a minute of its release" {}))))
+        r (try (binding [v2/*world* world] (f))
+               (catch Throwable t
+                 (try (release!) (catch Throwable e (.addSuppressed t e)))
+                 (throw t)))]
+    (release!)
+    r))
+
+(defn timed-value
+  "[v s]: the value `v` of the task `(make)` and the seconds from its
+  creation until `v2/value` returned."
+  [make]
+  (let [t0 (System/nanoTime)
+        v (v2/value (make))]
+    [v (/ (- (System/nanoTime) t0) 1e9)]))
+
 (defn chains [method particles sweeps burn]
   (vec (for [seed [1 2 3 4]]
          (do (random/set-seed! seed)
-             (let [t0 (System/nanoTime)
-                   world (v2/world)
-                   measure (try (binding [v2/*world* world]
-                                  (v2/value (infer/infer (fn [] (demand weeks 4.0))
-                                                         {:method method :particles particles :iterations sweeps})))
-                                (finally (v2/release-world! world)
-                                         (v2/await-complete world)))]
+             (let [[measure s] (in-world #(timed-value (fn [] (infer/infer (fn [] (demand weeks 4.0))
+                                                                           {:method method :particles particles
+                                                                            :iterations sweeps}))))]
                {:final (sweep-means measure particles m/get-value burn)
                 :week0 (sweep-means measure particles #(m/site-value % [:level 0]) burn)
-                :s (/ (- (System/nanoTime) t0) 1e9)})))))
+                :s s})))))
 
 (defn report [cs]
   (let [final (mapv :final cs) week0 (mapv :week0 cs)

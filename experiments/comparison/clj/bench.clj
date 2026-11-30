@@ -14,16 +14,36 @@
 
 (def dir "experiments/comparison/")
 (def W (read-string (slurp (str dir "data/workloads.edn"))))
+(defn in-world
+  "`(f)` with a new world bound. The world is then released and must
+  complete within a minute. A failure of `f` is rethrown, with a failed
+  release attached to it as suppressed."
+  [f]
+  (let [world (v2/world)
+        release! #(do (v2/release-world! world)
+                      (when-not (v2/await-complete world 60000 false)
+                        (throw (ex-info "The world did not complete within a minute of its release" {}))))
+        r (try (binding [v2/*world* world] (f))
+               (catch Throwable t
+                 (try (release!) (catch Throwable e (.addSuppressed t e)))
+                 (throw t)))]
+    (release!)
+    r))
+
+(defn timed-value
+  "[v s]: the value `v` of the task `(make)` and the seconds from its
+  creation until `v2/value` returned."
+  [make]
+  (let [t0 (System/nanoTime)
+        v (v2/value (make))]
+    [v (/ (- (System/nanoTime) t0) 1e9)]))
+
 (defn run*
-  "The result of `(f)`, an inference task, in a world of its own released
-  and joined afterwards, and the seconds it took."
+  "The result of `(f)`, an inference task, in a world of its own, and the
+  seconds of the inference alone."
   [seed f]
   (random/set-seed! seed)
-  (let [t0 (System/nanoTime)
-        world (v2/world)
-        r (try (binding [v2/*world* world] (v2/value (f)))
-               (finally (v2/release-world! world) (v2/await-complete world)))]
-    [r (/ (- (System/nanoTime) t0) 1e9)]))
+  (in-world #(timed-value f)))
 
 (defn twice [seed f]
   (let [[_ t1] (run* seed f) [r t2] (run* seed f)] [r t1 t2]))

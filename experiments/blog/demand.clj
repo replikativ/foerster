@@ -33,17 +33,37 @@
          (recur (inc t)
                 (sample (dist/normal level drift) :id [:level (inc t)])))))))
 
+(defn in-world
+  "`(f)` with a new world bound. The world is then released and must
+  complete within a minute. A failure of `f` is rethrown, with a failed
+  release attached to it as suppressed."
+  [f]
+  (let [world (v2/world)
+        release! #(do (v2/release-world! world)
+                      (when-not (v2/await-complete world 60000 false)
+                        (throw (ex-info "The world did not complete within a minute of its release" {}))))
+        r (try (binding [v2/*world* world] (f))
+               (catch Throwable t
+                 (try (release!) (catch Throwable e (.addSuppressed t e)))
+                 (throw t)))]
+    (release!)
+    r))
+
+(defn timed-value
+  "[v s]: the value `v` of the task `(make)` and the seconds from its
+  creation until `v2/value` returned."
+  [make]
+  (let [t0 (System/nanoTime)
+        v (v2/value (make))]
+    [v (/ (- (System/nanoTime) t0) 1e9)]))
+
 (defn run
-  "The measure of `(make)`, an inference task, run in a world of its own
-  that is released and joined afterwards."
+  "The measure of `(make)`, an inference task, run in a world of its own,
+  and the seconds of the inference alone."
   [seed make]
   (random/set-seed! seed)
-  (let [t0 (System/nanoTime)
-        world (v2/world)
-        measure (try (binding [v2/*world* world] (v2/value (make)))
-                     (finally (v2/release-world! world)
-                              (v2/await-complete world)))]
-    {:measure measure :s (/ (- (System/nanoTime) t0) 1e9)}))
+  (let [[measure s] (in-world #(timed-value make))]
+    {:measure measure :s s}))
 
 (defn mean-sd [xs]
   (let [n (count xs) mu (/ (reduce + xs) n)]

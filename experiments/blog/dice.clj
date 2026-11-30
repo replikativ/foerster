@@ -7,10 +7,19 @@
          '[org.replikativ.foerster.measure :as m]
          '[org.replikativ.foerster.weights :as weights]
          '[org.replikativ.spindel.v2.core :as v2 :refer [task]])
+(defn release!
+  "Release `world`; it must complete within a minute."
+  [world]
+  (v2/release-world! world)
+  (when-not (v2/await-complete world 60000 false)
+    (throw (ex-info "The world did not complete within a minute of its release" {}))))
 (defn posterior [make]
   (let [world (v2/world)
         ms (try (binding [v2/*world* world] (v2/value (infer/infer make {:method :enumerate})))
-                (finally (v2/release-world! world) (v2/await-complete world)))
+                (catch Throwable t
+                  (try (release! world) (catch Throwable e (.addSuppressed t e)))
+                  (throw t)))
+        _ (release! world)
         ps (m/get-particles ms) ws (weights/normalize-log-weights (mapv second ps))]
     (->> (map (fn [[p _] w] [(m/get-value p) w]) ps ws)
          (reduce (fn [acc [v w]] (update acc v (fnil + 0.0) w)) {})
