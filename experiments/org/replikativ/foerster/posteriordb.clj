@@ -50,7 +50,7 @@
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [sample]]
             [org.replikativ.foerster.inference.optimize :as optimize]
-            [org.replikativ.spindel.spin.cps :refer [spin]]))
+            [org.replikativ.spindel.v2.core :refer [task]]))
 
 (def commit "91027f9cdd13b7e76283fec3f2898f59d4b83ec4")
 (def mean-tolerance 0.2)
@@ -386,9 +386,9 @@
   ([posterior setup method] (run-method posterior setup method (method-options method)))
   ([posterior {:keys [block inputs mode]} _method options]
    (let [{:keys [params]} (models posterior)
-         model (fn [] (spin (params (sample (block/block-dist block inputs) :id :theta :init mode) inputs)))
+         model (fn [] (task (params (sample (block/block-dist block inputs) :id :theta :init mode) inputs)))
          t0 (System/nanoTime)
-         measure (run-infer 1 #(infer/infer (model) options))]
+         measure (run-infer 1 #(infer/infer model options))]
      {:measure measure :seconds (/ (- (System/nanoTime) t0) 1e9)})))
 
 (defn- chain-estimates
