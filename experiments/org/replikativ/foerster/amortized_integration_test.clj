@@ -6,8 +6,8 @@
             [org.replikativ.foerster.dist :as d]
             [org.replikativ.foerster.effects :refer [sample]]
             [org.replikativ.foerster.measure :as m]
-            [org.replikativ.spindel.engine.context :as context]
-            [org.replikativ.spindel.engine.core :as engine]))
+            [org.replikativ.foerster.runtime.async :as async]
+            [org.replikativ.spindel.v2.core :as v2]))
 
 (def program
   (c/model [] (let [x (sample (d/normal 0 1) :id :x)
@@ -18,20 +18,35 @@
 
 (defn values [posterior] (mapv (comp m/get-value first) (m/get-particles posterior)))
 
+(defmacro ^:private with-world
+  "`body` with a world of its own bound, released and joined afterwards."
+  [& body]
+  `(let [w# (v2/world)]
+     (try (binding [v2/*world* w#] ~@body)
+          (finally (v2/release-world! w#)
+                   (v2/await-complete w# 60000 false)))))
+
+(defn- value!
+  "The value of `op`, a CPS operation, run as a task in the bound world."
+  [op]
+  (let [r (v2/value (async/as-task op) 300000 ::timeout)]
+    (when (= ::timeout r) (throw (ex-info "timed out" {})))
+    r))
+
 (deftest unsupported-device-selection-does-not-silently-use-cpu
   (is (thrown? Exception (gsdm/prepare task {:target-device :ze:0})))
   (is (thrown? Exception (gsdm/prepare task {:dtype :float}))))
 
 (deftest source-training-sampling-and-data-checkpoints
-  (binding [engine/*execution-context* (context/create-execution-context)]
+  (with-world
     (let [backend (gsdm/backend {:compiled @compiled :emb-dim 8 :n-layers 1})
-          fitted @(a/train task backend {:simulations 32 :updates 20 :seed 23})
+          fitted (value! (a/train task backend {:simulations 32 :updates 20 :seed 23}))
           checkpoint (a/freeze fitted)
           ;; Round-trip through EDN, not merely an in-memory identity.
           restored (a/thaw task backend (clojure.edn/read-string (pr-str checkpoint)))
-          first @(a/infer fitted {:z 1.0} {:targets [:x :y] :draws 8 :seed 25})
-          second @(a/infer restored {:z 1.0} {:targets [:x :y] :draws 8 :seed 25})
-          marginal @(a/infer restored {:z 1.0} {:targets [:x] :draws 8 :seed 25})]
+          first (value! (a/infer fitted {:z 1.0} {:targets [:x :y] :draws 8 :seed 25}))
+          second (value! (a/infer restored {:z 1.0} {:targets [:x :y] :draws 8 :seed 25}))
+          marginal (value! (a/infer restored {:z 1.0} {:targets [:x] :draws 8 :seed 25}))]
       (is (= 8 (count (values first))))
       (is (= (values first) (values second)))
       (is (= (mapv :x (values second)) (mapv :x (values marginal))))
@@ -46,18 +61,18 @@
                  (gsdm/prepare different {:compiled @compiled :emb-dim 8 :n-layers 1})))))
 
 (deftest training-outcomes-progress-and-held-out-selection
-  (binding [engine/*execution-context* (context/create-execution-context)]
+  (with-world
     (let [events (atom [])
           backend (gsdm/backend {:compiled @compiled :emb-dim 8 :n-layers 1})
-          fitted @(a/train task backend {:simulations 32 :validation-simulations 8
-                                         :updates 4 :validation-every 2 :validation-cases 8
-                                         :on-progress #(swap! events conj %)})
+          fitted (value! (a/train task backend {:simulations 32 :validation-simulations 8
+                                                :updates 4 :validation-every 2 :validation-cases 8
+                                                :on-progress #(swap! events conj %)}))
           receipt (get-in fitted [:payload :training])
-          stopped @(a/train task backend {:simulations 32 :validation-simulations 8
-                                          :updates 4 :validation-every 1 :validation-cases 8
-                                          :patience 1 :min-delta 1e12})
-          timed @(a/train task backend {:simulations 32 :validation-simulations 8
-                                        :updates 4 :validation-cases 8 :max-seconds 1e-12})]
+          stopped (value! (a/train task backend {:simulations 32 :validation-simulations 8
+                                                 :updates 4 :validation-every 1 :validation-cases 8
+                                                 :patience 1 :min-delta 1e12}))
+          timed (value! (a/train task backend {:simulations 32 :validation-simulations 8
+                                               :updates 4 :validation-cases 8 :max-seconds 1e-12}))]
       (is (= :budget-exhausted (:status receipt)))
       (is (= :unverified (:fit-quality receipt)))
       (is (= 8 (:validation-examples receipt)))
@@ -70,14 +85,14 @@
       (is (= 0 (get-in timed [:payload :training :updates]))))))
 
 (deftest checkpoint-resume-preserves-adam-and-step-local-randomness
-  (binding [engine/*execution-context* (context/create-execution-context)]
+  (with-world
     (let [backend (gsdm/backend {:compiled @compiled :emb-dim 8 :n-layers 1})
           options {:simulations 32 :validation-simulations 8 :validation-cases 8
                    :restore-best? false :seed 123 :rate 0.0001}
-          full @(a/train task backend (assoc options :updates 10))
-          part @(a/train task backend (assoc options :updates 4))
+          full (value! (a/train task backend (assoc options :updates 10)))
+          part (value! (a/train task backend (assoc options :updates 4)))
           restored (a/thaw task backend (clojure.edn/read-string (pr-str (a/freeze part))))
-          resumed @(a/resume restored (assoc options :updates 6))
+          resumed (value! (a/resume restored (assoc options :updates 6)))
           full-data (:payload (a/freeze full))
           resumed-data (:payload (a/freeze resumed))]
       (is (= (:flat full-data) (:flat resumed-data)))
@@ -85,13 +100,13 @@
       (is (= 10 (get-in resumed-data [:optimizer :step])))
       (is (thrown? Exception (a/thaw task backend (assoc-in (a/freeze part) [:payload :optimizer :step] -1))))
       (is (thrown? Exception (a/thaw task backend (assoc-in (a/freeze part) [:payload :optimizer :adam :m :embed-We] [Double/NaN]))))
-      (is (thrown? Exception @(a/resume restored (assoc options :updates 1 :seed 124)))))))
+      (is (thrown? Exception (value! (a/resume restored (assoc options :updates 1 :seed 124))))))))
 
 (deftest numerical-failure-is-visible-and-refused-by-inference
-  (binding [engine/*execution-context* (context/create-execution-context)]
+  (with-world
     (let [broken (assoc-in @compiled [:training :train-fn] (fn [& _] Double/NaN))
           backend (gsdm/backend {:compiled broken :emb-dim 8 :n-layers 1})
-          fitted @(a/train task backend {:simulations 8 :validation-simulations 0 :updates 2})]
+          fitted (value! (a/train task backend {:simulations 8 :validation-simulations 0 :updates 2}))]
       (is (= :numerical-failure (get-in fitted [:payload :training :status])))
       (is (= :failed (get-in fitted [:payload :training :fit-quality])))
       (is (thrown? Exception (a/infer fitted {:z 1.0}))))))
