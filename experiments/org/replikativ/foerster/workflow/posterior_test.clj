@@ -116,7 +116,8 @@
            :persisted (first (store/-list-attempts (:store room) (:id room) {}))
            :draws-left? (some? (fs/stat (g/filesystem (g/current-workspace w)) wp/draws-path))}))
       (finally
-        (d/close-room! room)))))
+        (let [closed (d/close-room! room)]
+          (is (not= :stuck (:status closed)) (str "the room did not close: " (pr-str closed))))))))
 
 (deftest a-scripted-candidate-through-the-world-lifecycle
   (let [ref-draws (pdb/reference-draws posterior)]

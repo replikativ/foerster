@@ -278,7 +278,9 @@
     (let [[v err? :as item] (.poll queue acknowledgement-timeout-ms TimeUnit/MILLISECONDS)]
       (cond
         (nil? item) (throw (ex-info "Reactive telemetry timed out" {:publication n}))
-        err? (throw v)
+        err? (throw (if (instance? Throwable v)
+                      v
+                      (ex-info "The telemetry consumer failed" {:publication n :error v})))
         (= n (:publication v)) (:receipt v)
         :else (recur)))))
 
@@ -289,60 +291,73 @@
   (when-not (v2/await-complete w acknowledgement-timeout-ms false)
     (throw (ex-info "A telemetry world did not complete after release" {}))))
 
+(defn- releasing
+  "`(f)`, then `w` released and joined (`release!`). A failure of `f` is
+  rethrown, with a failed release attached to it as suppressed."
+  [w f]
+  (let [r (try (f)
+               (catch Throwable t
+                 (try (release! w) (catch Throwable e (.addSuppressed t e)))
+                 (throw t)))]
+    (release! w)
+    r))
+
 (defn reactive-demo [opts]
   (let [world (v2/world)
         publications (atom 0)]
-    (try
-      (binding [v2/*world* world]
-        (let [rows (observations)
-              source (v2/signal {:revision 0 :base-revision 0 :rows [] :scorer scorer-id ::publication 0})
-              owner (v2/atom (owner-state opts))
-              c (consumer source owner)
-              acks (observer c)
-              _ (acknowledged acks 0)
-              ;; publish in the world `source` and `acks` belong to; the
-              ;; observer's acknowledgement, not a drained engine, says the
-              ;; update ran
-              publish (fn [source acks snapshot]
-                        (let [n (swap! publications inc)]
-                          (v2/write! source (assoc snapshot ::publication n))
-                          (acknowledged acks n)))
-              in-branch (fn [snapshot f]
-                          (let [branch (v2/fork! world)]
-                            (try
-                              (binding [v2/*world* branch]
-                                (let [branch-acks (observer (v2/in-world branch c))]
-                                  (try
-                                    (f (publish (v2/in-world branch source) branch-acks snapshot))
-                                    (finally ((:stop branch-acks))))))
-                              (finally (release! branch)))))
-              snapshots [{:revision 1 :base-revision 0 :rows (subvec rows 0 60)}
-                         {:revision 2 :base-revision 1 :rows (subvec rows 0 180)}
-                         {:revision 3 :base-revision 2 :rows rows}
-                         {:revision 4 :base-revision 3 :rows (corrected rows)}]
-              updates (mapv #(publish source acks (assoc % :scorer scorer-id)) snapshots)
-              before (:engine @owner)
-              refusals [(publish source acks {:revision 5 :base-revision 2 :rows rows :scorer scorer-id})
-                        (publish source acks {:revision 5 :base-revision 4 :rows rows :scorer :other})
-                        (publish source acks {:revision 5 :base-revision 4 :rows [(first rows) (first rows)] :scorer scorer-id})]
-              stable? (= before (:engine @owner))
-              duplicate (publish source acks (assoc (peek snapshots) :scorer scorer-id))
-              current #(:receipt (v2/value c acknowledgement-timeout-ms nil))
-              branch-result (in-branch {:revision 5 :base-revision 4 :scorer scorer-id
-                                        :rows (conj (corrected rows) {:id 300 :load 1.0 :requests 8 :failures 8})}
-                                       identity)
-              isolated? (and (= 5 (:revision branch-result)) (= 4 (:revision @owner))
-                             (= before (:engine @owner)) (= duplicate (current)))
-              stress-result (in-branch {:revision 5 :base-revision 4 :scorer scorer-id
-                                        :rows (conj (corrected rows)
-                                                    {:id 300 :load 1.0 :requests 10000 :failures 0})}
-                                       ;; the branch's owner: a refused update left it as it was
-                                       (fn [out] (assoc out :unchanged? (= before (:engine @owner)))))]
-          ((:stop acks))
-          {:updates updates :refusals refusals :unchanged-after-refusals? stable?
-           :duplicate-is-noop? (= duplicate (peek updates))
-           :fork-isolated? isolated? :branch-result branch-result :stress-result stress-result}))
-      (finally (release! world)))))
+    (releasing
+     world
+     (fn []
+       (binding [v2/*world* world]
+         (let [rows (observations)
+               source (v2/signal {:revision 0 :base-revision 0 :rows [] :scorer scorer-id ::publication 0})
+               owner (v2/atom (owner-state opts))
+               c (consumer source owner)
+               acks (observer c)
+               _ (acknowledged acks 0)
+               ;; publish in the world `source` and `acks` belong to; the
+               ;; observer's acknowledgement, not a drained engine, says the
+               ;; update ran
+               publish (fn [source acks snapshot]
+                         (let [n (swap! publications inc)]
+                           (v2/write! source (assoc snapshot ::publication n))
+                           (acknowledged acks n)))
+               in-branch (fn [snapshot f]
+                           (let [branch (v2/fork! world)]
+                             (releasing
+                              branch
+                              (fn []
+                                (binding [v2/*world* branch]
+                                  (let [branch-acks (observer (v2/in-world branch c))]
+                                    (try
+                                      (f (publish (v2/in-world branch source) branch-acks snapshot))
+                                      (finally ((:stop branch-acks))))))))))
+               snapshots [{:revision 1 :base-revision 0 :rows (subvec rows 0 60)}
+                          {:revision 2 :base-revision 1 :rows (subvec rows 0 180)}
+                          {:revision 3 :base-revision 2 :rows rows}
+                          {:revision 4 :base-revision 3 :rows (corrected rows)}]
+               updates (mapv #(publish source acks (assoc % :scorer scorer-id)) snapshots)
+               before (:engine @owner)
+               refusals [(publish source acks {:revision 5 :base-revision 2 :rows rows :scorer scorer-id})
+                         (publish source acks {:revision 5 :base-revision 4 :rows rows :scorer :other})
+                         (publish source acks {:revision 5 :base-revision 4 :rows [(first rows) (first rows)] :scorer scorer-id})]
+               stable? (= before (:engine @owner))
+               duplicate (publish source acks (assoc (peek snapshots) :scorer scorer-id))
+               current #(:receipt (v2/value c acknowledgement-timeout-ms nil))
+               branch-result (in-branch {:revision 5 :base-revision 4 :scorer scorer-id
+                                         :rows (conj (corrected rows) {:id 300 :load 1.0 :requests 8 :failures 8})}
+                                        identity)
+               isolated? (and (= 5 (:revision branch-result)) (= 4 (:revision @owner))
+                              (= before (:engine @owner)) (= duplicate (current)))
+               stress-result (in-branch {:revision 5 :base-revision 4 :scorer scorer-id
+                                         :rows (conj (corrected rows)
+                                                     {:id 300 :load 1.0 :requests 10000 :failures 0})}
+                                        ;; the branch's owner: a refused update left it as it was
+                                        (fn [out] (assoc out :unchanged? (= before (:engine @owner)))))]
+           ((:stop acks))
+           {:updates updates :refusals refusals :unchanged-after-refusals? stable?
+            :duplicate-is-noop? (= duplicate (peek updates))
+            :fork-isolated? isolated? :branch-result branch-result :stress-result stress-result}))))))
 
 (defn write-tables! [result output]
   (spit (str output ".fits.tsv")

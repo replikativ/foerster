@@ -280,8 +280,9 @@
                                 (binding [v2/*world* world]
                                   ((causal-query experiment evidence n seed) #(deliver p [:ok %]) #(deliver p [:error %])))
                                 (deref p 60000 [:timeout nil])
-                                (finally (v2/release-world! world)
-                                         (v2/await-complete world 60000 false)))]
+                                (finally (v2/release-world! world)))]
+      (when-not (v2/await-complete world 60000 false)
+        (throw (ex-info "The query's world did not complete within a minute of its release" {})))
       (when-not (= status :ok)
         (throw (ex-info "Causal replay failed" {:status status} population)))
       (let [errors (for [draw population

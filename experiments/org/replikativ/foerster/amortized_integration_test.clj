@@ -18,13 +18,26 @@
 
 (defn values [posterior] (mapv (comp m/get-value first) (m/get-particles posterior)))
 
+(defn- in-world
+  "`(f)` with a new world bound. The world is then released and must
+  complete within a minute. A failure of `f` is rethrown, with a failed
+  release attached to it as suppressed."
+  [f]
+  (let [world (v2/world)
+        release! #(do (v2/release-world! world)
+                      (when-not (v2/await-complete world 60000 false)
+                        (throw (ex-info "The world did not complete within a minute of its release" {}))))
+        r (try (binding [v2/*world* world] (f))
+               (catch Throwable t
+                 (try (release!) (catch Throwable e (.addSuppressed t e)))
+                 (throw t)))]
+    (release!)
+    r))
+
 (defmacro ^:private with-world
-  "`body` with a world of its own bound, released and joined afterwards."
+  "`body` with a world of its own bound (`in-world`)."
   [& body]
-  `(let [w# (v2/world)]
-     (try (binding [v2/*world* w#] ~@body)
-          (finally (v2/release-world! w#)
-                   (v2/await-complete w# 60000 false)))))
+  `(in-world (fn [] ~@body)))
 
 (defn- value!
   "The value of `op`, a CPS operation, run as a task in the bound world."

@@ -68,6 +68,22 @@
   [x]
   (v2/value (async/as-task x)))
 
+(defn- in-world
+  "`(f)` with a new world bound. The world is then released and must
+  complete within a minute. A failure of `f` is rethrown, with a failed
+  release attached to it as suppressed."
+  [f]
+  (let [world (v2/world)
+        release! #(do (v2/release-world! world)
+                      (when-not (v2/await-complete world 60000 false)
+                        (throw (ex-info "The world did not complete within a minute of its release" {}))))
+        r (try (binding [v2/*world* world] (f))
+               (catch Throwable t
+                 (try (release!) (catch Throwable e (.addSuppressed t e)))
+                 (throw t)))]
+    (release!)
+    r))
+
 (defn -main [& [kind output]]
   (let [interventions? (= kind "interventions")
         focused? (= kind "gaussian-z")
@@ -75,19 +91,16 @@
                                (cond-> {:id (cond interventions? :intervention-demo/v1 focused? :gaussian-z/v1 :else :gaussian-demo/v1)
                                         :causal? true}
                                  focused? (assoc :targets [:z])))
-        backend (gsdm/backend)
-        world (v2/world)]
-    (try
-      (binding [v2/*world* world]
-        (let [artifact (value! (a/train task backend (if interventions?
-                                                       {:simulations 4096 :updates 150000 :rate 0.0001 :seed 911}
-                                                       {:simulations 4096 :seed 811
-                                                        :stages [{:updates 100000 :rate 0.0003}
-                                                                 {:updates 100000 :rate 0.00005}]})))
-              checks (value! (if interventions? (intervention-checks artifact) (gaussian-checks artifact)))
-              report {:compilation (:compilation task) :training (get-in artifact [:payload :training]) :checks checks}]
-          (save! (or output (str "experiments/results/amortized/" (or kind "gaussian") ".edn")) artifact report)
-          (prn report)))
-      (finally (v2/release-world! world)
-               (v2/await-complete world)))
+        backend (gsdm/backend)]
+    (in-world
+     (fn []
+       (let [artifact (value! (a/train task backend (if interventions?
+                                                      {:simulations 4096 :updates 150000 :rate 0.0001 :seed 911}
+                                                      {:simulations 4096 :seed 811
+                                                       :stages [{:updates 100000 :rate 0.0003}
+                                                                {:updates 100000 :rate 0.00005}]})))
+             checks (value! (if interventions? (intervention-checks artifact) (gaussian-checks artifact)))
+             report {:compilation (:compilation task) :training (get-in artifact [:payload :training]) :checks checks}]
+         (save! (or output (str "experiments/results/amortized/" (or kind "gaussian") ".edn")) artifact report)
+         (prn report))))
     (shutdown-agents)))
