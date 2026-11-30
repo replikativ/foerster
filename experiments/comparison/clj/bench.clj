@@ -10,16 +10,19 @@
          '[org.replikativ.foerster.effects :refer [sample observe]]
          '[org.replikativ.foerster.measure :as m]
          '[org.replikativ.foerster.random :as random]
-         '[org.replikativ.spindel.core :as sp]
-         '[org.replikativ.spindel.spin.cps :refer [spin]])
+         '[org.replikativ.spindel.v2.core :as v2 :refer [task]])
 
 (def dir "experiments/comparison/")
 (def W (read-string (slurp (str dir "data/workloads.edn"))))
-(def world (sp/create-execution-context))
-
-(defn run* [seed f]
+(defn run*
+  "The result of `(f)`, an inference task, in a world of its own released
+  and joined afterwards, and the seconds it took."
+  [seed f]
   (random/set-seed! seed)
-  (let [t0 (System/nanoTime) r (sp/with-context world @(f))]
+  (let [t0 (System/nanoTime)
+        world (v2/world)
+        r (try (binding [v2/*world* world] (v2/value (f)))
+               (finally (v2/release-world! world) (v2/await-complete world)))]
     [r (/ (- (System/nanoTime) t0) 1e9)]))
 
 (defn twice [seed f]
@@ -31,16 +34,16 @@
 ;; W1 random-walk particle filter
 (def ys (:y (:rw W)))
 (defn rw []
-  (spin (loop [t 0 v (sample (dist/normal 0.0 1.0) :id [:v 0])]
+  (task (loop [t 0 v (sample (dist/normal 0.0 1.0) :id [:v 0])]
           (observe (dist/normal v 1.0) (nth ys t) :id [:y t])
           (if (= t (dec (count ys))) v (recur (inc t) (sample (dist/normal v 0.1) :id [:v (inc t)]))))))
 
 (defn w1 []
   (into {}
         (for [n [100 1000]]
-          (let [_ (run* 99 #(infer/infer (rw) {:method :smc :particles n})) ; warm-up
+          (let [_ (run* 99 #(infer/infer rw {:method :smc :particles n})) ; warm-up
                 runs (vec (for [s (range (if (= n 100) 10 5))]
-                            (let [[r t] (run* s #(infer/infer (rw) {:method :smc :particles n}))]
+                            (let [[r t] (run* s #(infer/infer rw {:method :smc :particles n}))]
                               [t (- (m/log-marginal r) (:log-evidence (:rw W)))])))
                 ts (sort (map first runs)) med (nth ts (quot (count ts) 2))
                 errs (map second runs) mu (/ (reduce + errs) (count errs))]
@@ -53,7 +56,7 @@
 (def golf (:golf W))
 (defn sigmoid [z] (/ 1.0 (+ 1.0 (Math/exp (- z)))))
 (defn logistic []
-  (spin (let [a (sample (dist/normal 0.0 1.0) :id :a) b (sample (dist/normal 0.0 1.0) :id :b)]
+  (task (let [a (sample (dist/normal 0.0 1.0) :id :a) b (sample (dist/normal 0.0 1.0) :id :b)]
           (loop [i 0] (when (< i 19)
                         (observe (dist/binomial (nth (:n golf) i) (sigmoid (+ a (* b (nth (:x golf) i)))))
                                  (nth (:y golf) i) :id [:putt i])
@@ -61,11 +64,11 @@
           {:a a :b b})))
 
 (defn w3 []
-  (let [[r t1 t2] (twice 1 #(infer/infer (logistic) {:method :rmh :iterations 22000 :burn 2000 :chains 4 :step-size 0.02}))]
+  (let [[r t1 t2] (twice 1 #(infer/infer logistic {:method :rmh :iterations 22000 :burn 2000 :chains 4 :step-size 0.02}))]
     {:first_s t1 :warm_s t2 :a (summ r :a) :b (summ r :b)}))
 
 (defn w4 []
-  (let [[r t1 t2] (twice 1 #(infer/infer (logistic) {:method :tempered :particles 2000}))]
+  (let [[r t1 t2] (twice 1 #(infer/infer logistic {:method :tempered :particles 2000}))]
     {:first_s t1 :warm_s t2 :log_evidence (m/log-marginal r) :a (summ r :a) :b (summ r :b)}))
 
 ;; W2 radon: the notebook's block (hand-written gradient), NUTS 4 x (1000 + 1000)
@@ -103,7 +106,7 @@
                {:log-density (fn [th inputs] (first (radon-value+grad th inputs))) :value+grad radon-value+grad}))
 
 (defn w2 []
-  (let [[r t1 t2] (twice 3 #(infer/infer (spin (sample (block/block-dist radon-block radon) :id :theta :init (vec (repeat 89 0.0))))
+  (let [[r t1 t2] (twice 3 #(infer/infer (fn [] (task (sample (block/block-dist radon-block radon) :id :theta :init (vec (repeat 89 0.0)))))
                                          {:method :nuts :iterations 2000 :burn 1000 :chains 4}))
         nat (fn [i] #(nth (block/constrain radon-block %) i))]
     {:first_s t1 :warm_s t2 :beta (summ r (nat 2)) :sigma_a (summ r (nat 1)) :sigma_y (summ r (nat 3))}))

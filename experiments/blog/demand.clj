@@ -2,19 +2,18 @@
 ;; Clojure programmers": SMC, importance sampling, MH and PMMH against the exact
 ;; answers.  Usage, from the repository root: clojure -M experiments/blog/demand.clj out.edn
 (ns demand-post
-  (:refer-clojure :exclude [await])
   (:require [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.diagnostics :as d]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.core :as sp]))
+            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
 
 (def weeks [110 108 106 115 114 97 118 97 135 114 105 128 105 101 107 115 112 103 103 98])
 
 (defn demand [weeks drift]
-  (sp/spin
+  (task
    (loop [t 0
           level (sample (dist/normal 100.0 20.0) :id [:level 0])]
      (observe (dist/normal level 8.0) (nth weeks t) :id [:y t])
@@ -24,7 +23,7 @@
               (sample (dist/normal level drift) :id [:level (inc t)]))))))
 
 (defn demand-unknown [weeks]
-  (sp/spin
+  (task
    (let [drift (sample (dist/gamma 2.0 2.5) :id :drift)]
      (loop [t 0
             level (sample (dist/normal 100.0 20.0) :id [:level 0])]
@@ -34,12 +33,16 @@
          (recur (inc t)
                 (sample (dist/normal level drift) :id [:level (inc t)])))))))
 
-(def world (sp/create-execution-context))
-
-(defn run [seed make]
+(defn run
+  "The measure of `(make)`, an inference task, run in a world of its own
+  that is released and joined afterwards."
+  [seed make]
   (random/set-seed! seed)
   (let [t0 (System/nanoTime)
-        measure (sp/with-context world @(make))]
+        world (v2/world)
+        measure (try (binding [v2/*world* world] (v2/value (make)))
+                     (finally (v2/release-world! world)
+                              (v2/await-complete world)))]
     {:measure measure :s (/ (- (System/nanoTime) t0) 1e9)}))
 
 (defn mean-sd [xs]
@@ -48,7 +51,7 @@
 
 (defn particle-runs [method]
   (vec (for [seed (range 1 11)]
-         (let [{:keys [measure s]} (run seed #(infer/infer (demand weeks 4.0) {:method method :particles 1000}))
+         (let [{:keys [measure s]} (run seed #(infer/infer (fn [] (demand weeks 4.0)) {:method method :particles 1000}))
                {:keys [mean ess]} (d/summary measure identity)]
            {:mean mean :log-z (m/log-marginal measure) :ess ess
             :histories (d/distinct-count measure [:level 0]) :s s}))))
@@ -60,16 +63,16 @@
 
 (defn band []
   (vec (for [t (range 1 21)]
-         (let [{:keys [measure]} (run (+ 100 t) #(infer/infer (demand (subvec weeks 0 t) 4.0) {:method :smc :particles 1000}))
+         (let [{:keys [measure]} (run (+ 100 t) #(infer/infer (fn [] (demand (subvec weeks 0 t) 4.0)) {:method :smc :particles 1000}))
                {:keys [mean quantiles]} (d/summary measure identity)]
            {:week t :mean mean :quantiles quantiles}))))
 
 (defn -main [out]
   (let [smc (particle-runs :smc)
         is (particle-runs :importance)
-        mh (run 7 #(infer/infer (demand weeks 4.0) {:method :mh :iterations 4000 :chains 4 :burn 1000}))
+        mh (run 7 #(infer/infer (fn [] (demand weeks 4.0)) {:method :mh :iterations 4000 :chains 4 :burn 1000}))
         mh-s (d/summary (:measure mh) identity)
-        pmmh (run 11 #(infer/infer (demand-unknown weeks)
+        pmmh (run 11 #(infer/infer (fn [] (demand-unknown weeks))
                                    {:method :pmmh :particles 100 :iterations 2000
                                     :params #{:drift} :scale 3.0 :burn 200}))
         drift-draws (mapv (comp double m/get-value first) (m/get-particles (:measure pmmh)))
