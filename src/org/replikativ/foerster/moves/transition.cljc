@@ -384,8 +384,7 @@
                       :mcmc {:completed-iterations iterations :moves moves :acceptance-count accepted})
                0.0]]))
          (finally
-           ;; releases every world of the chain (engine v2 finalizers do not
-           ;; await: the close is requested, not joined)
+           ;; Request release of every world in the chain.
            ((sp/close! session) (fn [_]) (fn [_]))
            (v2/release-world! root)))))))
 
