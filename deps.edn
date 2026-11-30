@@ -22,7 +22,7 @@
         ;; so a long stream (smc/stream with :retain) runs in bounded memory.
         ;; (0.1.201 retired a world mid-drain: do not use it.)
         ;; Engine v2: Z#66 lexical cleanup and §5.1 transition refusals.
-        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "2041bd52ac1246c3b6af161cbafbc4b3741fcde0"}
+        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "787e501adf9a4288df80e6f71fdb8c0d6293e50e"}
         ;; seeds: generator states from content hashes (`foerster.random`)
         org.replikativ/hasch {:mvn/version "0.4.104"}
         org.replikativ/logging {:mvn/version "0.1.3"}}
