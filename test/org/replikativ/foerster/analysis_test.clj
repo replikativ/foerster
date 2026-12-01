@@ -170,6 +170,23 @@
                  (observe (dist/normal (if z 1.0 -1.0) 1.0) (nth ys i) :id [:y i])
                  (recur (inc i)))))))
 
+(deftest the-body-macros-are-spindel-task-and-spin
+  (testing "task and spin, referred or alias-qualified, are model bodies"
+    (doseq [g [(a/analyze (task (sample (dist/normal 0.0 1.0) :id :mu)))
+               (a/analyze (spindel/task (sample (dist/normal 0.0 1.0) :id :mu)))
+               (a/analyze (spindel/spin (sample (dist/normal 0.0 1.0) :id :mu)))]]
+      (is (= #{:mu} (set (keys (by-address g)))))))
+  (testing "a model makes a spindel task, whose value a bound world gives"
+    (let [w (spindel/world)]
+      (try
+        (binding [spindel/*world* w]
+          (let [h (chain 2 [0.1 0.9])]
+            (is (spindel/handle? h))
+            (is (nil? (spindel/value h 10000 ::timeout)))))
+        (finally
+          (spindel/release-world! w)
+          (is (spindel/await-complete w 10000 false)))))))
+
 (deftest specialized-to-data
   (testing "a sequential loop with known bounds unrolls"
     (let [g (a/specialize chain 3 [0.1 0.9 0.4])
