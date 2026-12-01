@@ -5,11 +5,13 @@
   A task publishes a savepoint at every sample site, so that particle
   methods can resample the future. A *tracked region* is the other mode,
   for a fixed-structure segment that MCMC moves site by site: its sites
-  publish nothing. Each site is decided by the world's controller policy
-  (`foerster.runtime.trace/policy`, the same decision a published site
-  gets), recorded in the world's trace, and returns its value. A move
-  re-runs only the computations that hold its targets
-  (`foerster.runtime.trace/reexecute`).
+  publish nothing. Each site is decided by the world's controller, the
+  policy the inference runs with (installed by the driver at the region's
+  start: `foerster.runtime.trace/run`, its replays, SMC), the same decision
+  a published site gets; it is recorded in the world's trace and returns
+  its value. A move re-runs only the computations that hold its targets
+  (`foerster.runtime.trace/reexecute`). This namespace is the macros' one
+  home, in both runtimes.
 
     (tracked-model [w (sample (dist/beta 1 1) :id :w)]        ; savepoints
       (let [zs (keyed [i (range n) :key identity]             ; one frame per key
@@ -295,11 +297,12 @@
         state))
 
 (defn same-user-state?
-  "Whether the model's part of `state` is, key by key, the `snapshot`."
+  "Whether the model's part of `state` equals the `snapshot`, key by key.
+  Forked state holds copies, so values are compared by equality."
   [snapshot state]
   (let [now (user-state state)]
     (and (= (count snapshot) (count now))
-         (every? (fn [[k v]] (identical? v (get now k ::missing))) snapshot))))
+         (every? (fn [[k v]] (= v (get now k ::missing))) snapshot))))
 
 (defn settle!
   "After a delivery: what the eligibility of a cheap move compares against."
@@ -353,6 +356,26 @@
   from the body."
   [] nil)
 
+(defn frame-ref
+  "The world-ref of frame `f`'s computation in ledger `l`: the region's root,
+  or the item its parent's `keyed` form created last (refreshed whenever the
+  form re-creates its items), or nil."
+  [l f]
+  (let [id (get-in l [:frames f :id])]
+    (if (= ::root id)
+      (:root l)
+      (when id (get-in l [:children [(pop f) (nth id 0)] :refs (nth id 1)])))))
+
+(defn- structure-changed
+  "A frame's run reached a different set of keyed items than its last one.
+  A cheap move gives up (it is replayed); anywhere else it is an error, as
+  phase 1 does not retract the items' entries."
+  [l why]
+  (if (:cheap? l)
+    (assoc l :aborted true)
+    (throw (ex-info "A tracked region changed its keyed structure outside a move"
+                    {:type ::tracked-structure-changed :why why}))))
+
 (defn- enter-frame-op [[fid] ctx]
   (let [w (v2/current-world)
         f (:frame ctx)]
@@ -362,34 +385,42 @@
        (let [l (update-in l [:runs (if (= ::root fid) :root :item)] (fnil inc 0))]
          (if (contains? (:frames l) f)
            l
-           (let [ref (if (= ::root fid)
-                       (:root l)
-                       (let [p (pop f)
-                             [_ ks n] (peek f)]
-                         (get-in l [:children [p fid] :refs [(peek ks) n]])))]
-             (when-not ref
+           (let [id (if (= ::root fid)
+                      ::root
+                      (let [[_ ks n] (peek f)] [fid [(peek ks) n]]))
+                 l (assoc-in l [:frames f] {:id id :owned #{}})]
+             (when-not (frame-ref l f)
                (throw (ex-info "keyed belongs inside a tracked region" {:type ::keyed-outside-tracked})))
-             (assoc-in l [:frames f] {:ref ref :owned #{}}))))))
+             l)))))
     [:value nil]))
 
 (defn- exit-frame-op [[v] ctx]
   (let [w (v2/current-world)
-        f (:frame ctx) r (:run ctx)
-        owned (v2/get-in-world w (into ledger-path [:frames f :owned]))
-        entries (v2/get-in-world w [:savepoint/trace :trace/entries])
-        stale (into [] (remove (fn [a] (let [e (get entries a)]
-                                         (and e (= f (::frame e)) (= r (::run e))))))
-                    owned)]
-    (when (seq stale)
-      (v2/swap-world!
-       w (fn [st]
-           (reduce (fn [st a]
-                     (let [e (get-in st [:savepoint/trace :trace/entries a])
-                           st (update-in st (into ledger-path [:frames f :owned]) disj a)]
-                       ;; still ours but not reached by this run: retracted;
-                       ;; held by another frame now: just no longer ours
-                       (if (and e (= f (::frame e))) (retract-in st a) st)))
-                   st stale))))
+        f (:frame ctx) r (:run ctx)]
+    (v2/swap-world!
+     w (fn [st]
+         (let [owned (get-in st (into ledger-path [:frames f :owned]))
+               entries (get-in st [:savepoint/trace :trace/entries])
+               st (reduce (fn [st a]
+                            (let [e (get entries a)]
+                              (cond
+                                ;; recorded by this run: kept
+                                (and e (= f (::frame e)) (= r (::run e))) st
+                                ;; ours but not reached by this run: retracted
+                                (and e (= f (::frame e)))
+                                (-> st (update-in (into ledger-path [:frames f :owned]) disj a) (retract-in a))
+                                ;; held by another frame now: no longer ours
+                                :else (update-in st (into ledger-path [:frames f :owned]) disj a))))
+                          st owned)]
+           (update-in st ledger-path
+                      (fn [l]
+                        ;; a keyed form of this frame that this run did not
+                        ;; reach leaves its items' entries behind (phase 1)
+                        (let [l (if (some (fn [fid] (not= r (get-in l [:children [f fid] :run])))
+                                          (get-in l [:forms-of f]))
+                                  (structure-changed l :keyed-form-not-reached)
+                                  l)]
+                          (assoc-in l [:frames f :last-run] r)))))))
     [:value v]))
 
 (defn- children-op [[fid ks hs] ctx]
@@ -402,7 +433,10 @@
     (when (= r (:run entry))
       (throw (ex-info "A keyed form runs at most once per run of its frame"
                       {:type ::keyed-form-repeated})))
-    (if (= ks (:ks entry))
+    (if (and (= ks (:ks entry))
+             ;; the form ran in the frame's last completed run: its items
+             ;; were adopted, the refs are theirs
+             (= (:run entry) (get-in l [:frames p :last-run])))
       (v2/swap-world! w assoc-in (into ledger-path [:children [p fid] :run]) r)
       (let [refs (loop [i 0 counts {} refs (transient {})]
                    (if (< i (count ks))
@@ -412,10 +446,11 @@
                      (persistent! refs)))]
         (v2/swap-world! w update-in ledger-path
                         (fn [l]
-                          (cond-> (assoc-in l [:children [p fid]] {:ks ks :refs refs :run r})
-                            ;; phase 1: a cheap move that changes a key set
-                            ;; is given up and replayed
-                            (and entry (:cheap? l)) (assoc :aborted true))))))
+                          (cond-> (-> l
+                                      (assoc-in [:children [p fid]] {:ks ks :refs refs :run r})
+                                      (update-in [:forms-of p] (fnil conj #{}) fid))
+                            ;; phase 1: a changed key set is not retracted
+                            (and entry (not= ks (:ks entry))) (structure-changed :key-set-changed))))))
     [:value nil]))
 
 (defn- begin-tracked-op [[h tail?] ctx]
@@ -423,13 +458,17 @@
     (when (not= :task (site-mode w ctx))
       (throw (ex-info "A tracked region is created in a task body, not inside another"
                       {:type ::nested-tracked})))
-    (v2/observe! h (fn [_ _]))
+    ;; the root's ref first: observing it may run it
     (v2/swap-world! w update-in ledger-path
                     (fn [l]
                       (-> l
                           (update :tracked (fnil inc 0))
                           (assoc :root (v2/world-ref h) :tail? (boolean tail?) :delivered? false
                                  :pending {} :changed #{} :contested {}))))
+    ;; kept hot (demanded) for as long as its world lives: a move's fork
+    ;; inherits the observation, and releasing a world (a trace's, at its
+    ;; release) ends it (T21)
+    (v2/observe! h (fn [_ _]))
     [:value nil]))
 
 (def ^:private handlers
