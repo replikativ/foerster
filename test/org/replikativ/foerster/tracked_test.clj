@@ -634,6 +634,20 @@
    [:count count-keyed count-flat]
    [:branch branch-keyed branch-flat]])
 
+(defn- run-long
+  "`b/run-infer` with a deadline for long chains (20 minutes)."
+  [seed make-inference]
+  (random/set-seed! (long seed))
+  (let [root (v2/world)]
+    (try
+      (binding [v2/*world* root]
+        (let [r (v2/value (make-inference) 1200000 ::timeout)]
+          (when (= ::timeout r) (throw (ex-info "inference timed out" {})))
+          r))
+      (finally
+        (v2/release-world! root)
+        (v2/await-complete root 60000 false)))))
+
 (defn chain-vs-exact
   "{case {marginal [chain exact]}}: MH chains on the tracked model against
   exact enumeration of the savepoint model."
@@ -641,8 +655,8 @@
   (into {}
         (for [[case keyed-model flat-model] chain-cases]
           (let [exact (b/run-infer 50 #(infer/infer flat-model {:method :enumerate}))
-                chain (b/run-infer 51 #(infer/infer keyed-model {:method :mh :iterations iterations
-                                                                 :chains 2 :burn 1000}))]
+                chain (run-long 51 #(infer/infer keyed-model {:method :mh :iterations iterations
+                                                              :chains 2 :burn 1000}))]
             [case (into {} (for [[label f] (marginals case)]
                              [label [(:mean (d/summary chain f)) (:mean (d/summary exact f))]]))]))))
 
