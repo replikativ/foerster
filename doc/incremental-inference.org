@@ -82,7 +82,11 @@ but trace/ownership bookkeeping can still scan the whole trace. No end-to-end
 constant-time scaling or new performance measurements are claimed here.
 
 =clojure -M:incremental 64 256= runs the original regression/mixture fixtures
-through flat, child-spin and keyed shapes. It is an experiment harness; timings
+through flat and child-task shapes. The keyed shape (=for-keyed= item
+computations) is not run: engine v2 currently refuses a savepoint in a
+computation body, and whether that refusal is by design or a planned feature
+is an open engine decision. An =^:engine-v2-gap= test
+(=incremental-baseline-test=) runs it. It is an experiment harness; timings
 on a shared development machine are not publication evidence. Differential tests
 compare values, densities and results against from-scratch execution; separate
 checks cover temperature, ledger replacement, nested deaths and public APIs.

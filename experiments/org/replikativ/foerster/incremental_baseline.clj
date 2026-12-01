@@ -10,13 +10,18 @@
   The models are the paper's case studies 1 and 2, written as foerster
   programs in two shapes:
 
-    flat   one spin, a loop over the data with a sample and an observe per
+    flat   one task, a loop over the data with a sample and an observe per
            point
-    items  the same, but each point is a sub-spin the loop awaits, keyed by
-           its index: the shape Gen's Map combinator incrementalizes
-    keyed  the points as one `spindel.spin.keyed` loop: a move of a point
-           re-runs only its key (`update-step`); the mixture also times an
-           exact Gibbs update of one assignment (`update-gibbs`)
+    items  the same, but each point is a sub-task the loop awaits, created
+           under its index (`with-key`): the shape Gen's Map combinator
+           incrementalizes
+    keyed  the points as one `for-keyed` loop of item computations: a move
+           of a point re-runs only its key (`update-step`). Engine v2
+           currently refuses a savepoint in a computation body, and a
+           `for-keyed` item is a computation whose sample sites are
+           savepoints; whether that refusal is by design or a planned
+           feature is an open engine decision. `run` measures flat and
+           items; `incremental-baseline-test` runs keyed (^:engine-v2-gap)
 
   Robust regression is the artifact's model (m, b ~ N(0, 1); a point is an
   outlier with probability 0.1, y ~ N(0, 100), else y ~ N(m x + b, 0.5); x
@@ -36,19 +41,17 @@
     mid      flip point N/2's: replays half
     last     flip the last point's: replays one point
     param    shift a parameter (b, or component 0's mean), which every
-             point reads"
+             point reads
+    gibbs    the mixture only, items and keyed: an exact Gibbs update of
+             point N/2's assignment (`update-gibbs`)"
   (:require [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.runtime.gfi :as gfi]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.effects.await :as aw]
-            [org.replikativ.spindel.engine.addressing :as addressing]
-            [org.replikativ.spindel.spin.keyed :refer [keyed]]
-            [org.replikativ.spindel.engine.context :as ctx]
-            [org.replikativ.spindel.engine.core :as rtc]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
-            [org.replikativ.spindel.trace :as trace]))
+            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.v2.incremental :refer [for-keyed]]
+            [org.replikativ.spindel.v2.trace :as trace]))
 
 ;; --- robust regression (case study 1) ---------------------------------------
 
@@ -64,7 +67,7 @@
                xs)}))
 
 (defn regression-flat [{:keys [xs ys]}]
-  (spin
+  (task
    (let [m (sample (dist/normal 0.0 1.0) :id :m)
          b (sample (dist/normal 0.0 1.0) :id :b)]
      (loop [i 0]
@@ -76,7 +79,7 @@
      [m b])))
 
 (defn- regression-item [m b x y i]
-  (spin
+  (task
    (let [o (sample (dist/flip 0.1) :id [:o i])]
      (observe (dist/normal (if o 0.0 (+ (* m x) b)) (if o 100.0 0.5)) y :id [:y i])
      o)))
@@ -85,19 +88,23 @@
   "The points as one keyed loop: a move of one point re-runs that key
   (`update-step`)."
   [{:keys [xs ys]}]
-  (spin
+  (task
    (let [m (sample (dist/normal 0.0 1.0) :id :m)
          b (sample (dist/normal 0.0 1.0) :id :b)
-         os (aw/await (keyed :points (range (count xs)) (fn [i] (regression-item m b (xs i) (ys i) i))))]
+         os (for-keyed [i (range (count xs)) :key identity]
+                       (let [x (xs i) y (ys i)
+                             o (sample (dist/flip 0.1) :id [:o i])]
+                         (observe (dist/normal (if o 0.0 (+ (* m x) b)) (if o 100.0 0.5)) y :id [:y i])
+                         o))]
      [m b (count (filter true? os))])))
 
 (defn regression-items [{:keys [xs ys]}]
-  (spin
+  (task
    (let [m (sample (dist/normal 0.0 1.0) :id :m)
          b (sample (dist/normal 0.0 1.0) :id :b)]
      (loop [i 0]
        (when (< i (count xs))
-         (aw/await (addressing/with-key i (regression-item m b (nth xs i) (nth ys i) i)))
+         (v2/await (v2/with-key i (regression-item m b (nth xs i) (nth ys i) i)))
          (recur (inc i))))
      [m b])))
 
@@ -115,7 +122,7 @@
                                    [(+ mx (.nextGaussian r)) (+ my (.nextGaussian r))])))}))
 
 (defn mixture-flat [{:keys [points]}]
-  (spin
+  (task
    (let [w (sample (dist/beta 0.5 0.5) :id :weight)
          mu0 (sample (dist/mvn (prior-means 0) mean-cov) :id [:mu 0])
          mu1 (sample (dist/mvn (prior-means 1) mean-cov) :id [:mu 1])]
@@ -127,7 +134,7 @@
      [w mu0 mu1])))
 
 (defn- mixture-item [w mu0 mu1 point i]
-  (spin
+  (task
    (let [z (sample (dist/flip w) :id [:z i])]
      (observe (dist/mvn (if z mu1 mu0) identity2) point :id [:x i])
      z)))
@@ -136,21 +143,24 @@
   "The points as one keyed loop: an assignment's Gibbs update re-runs that
   key once per value (`update-gibbs`)."
   [{:keys [points]}]
-  (spin
+  (task
    (let [w (sample (dist/beta 0.5 0.5) :id :weight)
          mu0 (sample (dist/mvn (prior-means 0) mean-cov) :id [:mu 0])
          mu1 (sample (dist/mvn (prior-means 1) mean-cov) :id [:mu 1])
-         zs (aw/await (keyed :points (range (count points)) (fn [i] (mixture-item w mu0 mu1 (nth points i) i))))]
+         zs (for-keyed [i (range (count points)) :key identity]
+                       (let [z (sample (dist/flip w) :id [:z i])]
+                         (observe (dist/mvn (if z mu1 mu0) identity2) (nth points i) :id [:x i])
+                         z))]
      [w mu0 mu1 (count (filter true? zs))])))
 
 (defn mixture-items [{:keys [points]}]
-  (spin
+  (task
    (let [w (sample (dist/beta 0.5 0.5) :id :weight)
          mu0 (sample (dist/mvn (prior-means 0) mean-cov) :id [:mu 0])
          mu1 (sample (dist/mvn (prior-means 1) mean-cov) :id [:mu 1])]
      (loop [i 0]
        (when (< i (count points))
-         (aw/await (addressing/with-key i (mixture-item w mu0 mu1 (nth points i) i)))
+         (v2/await (v2/with-key i (mixture-item w mu0 mu1 (nth points i) i)))
          (recur (inc i))))
      [w mu0 mu1])))
 
@@ -208,7 +218,7 @@
         d (data n 7)
         point-site? (fn [address] (and (vector? address) (#{:o :y :z :x} (first address))))
         generate (fn []
-                   (let [t (:trace (await* (gfi/generate (model d) constraints)))]
+                   (let [t (:trace (await* (gfi/generate #(model d) constraints)))]
                      (when-let [e (:trace/error t)]
                        (throw (ex-info "the model failed" {:case case :shape shape} e)))
                      (when-not (= (* 2 n) (count (filter point-site? (keys (:trace/entries t)))))
@@ -225,30 +235,32 @@
                :mid (move-ms step t (at [site (quot n 2)] flip-value) reps)
                :last (move-ms step t (at [site (dec n)] flip-value) reps)
                :param (move-ms step t (at param shift-value) reps)}
-        (and (= :keyed shape) (= :z site))
+        (and (#{:items :keyed} shape) (= :z site))
         (assoc :gibbs (median (for [i (range reps)]
                                 (ms #(await* (itrace/update-gibbs t [site (quot n 2)]
                                                                   {:iteration (+ 1000 i) :keep-old? true})))))))
       (finally (await* (gfi/close! t))))))
 
+(def shapes
+  "The shapes `run` measures."
+  [:flat :items])
+
 (defn run
   "Rows for every case and shape at `sizes`, each printed as it is measured."
   [sizes reps]
   (random/set-seed! 7)
-  (let [root (ctx/create-execution-context)]
-    (try
-      (binding [rtc/*execution-context* root]
-        ;; warm the JIT on a small instance of each
-        (doseq [case (keys cases) shape [:flat :items :keyed]] (measure case shape 50 2))
-        (vec (for [case (keys cases) shape [:flat :items :keyed] n sizes]
-               (let [row (measure case shape n reps)]
-                 (println (format "%-10s %-5s %5d  run %8.1f  first %8.1f  mid %8.1f  last %6.1f  param %8.1f%s"
-                                  (name case) (name shape) n
-                                  (:run row) (:first row) (:mid row) (:last row) (:param row)
-                                  (if-let [g (:gibbs row)] (format "  gibbs %6.1f" g) "")))
-                 (flush)
-                 row))))
-      (finally (ctx/stop-context! root)))))
+  ;; every run owns its session's worlds (`gfi/generate`) and gives them
+  ;; back (`gfi/close!`); no caller world is needed
+  ;; warm the JIT on a small instance of each
+  (doseq [case (keys cases) shape shapes] (measure case shape 50 2))
+  (vec (for [case (keys cases) shape shapes n sizes]
+         (let [row (measure case shape n reps)]
+           (println (format "%-10s %-5s %5d  run %8.1f  first %8.1f  mid %8.1f  last %6.1f  param %8.1f%s"
+                            (name case) (name shape) n
+                            (:run row) (:first row) (:mid row) (:last row) (:param row)
+                            (if-let [g (:gibbs row)] (format "  gibbs %6.1f" g) "")))
+           (flush)
+           row))))
 
 (defn -main
   "`[sizes…]` (default 100 200 400 800)."

@@ -56,3 +56,6 @@ out/
 # rendered tutorials
 _site/
 .clay-temp/
+
+# Dvergr state written by the :workflow opt-in
+.dvergr/

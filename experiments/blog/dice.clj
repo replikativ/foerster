@@ -6,31 +6,41 @@
          '[org.replikativ.foerster.effects :refer [sample observe factor]]
          '[org.replikativ.foerster.measure :as m]
          '[org.replikativ.foerster.weights :as weights]
-         '[org.replikativ.spindel.core :as sp])
-(def world (sp/create-execution-context))
+         '[org.replikativ.spindel.v2.core :as v2 :refer [task]])
+(defn release!
+  "Release `world`; it must complete within a minute."
+  [world]
+  (v2/release-world! world)
+  (when-not (v2/await-complete world 60000 false)
+    (throw (ex-info "The world did not complete within a minute of its release" {}))))
 (defn posterior [make]
-  (let [ms (sp/with-context world @(infer/infer (make) {:method :enumerate}))
+  (let [world (v2/world)
+        ms (try (binding [v2/*world* world] (v2/value (infer/infer make {:method :enumerate})))
+                (catch Throwable t
+                  (try (release! world) (catch Throwable e (.addSuppressed t e)))
+                  (throw t)))
+        _ (release! world)
         ps (m/get-particles ms) ws (weights/normalize-log-weights (mapv second ps))]
     (->> (map (fn [[p _] w] [(m/get-value p) w]) ps ws)
          (reduce (fn [acc [v w]] (update acc v (fnil + 0.0) w)) {})
          (filter (comp pos? second)) (sort-by first) (mapv (fn [[v w]] [v (/ (Math/round (* 1000 w)) 1000.0)])))))
 ;; hard constraint: the dice sum to 7
 (defn dice-hard []
-  (sp/spin (let [a (sample (dist/uniform-discrete 1 7) :id :a)
-                 b (sample (dist/uniform-discrete 1 7) :id :b)]
-             (factor (if (= 7 (+ a b)) 0.0 ##-Inf))
-             [a b])))
+  (task (let [a (sample (dist/uniform-discrete 1 7) :id :a)
+              b (sample (dist/uniform-discrete 1 7) :id :b)]
+          (factor (if (= 7 (+ a b)) 0.0 ##-Inf))
+          [a b])))
 ;; soft constraint: a noisy sensor read 7
 (defn dice-soft []
-  (sp/spin (let [a (sample (dist/uniform-discrete 1 7) :id :a)
-                 b (sample (dist/uniform-discrete 1 7) :id :b)]
-             (observe (dist/normal (+ a b) 1.0) 7.0 :id :reading)
-             (+ a b))))
+  (task (let [a (sample (dist/uniform-discrete 1 7) :id :a)
+              b (sample (dist/uniform-discrete 1 7) :id :b)]
+          (observe (dist/normal (+ a b) 1.0) 7.0 :id :reading)
+          (+ a b))))
 (defn dice-soft-a []
-  (sp/spin (let [a (sample (dist/uniform-discrete 1 7) :id :a)
-                 b (sample (dist/uniform-discrete 1 7) :id :b)]
-             (observe (dist/normal (+ a b) 1.0) 7.0 :id :reading)
-             a)))
+  (task (let [a (sample (dist/uniform-discrete 1 7) :id :a)
+              b (sample (dist/uniform-discrete 1 7) :id :b)]
+          (observe (dist/normal (+ a b) 1.0) 7.0 :id :reading)
+          a)))
 (prn :hard (posterior dice-hard))
 (prn :soft-sum (posterior dice-soft))
 (prn :soft-a (posterior dice-soft-a))

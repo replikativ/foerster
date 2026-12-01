@@ -35,22 +35,31 @@
 
 (defn run-infer
   "Run `(make-inference)` (an inference call: a v2 task, or a CPS operation)
-   to its measure under a fresh root world, seeded."
+   to its measure under a fresh root world, seeded. The world is then
+   released and must complete within a minute; a failed run's error is
+   rethrown, with a failed release attached to it as suppressed."
   [seed make-inference]
   (random/set-seed! (long seed))
-  (let [root (v2/world)]
-    (try (binding [v2/*world* root]
-           (let [op (make-inference)
-                 r (if (v2/handle? op)
-                     (v2/value op 120000 ::timeout)
-                     ;; a CPS operation (fn [resolve reject])
-                     (let [p (promise)]
-                       (op #(deliver p %) #(deliver p %))
-                       (let [v (deref p 120000 ::timeout)]
-                         (if (instance? Throwable v) (throw v) v))))]
-             (when (= r ::timeout) (throw (ex-info "inference timed out" {})))
-             r))
-         (finally (v2/release-world! root)))))
+  (let [root (v2/world)
+        release! #(do (v2/release-world! root)
+                      (when-not (v2/await-complete root 60000 false)
+                        (throw (ex-info "the inference world did not complete within a minute of its release" {}))))
+        r (try (binding [v2/*world* root]
+                 (let [op (make-inference)
+                       r (if (v2/handle? op)
+                           (v2/value op 120000 ::timeout)
+                           ;; a CPS operation (fn [resolve reject])
+                           (let [p (promise)]
+                             (op #(deliver p %) #(deliver p %))
+                             (let [v (deref p 120000 ::timeout)]
+                               (if (instance? Throwable v) (throw v) v))))]
+                   (when (= r ::timeout) (throw (ex-info "inference timed out" {})))
+                   r))
+               (catch Throwable t
+                 (try (release!) (catch Throwable e (.addSuppressed t e)))
+                 (throw t)))]
+    (release!)
+    r))
 
 (defn weighted-values
   "[[value normalized-weight] …] of a measure's program results."

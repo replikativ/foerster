@@ -26,8 +26,7 @@
             [dvergr.substrate.geschichte :as g]
             [hasch.core :as hasch]
             [muschel.fs :as fs]
-            [org.replikativ.foerster.posteriordb :as pdb]
-            [org.replikativ.spindel.engine.core :as ec]))
+            [org.replikativ.foerster.posteriordb :as pdb]))
 
 (def posteriors
   "The posteriordb posteriors foerster's profile covers, all with reference draws."
@@ -132,11 +131,11 @@
      {:id (environment-id posterior) :version 1 :basis basis
       :prepare
       (fn [{:keys [room]}]
-        (binding [ec/*execution-context* (:ctx room)]
+        (let [w (:ctx room)]
           (sandbox-io/install-http-fixture!
-           {:id offline-id :env {}
-            :transport (fn [_] {:status 404 :headers {} :body "Offline workflow environment"})})
-          (let [filesystem (or (g/filesystem)
+           w {:id offline-id :env {}
+              :transport (fn [_] {:status 404 :headers {} :body "Offline workflow environment"})})
+          (let [filesystem (or (some-> (g/current-workspace w) g/filesystem)
                                (throw (ex-info "The environment needs a registered Geschichte workspace" {})))]
             (doseq [[path text] [[model-path model] [data-path data]]]
               (when-not (fs/write-string! filesystem path text false)
@@ -148,16 +147,15 @@
   [room]
   (if-not (:ctx room)
     {:status :world-unavailable}
-    (binding [ec/*execution-context* (:ctx room)]
-      (if-let [filesystem (g/filesystem)]
-        (let [{:keys [type size]} (fs/stat filesystem draws-path)]
-          (cond
-            (nil? type) {:status :missing}
-            (not= :file type) {:status :not-file}
-            (not (and (integer? size) (<= 0 size max-draws-bytes))) {:status :size-rejected}
-            :else (let [text (fs/read-file filesystem draws-path)]
-                    (if (string? text) {:status :ok :text text} {:status :unreadable}))))
-        {:status :no-workspace}))))
+    (if-let [filesystem (some-> (g/current-workspace (:ctx room)) g/filesystem)]
+      (let [{:keys [type size]} (fs/stat filesystem draws-path)]
+        (cond
+          (nil? type) {:status :missing}
+          (not= :file type) {:status :not-file}
+          (not (and (integer? size) (<= 0 size max-draws-bytes))) {:status :size-rejected}
+          :else (let [text (fs/read-file filesystem draws-path)]
+                  (if (string? text) {:status :ok :text text} {:status :unreadable}))))
+      {:status :no-workspace})))
 
 (defn- nesting
   "The deepest nesting of brackets in `text`, outside strings and comments."
