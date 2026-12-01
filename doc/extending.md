@@ -82,9 +82,9 @@ and release owned sessions before returning.
 
 **A proposal program** — `(gfi/mh-proposal trace proposal & args)` is
 Gen's `metropolis_hastings(trace, proposal, args)`: `proposal` is
-`(fn [choices & args])` returning a task whose sample sites are named by
-the model addresses it proposes, any number of them, jointly and correlated
-as the program likes. The move runs the proposal forward, updates the model
+`(fn [choices & args])` returning a model (a function creating a task)
+whose sample sites are named by the model addresses it proposes, any number
+of them, jointly and correlated as the program likes. The move runs the proposal forward, updates the model
 with what it drew, and scores the reverse move by assessing the proposal on
 the replaced values under the new choices; accepted on
 w(update) + log q(old | new) − log q(new | old). The proposal must be able
@@ -92,8 +92,9 @@ to propose the reverse move.
 
 ```clojure
 (defn along-the-ridge [{:keys [x y]}]          ; x and y move together
-  (task (let [x' (sample (dist/normal x 0.6) :id :x)]
-          (sample (dist/normal (- y (- x' x)) 0.15) :id :y))))
+  (fn []
+    (task (let [x' (sample (dist/normal x 0.6) :id :x)]
+            (sample (dist/normal (- y (- x' x)) 0.15) :id :y)))))
 
 ((gfi/mh-proposal trace along-the-ridge) on-step on-error)  ; {:trace :accepted?}
 ```
