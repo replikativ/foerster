@@ -42,8 +42,7 @@
             [org.replikativ.spindel.v2.core :as v2 :refer [task]]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :as effects]
-            [org.replikativ.foerster.tracked :as tracked])
-  #?(:cljs (:require-macros [org.replikativ.foerster.core])))
+            [org.replikativ.foerster.tracked :as tracked]))
 
 ;; =============================================================================
 ;; Modelling primitives
@@ -67,6 +66,9 @@
 ;; Tracked regions (`foerster.tracked`): choices recorded in
 ;; computations, moved by re-running the computations that hold them. The
 ;; macros keep the caller's form (its source position names a keyed form).
+;; They are JVM macros here; ClojureScript code takes them from
+;; `foerster.tracked`: a self :require-macros here breaks the ClojureScript
+;; build of the namespaces that :as-alias this one.
 
 #?(:clj
    (defmacro tracked
