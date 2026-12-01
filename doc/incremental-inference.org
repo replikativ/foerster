@@ -47,8 +47,11 @@ and is correct:
   proposes;
 - a move whose options are not those of an ordinary keeping move
   (=:keep?=, =:constraints= on its targets or on sites already constrained
-  to the same value, =:draw= deciding only its targets, =:interventions= on
-  its targets, =:out-of-support=), or that is not made by =policy=.
+  to the same value, a =:draw= made by =itrace/targeted= for its targets,
+  =:interventions= on its targets, =:out-of-support=), or that is not made
+  by =policy=;
+- a move at a temperature other than 1: tempered SMC's MH moves and
+  transport at β < 1 always replay.
 
 Inside a region every site is decided by the policy the inference runs
 with, exactly as a published site would be, from the same per-address
@@ -74,7 +77,12 @@ item: a move costs one item plus that bookkeeping, linear in the number of
 keys with a small constant. Items whose results do not change cost one item.
 A site an item no longer reaches is retracted, which rewrites the trace's
 order (linear in its length); a =keyed= form that a re-run does not reach,
-or whose keys change, makes the move a replay.
+or whose keys change, makes the move a replay. Outside a move the same
+change is an error (=:org.replikativ.foerster.tracked/tracked-structure-changed=):
+in plain forward simulation in an unseeded world, a computation that runs
+again draws afresh and may take another branch, so a region whose =keyed=
+forms depend on its draws can throw there. Seed the world, or keep such
+structure in the task.
 
 * Finite-support Gibbs
 
