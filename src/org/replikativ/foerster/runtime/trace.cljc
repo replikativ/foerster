@@ -274,6 +274,18 @@
               (cond-> {:value value :log-proposal log-q}
                 (some? reverse) (assoc :reverse-log-proposal reverse)))))))))
 
+(defn targeted
+  "`draw` (a policy `:draw`: a function or a `foerster.proposal`) deciding
+  the sites `targets` only, nil elsewhere. A move whose `:draw` is made by
+  this can rewrite tracked sites cheaply (`reexecute`): it is known to
+  decide nothing a cheap move does not re-run."
+  [targets draw]
+  (let [targets (set targets)
+        d (as-draw draw)]
+    (with-meta (fn [sp old-entry]
+                 (when (contains? targets (:savepoint/address sp)) (d sp old-entry)))
+      {::targets targets})))
+
 (defn- decide-choose
   "A choose site's decision; the note keeps the site's own `:proposal`, the
   law a replay draws it from afresh (see `mh-log-ratio`)."
@@ -450,8 +462,7 @@
          prepared (if (seq (:interventions opts))
                     (assoc opts ::intervention-pairs (vec (intervention-pairs (:interventions opts))))
                     opts)]
-     (let [self (volatile! nil)
-           f (with-meta
+     (let [f (with-meta
                (fn [sp old-entry]
                  (let [site (:savepoint/site sp)]
                    (cond
@@ -483,15 +494,13 @@
                        {:value nil :note (cond-> {:log-prob tw :log-lik w :factor? true}
                                            (not (::tracked/tracked? sp)) (assoc :barrier (count-barrier! sp)))})
 
-                     ;; the tracked region about to start in this world is decided
-                     ;; by this policy (whichever driver decides this site)
+                     ;; the start of a tracked region: its controller is the
+                     ;; driver's policy (`run`, `replay-sound`, SMC), not this one
                      (= tracked/tracked-site site)
-                     (do (tracked/install-controller! (:savepoint/world sp) {:policy @self})
-                         {:value nil})
+                     {:value nil}
 
                      :else (fallback sp old-entry))))
                {::options opts})]
-       (vreset! self f)
        f))))
 
 (defn site-law
@@ -595,10 +604,14 @@
                   (if (and e (lt/stopping? e)) (reject e) (resolve t))))
         reject)))
 
+(declare with-latent)
+
 (defn- controlling
-  "`policy` installing itself, with `trace`'s entries as the ones its
-  `:keep?` reads, as the controller of a tracked region the replay
-  rebuilds (`tracked/install-controller!`), at the region's start site."
+  "`policy` installing itself as the controller of the tracked region about
+  to start (`tracked/install-controller!`), at the region's start site, with
+  `trace`'s entries (or none) as the ones its `:keep?` reads. The controller
+  is the policy a driver runs with, not one a wrapper delegates to, so a
+  wrapper's own checks apply to the region's sites as to the others."
   [policy trace]
   (let [entries (:trace/entries trace)]
     (with-meta
@@ -616,8 +629,19 @@
   `reuse?` is accepted and ignored. A tracked region the replay rebuilds is
   decided by `policy`, keeping from `trace`'s entries."
   ([trace address policy opts]
-   (stopping-replay (trace/replay trace address (controlling policy trace) opts)))
+   (let [op (stopping-replay (trace/replay trace address (controlling policy trace) opts))]
+     (fn [resolve reject] (op (comp resolve with-latent) reject))))
   ([trace address policy opts _reuse?] (replay-sound trace address policy opts)))
+
+(defn run
+  "`spindel.trace/run` of `f` in `session` under `policy`, which decides the
+  sites of a tracked region the run starts (`tracked/install-controller!`).
+  Inference runs its programs through this, not through `trace/run`. The
+  trace carries its latent index."
+  ([session f policy] (run session f policy nil))
+  ([session f policy opts]
+   (let [op (trace/run session f (controlling policy nil) opts)]
+     (fn [resolve reject] (op (comp resolve with-latent) reject)))))
 
 (defn latent?
   "Whether a trace entry is a sample site inference may move: not observed,
@@ -634,24 +658,17 @@
 
 (defn latent-index
   "{:addresses [address …] :position {address i}} of the latent sites of
-  `trace`: carried by a trace an incremental move made (patched with what
-  the move changed), else built from the entries once and kept in the
-  trace's world for that entries map, so the moves made from one trace do
-  not rebuild it."
+  `trace`: carried by the traces `run` and the moves make (a cheap move
+  patches it with what it changed), built from the entries otherwise."
   [trace]
   (or (::latent trace)
-      (let [es (:trace/entries trace)
-            w (:trace/world trace)
-            cached (when w (try (v2/get-in-world w [:inference ::latent-cache])
-                                (catch #?(:clj Throwable :cljs :default) _ nil)))]
-        (if (and cached (identical? es (nth cached 0)))
-          (nth cached 1)
-          (let [v (latent-addresses trace)
-                index {:addresses v :position (zipmap v (range))}]
-            (when w
-              (try (v2/assoc-in-world! w [:inference ::latent-cache] [es index])
-                   (catch #?(:clj Throwable :cljs :default) _ nil)))
-            index)))))
+      (let [v (latent-addresses trace)] {:addresses v :position (zipmap v (range))})))
+
+(defn- with-latent
+  "`t` carrying its latent index, so the moves made from it do not rebuild
+  it."
+  [t]
+  (if (or (::latent t) (not (map? t))) t (assoc t ::latent (latent-index t))))
 
 (defn- patch-latent
   "`index` (of the trace `new` was updated from) for `new`, given the
@@ -873,10 +890,11 @@
      (when-not from
        (throw (ex-info "No replay anchor precedes the requested sites"
                        {:type ::no-replay-origin :targets (vec targets)})))
-     (assoc (pcps/await (stopping-replay
-                         (trace/replay t from (controlling move t)
-                                       (assoc opts :anchor? (or (:anchor? opts)
-                                                                (if canonical canonical-anchor? anchor?))))))
+     (assoc (with-latent
+              (pcps/await (stopping-replay
+                           (trace/replay t from (controlling move t)
+                                         (assoc opts :anchor? (or (:anchor? opts)
+                                                                  (if canonical canonical-anchor? anchor?)))))))
             ::restart from))))
 
 ;; -----------------------------------------------------------------------------
@@ -884,18 +902,29 @@
 ;; -----------------------------------------------------------------------------
 
 (def rebuild-every
-  "After this many cheap moves in a row (each forks the world before), the
-  next move rebuilds the tracked region by a replay from its start, which
-  bounds the worlds' fork lineage."
+  "After this many accepted cheap moves in a row (each forks the world of
+  the one before), the next move rebuilds the tracked region by a replay
+  from its start, which bounds the worlds' fork lineage."
   64)
 
+(def ^:private cheap-move-options
+  "The options of a move a cheap move can make (`policy-admits?`)."
+  #{:keep? :constraints :draw :interventions :out-of-support :temperature})
+
 (defn- policy-admits?
-  "Whether `move` decides the tracked sites a cheap move does not re-run as
-  `t` has them: its constraints name targets or sites `t` holds constrained
-  at the same value, its interventions name targets, and it has no :noise."
+  "Whether `move`, a policy made by `policy`, decides every site a cheap move
+  does not re-run as `t` has it, as a replay would: it keeps (`:keep?`), its
+  options are among `cheap-move-options` at temperature 1, its `:draw` is
+  made by `targeted` for some of `targets`, its constraints name targets or
+  sites `t` holds constrained at the same value, and its interventions name
+  targets."
   [move t targets]
   (when-let [opts (policy-options move)]
-    (and (nil? (:noise opts))
+    (and (:keep? opts)
+         (every? cheap-move-options (keys opts))
+         (or (nil? (:draw opts))
+             (when-let [drawn (::targets (meta (:draw opts)))] (every? targets drawn)))
+         (let [beta (:temperature opts)] (or (nil? beta) (== 1.0 beta)))
          (every? (fn [[a v]]
                    (or (contains? targets a)
                        (let [e (get-in t [:trace/entries a])]
@@ -914,16 +943,23 @@
         w (:trace/world t)]
     (when (and w (seq targets) (not (::replay? opts))
                (every? #(contains? (get entries %) ::tracked/frame) targets))
-      (let [st (try (v2/world-state w) (catch #?(:clj Throwable :cljs :default) _ nil))
+      (let [st (try (v2/world-state w)
+                    (catch #?(:clj Exception :cljs :default) e
+                      ;; a released world has no state: nothing to move in place
+                      (if (:spindel/released (ex-data e)) nil (throw e))))
             l (get-in st tracked/ledger-path)
             ok? (and l
                      (contains? t :trace/result) (not (:trace/pending t)) (not (:trace/error t))
                      (not (:until opts))
                      (= 1 (:tracked l)) (:tail? l) (:delivered? l)
                      (= (:end-n l) (count (:trace/order t)))
+                     ;; from an impossible state a replay rejects every move
+                     ;; (−∞ − −∞); the changed entries alone would not
+                     (not (== ##-Inf (get-in st [:inference :log-weight] 0.0)))
+                     (zero? (get-in l [:weight :ninf] 0))
                      (tracked/same-user-state? (:user l) st)
                      (< (:depth l 0) (or (::rebuild-every opts) rebuild-every))
-                     (every? #(get-in l [:frames (get-in entries [% ::tracked/frame]) :ref]) targets)
+                     (every? #(tracked/frame-ref l (get-in entries [% ::tracked/frame])) targets)
                      (policy-admits? move t (set targets)))]
         (when (and (not ok?) (not (:tail? l)) (compare-and-set! told-ineligible false true))
           (log/debug :foerster/tracked-ineligible
@@ -944,6 +980,7 @@
   (fn [resolve reject]
     (let [resolve (sp/off-world resolve)
           reject (sp/off-world reject)
+          targets (set targets)
           s (:trace/session t)
           w (:trace/world t)
           entries (:trace/entries t)
@@ -965,7 +1002,22 @@
                   (cond
                     (and err? (stop? v)) (do (give-back!) (reject v))
 
-                    (:aborted (tracked/ledger child)) (do (give-back!) (resolve ::aborted))
+                    ;; a changed key set, or a move that is not what a
+                    ;; replay would make: the move is replayed instead
+                    (let [cl (tracked/ledger child)
+                          changed (:changed cl)
+                          es (v2/get-in-world child [:savepoint/trace :trace/entries])]
+                      (or (:aborted cl)
+                          (and (not err?)
+                               (or
+                                ;; every target was decided again (a frame
+                                ;; that did not re-run holds a stale ref)
+                                (not (every? #(contains? changed %) targets))
+                                ;; the move's :draw decided only targets
+                                (some #(and (not (contains? targets %))
+                                            (:moved? (:note (get es %))))
+                                      changed)))))
+                    (do (give-back!) (resolve ::aborted))
 
                     (and @tracked/check-repeat-safety
                          (not (tracked/same-user-state? (:user l) (v2/world-state child))))
@@ -994,7 +1046,7 @@
                             (cond-> (update-in st tracked/ledger-path tracked/begin-cheap move entries)
                               seed (assoc :savepoint/seed seed))))
           (doseq [f (distinct (map #(get-in entries [% ::tracked/frame]) targets))]
-            (v2/rerun! (v2/resolve-ref child (get-in l [:frames f :ref]))))
+            (v2/rerun! (v2/resolve-ref child (tracked/frame-ref l f))))
           (v2/value-async (v2/resolve-ref child (:root l))
                           (let [k (sp/off-world finish)] (fn [v err?] (k [v err?])))))
         (catch #?(:clj Throwable :cljs :default) e
@@ -1052,9 +1104,7 @@
         (let [draw (as-draw propose)
               move (policy (cond-> (assoc policy-options :keep? true
                                           :constraints (merge (:constraints policy-options) constraints)
-                                          :draw (fn [site old-entry]
-                                                  (when (contains? targets (:savepoint/address site))
-                                                    (draw site old-entry))))
+                                          :draw (targeted targets draw))
                              (some? temperature) (assoc :temperature temperature)))
               proposed (pcps/await
                         (reexecute t targets move
@@ -1157,9 +1207,7 @@
             (when-not (= value current)
               (let [move (policy (assoc policy-options :keep? true :temperature temperature
                                         :constraints (merge (:constraints policy-options) constraints)
-                                        :draw (fn [site _]
-                                                (when (= address (:savepoint/address site))
-                                                  {:value value :symmetric? true}))))
+                                        :draw (targeted #{address} (fn [_ _] {:value value :symmetric? true}))))
                     next (pcps/await (reexecute t #{address} move
                                                 (assoc (select-keys opts [::replay?])
                                                        :seed (sp/derive-seed (sp/seed (:trace/world t)) [::gibbs iteration] i))))]

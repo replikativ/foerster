@@ -14,11 +14,14 @@
     (throw (ex-info "This numerical transition currently requires temperature one"
                     {:type ::unsupported-temperature :kernel family :temperature (:temperature context)}))))
 
-(defn policy [context draw]
+(defn policy
+  "The keeping move under `context` whose `draw` decides the sites `targets`
+  (`it/targeted`)."
+  [context targets draw]
   (it/policy (cond-> (assoc (:policy-options context)
                             :keep? true
                             :constraints (merge (get-in context [:policy-options :constraints]) (:constraints context))
-                            :draw draw)
+                            :draw (it/targeted targets draw))
                (some? (:temperature context)) (assoc :temperature (:temperature context)))))
 
 (defn replay-options

@@ -74,10 +74,10 @@
                     (pcps/await
                      (it/reexecute old (set (keys updates))
                                    (it/policy {:keep? true :temperature (:position destination)
-                                               :draw (fn [site _]
-                                                       (let [address (:savepoint/address site)]
-                                                         (when (contains? updates address)
-                                                           {:value (get updates address) :symmetric? true})))})
+                                               :draw (it/targeted (keys updates)
+                                                                  (fn [site _]
+                                                                    {:value (get updates (:savepoint/address site))
+                                                                     :symmetric? true}))})
                                    {:anchor? it/anchor? :seed seed})))
            failed? (some? (:trace/error next))
            ;; The GFI ratio also accounts for fresh/discarded internal prior

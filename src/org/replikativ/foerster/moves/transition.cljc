@@ -330,8 +330,8 @@
                                      (v2/await (model-task))))
                         model-task)]
        (try
-         (let [initial (pcps/await (async/op-of (trace/run session model-task (itrace/policy {:init? true})
-                                                           {:anchor? (if source itrace/canonical-anchor? itrace/anchor?)})))
+         (let [initial (pcps/await (async/op-of (itrace/run session model-task (itrace/policy {:init? true})
+                                                            {:anchor? (if source itrace/canonical-anchor? itrace/anchor?)})))
                _ (when (contains? initial :trace/error)
                    (throw (ex-info "Inference failed during model execution"
                                    {:type :org.replikativ.foerster.core/inference-failed}

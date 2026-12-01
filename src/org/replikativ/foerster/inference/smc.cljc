@@ -25,6 +25,7 @@
             [org.replikativ.spindel.v2.core :as v2]
             [org.replikativ.spindel.v2.trace :as trace]
             [org.replikativ.foerster.runtime.trace :as itrace]
+            [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.foerster.analysis.derive :as derive]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.weights :as weights]
@@ -64,10 +65,14 @@
 
 (defn- decide!
   "Decide `sp` under `policy` and record it in its world's trace, with
-  `anchor` (a pending fork of `sp`, or nil). Returns the decision."
+  `anchor` (a pending fork of `sp`, or nil). Returns the decision. At the
+  start of a tracked region `policy`, the one this particle runs with,
+  becomes the region's controller (`tracked/install-controller!`)."
   ([policy sp] (decide! policy sp nil))
   ([policy sp anchor]
    (let [decision (policy sp nil)]
+     (when (= tracked/tracked-site (:savepoint/site sp))
+       (tracked/install-controller! (:savepoint/world sp) {:policy policy}))
      (trace/record! (:savepoint/world sp) sp decision anchor)
      decision)))
 
@@ -332,8 +337,8 @@
                            closing (fn [f] (fn [x] ((sp/close! session) (fn [_] (f x)) (fn [_] (f x)))))
                            ok (closing resolve)
                            fail (closing reject)]
-                       ((trace/run session model (retained-policy path policy)
-                                   (cond-> {:anchor? anchor?} k (assoc :until (until-barrier k))))
+                       ((itrace/run session model (retained-policy path policy)
+                                    (cond-> {:anchor? anchor?} k (assoc :until (until-barrier k))))
                         (fn [t]
                           (try (use t ok fail)
                                (catch #?(:clj Throwable :cljs :default) e (fail e))))

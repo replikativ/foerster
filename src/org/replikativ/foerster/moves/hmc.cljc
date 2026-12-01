@@ -69,9 +69,9 @@
             [q1 p1] (leapfrog dist q0 p0 step-size steps)]
         (if-not (finite-vector? q1)
           (resolve {:trace trace :accepted? false :log-ratio ##-Inf :incomplete-target? false})
-          (let [move (tc/policy context (fn [sp _]
-                                          (when (= address (:savepoint/address sp))
-                                            {:value q1 :symmetric? true})))]
+          (let [move (tc/policy context #{address} (fn [sp _]
+                                                     (when (= address (:savepoint/address sp))
+                                                       {:value q1 :symmetric? true})))]
             ((itrace/reexecute trace #{address} move (tc/replay-options context trace [::move address iteration]))
              (fn [proposed]
                (try
