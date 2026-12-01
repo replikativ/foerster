@@ -46,7 +46,7 @@ Inside a region every site is decided by the inference's policy, exactly as
 a published site would be, from the same per-address random streams. A
 region is one SMC step: its observations are not barriers, so SMC and
 importance sampling weigh it as a whole. Exact enumeration and the cascade
-refuse it (=::keyed/no-controller=).
+refuse it (=:org.replikativ.foerster.tracked/no-controller=).
 
 The contract: a region's computations may run any number of times, and one
 that is not re-run keeps what it recorded. They must read only their

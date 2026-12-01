@@ -1,4 +1,4 @@
-(ns org.replikativ.foerster.runtime.keyed
+(ns org.replikativ.foerster.tracked
   "Tracked regions: choices recorded in computations, moved by re-running
   the computations that hold them.
 
@@ -46,7 +46,7 @@
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.dist :as dist])
-  #?(:cljs (:require-macros [org.replikativ.foerster.runtime.keyed])))
+  #?(:cljs (:require-macros [org.replikativ.foerster.tracked])))
 
 (def tracked-site
   "The site of the savepoint a tracked region publishes before its root."
@@ -439,7 +439,7 @@
    'begin-tracked begin-tracked-op})
 
 (doseq [[n h] handlers]
-  (v2/register-effect! (symbol "org.replikativ.foerster.runtime.keyed" (name n)) h))
+  (v2/register-effect! (symbol "org.replikativ.foerster.tracked" (name n)) h))
 
 ;; =============================================================================
 ;; Macros

@@ -29,7 +29,7 @@
             [replikativ.logging :as log]
             [org.replikativ.foerster.runtime.trace-owner :as owner]
             [org.replikativ.foerster.runtime.lifetime :as lt]
-            [org.replikativ.foerster.runtime.keyed :as keyed]
+            [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.spindel.v2.core :as v2]
             [org.replikativ.spindel.v2.trace :as trace]
             [org.replikativ.spindel.v2.savepoint :as sp]
@@ -51,10 +51,10 @@
 
 (defn- add-weight!
   "Adds `w` to `world`'s weight; while a tracked site is decided, to its
-  contribution instead (`keyed/*weight-sink*`), which reaches the weight
+  contribution instead (`tracked/*weight-sink*`), which reaches the weight
   once its region delivers."
   [world w]
-  (if-let [sink keyed/*weight-sink*]
+  (if-let [sink tracked/*weight-sink*]
     (vswap! sink + w)
     (v2/update-in-world! world [:inference :log-weight] (fn [x] (+ (or x 0.0) w)))))
 
@@ -459,7 +459,7 @@
                      (cond-> (random/in-world-stream (:savepoint/world sp) (:savepoint/address sp)
                                                      #(decide-choose prepared sp old-entry))
                        ;; a tracked site never parks: it is no barrier and counts none
-                       (not (::keyed/tracked? sp)) (assoc-in [:note :barrier] (count-barrier! sp))
+                       (not (::tracked/tracked? sp)) (assoc-in [:note :barrier] (count-barrier! sp))
                      ;; with :noise, a site that got no factual noise (it did not
                      ;; exist in the factual world, or its law is not a mechanism)
                      ;; is reported
@@ -481,12 +481,12 @@
                            tw (tempered opts w)]
                        (add-weight! (:savepoint/world sp) tw)
                        {:value nil :note (cond-> {:log-prob tw :log-lik w :factor? true}
-                                           (not (::keyed/tracked? sp)) (assoc :barrier (count-barrier! sp)))})
+                                           (not (::tracked/tracked? sp)) (assoc :barrier (count-barrier! sp)))})
 
                      ;; the tracked region about to start in this world is decided
                      ;; by this policy (whichever driver decides this site)
-                     (= keyed/tracked-site site)
-                     (do (keyed/install-controller! (:savepoint/world sp) {:policy @self})
+                     (= tracked/tracked-site site)
+                     (do (tracked/install-controller! (:savepoint/world sp) {:policy @self})
                          {:value nil})
 
                      :else (fallback sp old-entry))))
@@ -552,12 +552,12 @@
   "Whether a site is worth an anchor: only a site a move can start from. An
   observe or a factor is never replayed from, and an anchor keeps the world
   as it was at its site until it is disposed. The start of a tracked region
-  (`keyed/tracked-site`) is one: a move that cannot re-run the region's
+  (`tracked/tracked-site`) is one: a move that cannot re-run the region's
   computations rebuilds the region from it. Pass as :anchor? to trace/run
   and trace/replay."
   [sp]
   (let [site (:savepoint/site sp)]
-    (or (= keyed/tracked-site site)
+    (or (= tracked/tracked-site site)
         (and (= choose-site site)
              (not (:observed? (:savepoint/payload sp)))))))
 
@@ -598,14 +598,14 @@
 (defn- controlling
   "`policy` installing itself, with `trace`'s entries as the ones its
   `:keep?` reads, as the controller of a tracked region the replay
-  rebuilds (`keyed/install-controller!`), at the region's start site."
+  rebuilds (`tracked/install-controller!`), at the region's start site."
   [policy trace]
   (let [entries (:trace/entries trace)]
     (with-meta
       (fn [sp old-entry]
         (let [decision (policy sp old-entry)]
-          (when (= keyed/tracked-site (:savepoint/site sp))
-            (keyed/install-controller! (:savepoint/world sp) {:policy policy :old-entries entries}))
+          (when (= tracked/tracked-site (:savepoint/site sp))
+            (tracked/install-controller! (:savepoint/world sp) {:policy policy :old-entries entries}))
           decision))
       (meta policy))))
 
@@ -880,7 +880,7 @@
             ::restart from))))
 
 ;; -----------------------------------------------------------------------------
-;; Cheap moves in tracked regions (`foerster.runtime.keyed`)
+;; Cheap moves in tracked regions (`foerster.tracked`)
 ;; -----------------------------------------------------------------------------
 
 (def rebuild-every
@@ -913,17 +913,17 @@
   (let [entries (:trace/entries t)
         w (:trace/world t)]
     (when (and w (seq targets) (not (::replay? opts))
-               (every? #(contains? (get entries %) ::keyed/frame) targets))
+               (every? #(contains? (get entries %) ::tracked/frame) targets))
       (let [st (try (v2/world-state w) (catch #?(:clj Throwable :cljs :default) _ nil))
-            l (get-in st keyed/ledger-path)
+            l (get-in st tracked/ledger-path)
             ok? (and l
                      (contains? t :trace/result) (not (:trace/pending t)) (not (:trace/error t))
                      (not (:until opts))
                      (= 1 (:tracked l)) (:tail? l) (:delivered? l)
                      (= (:end-n l) (count (:trace/order t)))
-                     (keyed/same-user-state? (:user l) st)
+                     (tracked/same-user-state? (:user l) st)
                      (< (:depth l 0) (or (::rebuild-every opts) rebuild-every))
-                     (every? #(get-in l [:frames (get-in entries [% ::keyed/frame]) :ref]) targets)
+                     (every? #(get-in l [:frames (get-in entries [% ::tracked/frame]) :ref]) targets)
                      (policy-admits? move t (set targets)))]
         (when (and (not ok?) (not (:tail? l)) (compare-and-set! told-ineligible false true))
           (log/debug :foerster/tracked-ineligible
@@ -950,7 +950,7 @@
           w' (volatile! nil)
           give-back! #(when-let [x @w'] (sp/release-world! s x))]
       (try
-        (let [l (v2/get-in-world w keyed/ledger-path)
+        (let [l (v2/get-in-world w tracked/ledger-path)
               child (v2/fork! w {:owner (:root s)})
               _ (vreset! w' child)
               _ (swap! (:worlds s) conj child)
@@ -965,17 +965,17 @@
                   (cond
                     (and err? (stop? v)) (do (give-back!) (reject v))
 
-                    (:aborted (keyed/ledger child)) (do (give-back!) (resolve ::aborted))
+                    (:aborted (tracked/ledger child)) (do (give-back!) (resolve ::aborted))
 
-                    (and @keyed/check-repeat-safety
-                         (not (keyed/same-user-state? (:user l) (v2/world-state child))))
+                    (and @tracked/check-repeat-safety
+                         (not (tracked/same-user-state? (:user l) (v2/world-state child))))
                     (do (give-back!)
                         (reject (ex-info "Re-running the tracked region changed world state: its body is not repeat-safe"
-                                         {:type ::keyed/not-repeat-safe})))
+                                         {:type ::tracked/not-repeat-safe})))
 
                     :else
-                    (let [changed (when-not err? (keyed/apply-batch! child))
-                          _ (when-not err? (keyed/settle! child))
+                    (let [changed (when-not err? (tracked/apply-batch! child))
+                          _ (when-not err? (tracked/settle! child))
                           trace (or (v2/get-in-world child [:savepoint/trace]) {:trace/entries {} :trace/order []})
                           t' (assoc trace :trace/world child :trace/session s ::keyed-from entries)]
                       (resolve (if err?
@@ -991,9 +991,9 @@
                                       :trace/error e))))))]
           (v2/swap-world! child
                           (fn [st]
-                            (cond-> (update-in st keyed/ledger-path keyed/begin-cheap move entries)
+                            (cond-> (update-in st tracked/ledger-path tracked/begin-cheap move entries)
                               seed (assoc :savepoint/seed seed))))
-          (doseq [f (distinct (map #(get-in entries [% ::keyed/frame]) targets))]
+          (doseq [f (distinct (map #(get-in entries [% ::tracked/frame]) targets))]
             (v2/rerun! (v2/resolve-ref child (get-in l [:frames f :ref]))))
           (v2/value-async (v2/resolve-ref child (:root l))
                           (let [k (sp/off-world finish)] (fn [v err?] (k [v err?])))))
@@ -1003,7 +1003,7 @@
 
 (defn reexecute
   "Rewrite selected sites. Tracked sites of a complete trace of a
-  `keyed/tracked-model` re-run the computations that hold them, in a fork
+  `tracked/tracked-model` re-run the computations that hold them, in a fork
   of the trace's world (`keyed-update`): the result carries ::changed, the
   addresses recorded again or retracted. Every other rewrite replays from
   the latest anchor at or before the earliest target; ::restart is the

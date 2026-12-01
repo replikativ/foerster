@@ -210,7 +210,7 @@ caller's world; SMC² runs in fresh worlds only.
 
 Gen's `Map`, `Unfold` and argdiffs make incremental work explicit in its
 modeling interface. Foerster's route is the tracked region
-(`foerster.runtime.keyed`): its sites are recorded in computations instead
+(`foerster.tracked`): its sites are recorded in computations instead
 of published as savepoints, and a move on a complete trace re-runs only the
 computations that hold its targets (and what depends on their results), in
 a fork of the completed world. Ordinary MH and finite-support Gibbs use the

@@ -16,7 +16,7 @@
            under its index (`with-key`): the shape Gen's Map combinator
            incrementalizes
     keyed  the points as `keyed` items of a tracked region
-           (`foerster.runtime.keyed/tracked-model`): their sites are
+           (`foerster.tracked/tracked-model`): their sites are
            recorded, not published, and a move of a point re-runs its item
            and the region's root (which collects the items' results)
     keyed-quiet  the same, but the items return nothing and the result is
@@ -47,7 +47,7 @@
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.runtime.gfi :as gfi]
             [org.replikativ.foerster.runtime.trace :as itrace]
-            [org.replikativ.foerster.runtime.keyed :refer [tracked-model keyed]]
+            [org.replikativ.foerster.tracked :refer [tracked-model keyed]]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.spindel.v2.core :as v2 :refer [task]]
             [org.replikativ.spindel.v2.trace :as trace]))

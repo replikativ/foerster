@@ -1,5 +1,5 @@
-(ns org.replikativ.foerster.keyed-test
-  "Tracked regions (`foerster.runtime.keyed`): sites recorded in
+(ns org.replikativ.foerster.tracked-test
+  "Tracked regions (`foerster.tracked`): sites recorded in
   computations, moved by re-running the computations that hold them.
 
   A cheap move is checked against the same proposal made by a replay,
@@ -15,15 +15,15 @@
             [org.replikativ.foerster.effects :refer [observe sample factor]]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.async :as async]
-            [org.replikativ.foerster.runtime.keyed :as keyed :refer [tracked tracked-model]]
+            [org.replikativ.foerster.tracked :as tracked :refer [tracked tracked-model]]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.spindel.v2.core :as v2 :refer [task]]
             [org.replikativ.spindel.v2.savepoint :as sp]
             [org.replikativ.spindel.v2.trace :as trace]))
 
 (use-fixtures :once (fn [f]
-                      (reset! keyed/check-repeat-safety true)
-                      (try (f) (finally (reset! keyed/check-repeat-safety false)))))
+                      (reset! tracked/check-repeat-safety true)
+                      (try (f) (finally (reset! tracked/check-repeat-safety false)))))
 
 ;; -----------------------------------------------------------------------------
 ;; Harness
@@ -73,7 +73,7 @@
 
 (defn- cheap? [t] (contains? t ::itrace/changed))
 
-(defn- runs [t] (:runs (keyed/ledger (:trace/world t))))
+(defn- runs [t] (:runs (tracked/ledger (:trace/world t))))
 
 (defn- close? [a b] (or (= a b) (< (Math/abs (- (double a) (double b))) 1e-9)))
 
@@ -100,7 +100,7 @@
 
 (defn- mixture []
   (tracked-model [w (sample (dist/beta 2.0 2.0) :id :w)]
-                 (let [zs (keyed/keyed [i (range (count points)) :key identity]
+                 (let [zs (tracked/keyed [i (range (count points)) :key identity]
                                        (let [z (sample (dist/flip w) :id [:z i])]
                                          (observe (dist/normal (if z 1.0 -1.0) 1.0) (nth points i) :id [:x i])
                                          z))]
@@ -119,7 +119,7 @@
 (defn- branching []
   ;; each item samples one of two sites, by its indicator
   (tracked-model [mu (sample (dist/normal 0.0 1.0) :id :mu)]
-                 (keyed/keyed [i (range 3) :key identity]
+                 (tracked/keyed [i (range 3) :key identity]
                               (let [z (sample (dist/flip 0.5) :id [:z i])
                                     v (if z
                                         (sample (dist/normal mu 1.0) :id [:a i])
@@ -131,7 +131,7 @@
   "Item 0 with z true observes 2.0 under Uniform(0,1): density zero."
   []
   (tracked-model []
-                 (keyed/keyed [i (range 3) :key identity]
+                 (tracked/keyed [i (range 3) :key identity]
                               (let [z (sample (dist/flip 0.5) :id [:z i])]
                                 (observe (dist/uniform 0.0 1.0) (if (and z (zero? i)) 2.0 0.5) :id [:y i])
                                 (observe (dist/normal (if z 1.0 0.0) 1.0) 0.3 :id [:o i])
@@ -142,7 +142,7 @@
   []
   (tracked-model []
                  (let [k (sample (dist/uniform-discrete 1 4) :id :k)]
-                   (count (keyed/keyed [i (range k) :key identity]
+                   (count (tracked/keyed [i (range k) :key identity]
                                        (sample (dist/normal 0.0 1.0) :id [:v i]))))))
 
 ;; -----------------------------------------------------------------------------
@@ -283,7 +283,7 @@
 (defn- post-processed []
   ;; the task changes the region's value: no cheap moves
   (task (let [w (sample (dist/beta 2.0 2.0) :id :w)
-              n (tracked (count (filter true? (keyed/keyed [i (range 3) :key identity]
+              n (tracked (count (filter true? (tracked/keyed [i (range 3) :key identity]
                                                            (sample (dist/flip w) :id [:z i])))))]
           (* 10 n))))
 
@@ -300,35 +300,35 @@
   (testing "a site in a plain spin inside an item"
     (with-session [s]
       (let [t (run s (fn [] (tracked-model []
-                                           (keyed/keyed [i (range 2) :key identity]
+                                           (tracked/keyed [i (range 2) :key identity]
                                                         (v2/await (v2/spin (sample (dist/normal 0.0 1.0) :id [:a i]))))))
                    (itrace/policy))]
-        (is (caused-by? ::keyed/site-under-tracked (:trace/error t))))))
+        (is (caused-by? ::tracked/site-under-tracked (:trace/error t))))))
   (testing "keyed outside a tracked region"
     (with-session [s]
-      (let [t (run s (fn [] (task (keyed/keyed [i (range 2) :key identity] i))) (itrace/policy))]
-        (is (caused-by? ::keyed/keyed-outside-tracked (:trace/error t))))))
+      (let [t (run s (fn [] (task (tracked/keyed [i (range 2) :key identity] i))) (itrace/policy))]
+        (is (caused-by? ::tracked/keyed-outside-tracked (:trace/error t))))))
   (testing "a barrier factor in a tracked region"
     (with-session [s]
-      (let [t (run s (fn [] (tracked-model [] (keyed/keyed [i (range 2) :key identity] (factor -1.0 :barrier true))))
+      (let [t (run s (fn [] (tracked-model [] (tracked/keyed [i (range 2) :key identity] (factor -1.0 :barrier true))))
                    (itrace/policy))]
-        (is (caused-by? ::keyed/barrier-in-tracked (:trace/error t))))))
+        (is (caused-by? ::tracked/barrier-in-tracked (:trace/error t))))))
   (testing "one address in two items"
     (with-session [s]
-      (let [t (run s (fn [] (tracked-model [] (keyed/keyed [i (range 2) :key identity] (sample (dist/normal 0.0 1.0) :id :same))))
+      (let [t (run s (fn [] (tracked-model [] (tracked/keyed [i (range 2) :key identity] (sample (dist/normal 0.0 1.0) :id :same))))
                    (itrace/policy))]
-        (is (caused-by? ::keyed/duplicate-address (:trace/error t)))))))
+        (is (caused-by? ::tracked/duplicate-address (:trace/error t)))))))
 
 (deftest a-body-that-writes-world-state-is-caught-by-the-debug-check
   (random/set-seed! 11)
   (with-session [s]
     (let [t (run s (fn [] (tracked-model []
-                                         (keyed/keyed [i (range 2) :key identity]
+                                         (tracked/keyed [i (range 2) :key identity]
                                                       (v2/swap-world! (v2/current-world) update :writes (fnil inc 0))
                                                       (sample (dist/flip 0.5) :id [:z i]))))
                  (itrace/policy))]
       (is (nil? (:trace/error t)))
-      (is (caused-by? ::keyed/not-repeat-safe
+      (is (caused-by? ::tracked/not-repeat-safe
                       (try (move t [:z 0] (flip-move [:z 0])) nil (catch Exception e e)))))))
 
 (deftest outside-inference-a-tracked-model-simulates
@@ -349,7 +349,7 @@
 (defn- discrete-keyed []
   (tracked-model [j (sample (dist/discrete [1.0 1.0 1.0]) :id :j)]
                  (let [p (nth ps j)]
-                   (keyed/keyed [i (range (count few)) :key identity]
+                   (tracked/keyed [i (range (count few)) :key identity]
                                 (let [z (sample (dist/flip p) :id [:z i])]
                                   (observe (dist/normal (if z 1.0 -1.0) 1.0) (nth few i) :id [:x i])
                                   z))
@@ -378,7 +378,7 @@
                                         identity)]
           (is (< (Math/abs (- mean exact)) tolerance) (str method " " mean " vs " exact)))))
     (testing "enumeration decides its own sites and cannot run a tracked region"
-      (is (caused-by? ::keyed/no-controller
+      (is (caused-by? ::tracked/no-controller
                       (try (b/run-infer 32 #(infer/infer discrete-keyed {:method :enumerate})) nil
                            (catch Exception e e)))))))
 
@@ -420,6 +420,6 @@
           median (fn [xs] (nth (vec (sort xs)) (quot (count xs) 2)))
           early (median (subvec @times 500 1500))
           late (median (subvec @times (- (count @times) 1000)))]
-      (is (<= (:depth (keyed/ledger (:trace/world final)) 0) itrace/rebuild-every))
+      (is (<= (:depth (tracked/ledger (:trace/world final)) 0) itrace/rebuild-every))
       (is (< 2000 @cheap-steps) "most accepted traces come from cheap moves")
       (is (< late (* 3 early)) (str "late " late " ns vs early " early " ns")))))

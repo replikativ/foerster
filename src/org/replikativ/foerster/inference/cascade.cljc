@@ -30,7 +30,7 @@
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.runtime.trace :as itrace]
-            [org.replikativ.foerster.runtime.keyed :as keyed]
+            [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.spindel.v2.savepoint :as sp]
             [org.replikativ.spindel.v2.core :as v2]
             [org.replikativ.spindel.v2.trace :as trace]
@@ -198,8 +198,8 @@
                       (sp/resume sp nil)
 
                       ;; a tracked region's sites are not branched on
-                      (= keyed/tracked-site (:savepoint/site sp))
-                      (fail! (keyed/no-controller-ex))
+                      (= tracked/tracked-site (:savepoint/site sp))
+                      (fail! (tracked/no-controller-ex))
 
                       :else
                       (let [{:keys [value]} (decide! sp)]

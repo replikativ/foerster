@@ -6,11 +6,11 @@
 
   A choose site is a savepoint when its world handles `:inference/choose`
   (inference: `foerster.inference.smc`, `foerster.runtime.trace`); otherwise it is forward
-  simulation. Inside a tracked region (`foerster.runtime.keyed`) a site is
+  simulation. Inside a tracked region (`foerster.tracked`) a site is
   recorded instead of published."
   (:require [org.replikativ.spindel.v2.core :as v2]
             [org.replikativ.spindel.v2.savepoint :as sp]
-            [org.replikativ.foerster.runtime.keyed :as keyed]
+            [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.foerster.dist :as dist])
   ;; the spin macro knows sample/observe/factor only once this namespace has
   ;; registered them on the JVM, where ClojureScript's macros expand
@@ -93,7 +93,7 @@
   is published, and a trace policy decides and scores it (`foerster.runtime.trace`).
   Otherwise it is forward simulation. `:site` (the call site, as v2 hashes
   it) matches it to its static site (`foerster.analysis`). In a tracked
-  region (`foerster.runtime.keyed`) the site is decided and recorded there."
+  region (`foerster.tracked`) the site is decided and recorded there."
   [source options ctx]
   (let [address (sp/address (:id options) ctx)
         w (v2/current-world)
@@ -102,11 +102,11 @@
                  :value (:observe options)
                  :options (dissoc options :id :observe)
                  :site (:site ctx)}]
-    (case (keyed/site-mode w ctx)
+    (case (tracked/site-mode w ctx)
       ;; in a tracked region: recorded, not published
-      :tracked (do (when (:stream options) (throw (keyed/barrier-ex address)))
-                   (keyed/tracked-op ctx :inference/choose address payload
-                                     #(keyed/forward-choose w source options address)))
+      :tracked (do (when (:stream options) (throw (tracked/barrier-ex address)))
+                   (tracked/tracked-op ctx :inference/choose address payload
+                                     #(tracked/forward-choose w source options address)))
       (if (sp/handled? w :inference/choose)
         (sp/publish-op :inference/choose payload address)
         (forward-choose source options address)))))
@@ -133,8 +133,8 @@
 (defn- deterministic-op [value options ctx]
   (let [w (v2/current-world)
         address (sp/address (:id options) ctx)]
-    (case (keyed/site-mode w ctx)
-      :tracked (keyed/tracked-op ctx :inference/deterministic address {:value value}
+    (case (tracked/site-mode w ctx)
+      :tracked (tracked/tracked-op ctx :inference/deterministic address {:value value}
                                  (fn [] [{:value value :note {:deterministic? true}} 0.0]))
       (if (sp/handled? w :inference/deterministic)
         (sp/publish-op :inference/deterministic {:value value} address)
@@ -199,10 +199,10 @@
 
 (defn- factor-op [log-weight barrier ctx]
   (let [w (v2/current-world)]
-    (case (keyed/site-mode w ctx)
+    (case (tracked/site-mode w ctx)
       :tracked (let [address (sp/address nil ctx)]
-                 (when barrier (throw (keyed/barrier-ex address)))
-                 (keyed/tracked-op ctx :inference/factor address {:log-weight log-weight :site (:site ctx)}
+                 (when barrier (throw (tracked/barrier-ex address)))
+                 (tracked/tracked-op ctx :inference/factor address {:log-weight log-weight :site (:site ctx)}
                                    (fn [] [{:value nil :note {:log-prob log-weight :log-lik log-weight :factor? true}}
                                            log-weight])))
       (if (sp/handled? w :inference/factor)
