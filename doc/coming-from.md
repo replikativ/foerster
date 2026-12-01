@@ -107,8 +107,8 @@ observation into the model.
 ## Gen
 
 foerster implements Gen's generative function interface over its traces
-(`foerster.runtime.gfi`). Each operation is a CPS operation, called and run as host
-code (`async/as-task` at the REPL; see [language](language.md)).
+(`foerster.runtime.gfi`). Each operation is a CPS operation: `await-op` it in a task
+(`async/as-task` at the REPL; see [language](language.md)).
 
 | Gen | foerster |
 |---|---|

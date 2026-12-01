@@ -189,11 +189,11 @@ and the models are **tasks**; the `-op` drivers, `infer/predictive` and the
 trace operations (`gfi/simulate`, `gfi/update`, `involutive/step`,
 `smc/stream`, …) are **CPS operations**, functions of `resolve` and
 `reject` that run as host code. Inside a task, `await` a task and `await-op`
-(`org.replikativ.foerster.runtime.async`) a driver's operation. The `gfi`
-operations open their worlds and sessions when they are called, which a
-task body may not do, so call them as host code. At the REPL (JVM), bind a
-world you own, read a task's value, and make a CPS operation a task first
-(`async/as-task`):
+(`org.replikativ.foerster.runtime.async`) a CPS operation. Only
+`gfi/run-policy*`, which hands back its session before the run ends, makes
+its world when called, so call it as host code (a driver), not in a task
+body. At the REPL (JVM), bind a world you own, read a task's value, and make
+a CPS operation a task first (`async/as-task`):
 
 ```clojure
 (def world (sp/world))

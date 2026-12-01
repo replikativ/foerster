@@ -18,7 +18,7 @@ mean and scale:
          '[org.replikativ.foerster.dist :as dist]
          '[org.replikativ.foerster.random :as random]
          '[org.replikativ.foerster.effects :refer [sample observe]]
-         '[org.replikativ.foerster.runtime.async :as async]
+         '[org.replikativ.foerster.runtime.async :as async :refer [await-op]]
          '[org.replikativ.spindel.core :as sp :refer [task]])
 
 ;; programs run in a spindel world the host owns; `value-in` starts a task
@@ -53,13 +53,13 @@ distribution instead of scoring the data — a policy option of
 
 ```clojure
 (defn prior-draw []
-  (let [t (value-in #(gfi/run-policy (fn [] (model ys))
-                                     (trace/policy {:simulate-observed? true})))
-        c (trace/choices t)]          ; latents and simulated observations
-    (value-in #(gfi/close! t))
-    c))
+  (task
+   (let [t (await-op (gfi/run-policy #(model ys) (trace/policy {:simulate-observed? true})))
+         c (trace/choices t)]          ; latents and simulated observations
+     (await-op (gfi/close! t))
+     c)))
 
-(prior-draw)
+(value-in prior-draw)
 ;; => {:mu -0.72, :sigma 1.34, [:y 0] 0.25, [:y 1] -3.49, …}
 ```
 

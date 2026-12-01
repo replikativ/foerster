@@ -19,7 +19,8 @@
   Every operation returns a CPS operation `(fn [resolve reject])`.
   `simulate`, `generate` and `assess` run in a root world and savepoint session
   of their own (a session runs one computation, and a world hosts one
-  session); the worlds live until `close!`.
+  session), made when the operation starts, so a task body may call them and
+  `await-op` the result; the worlds live until `close!`.
   `update` and `regenerate` replay inside the session of the trace they are
   given and leave that trace intact: the caller keeps one of the two and gives
   the other back with `spindel.trace/release!`."
@@ -61,9 +62,9 @@
   [model policy source {:keys [inference-scope] :as opts}]
   (let [root (lt/fork opts source)
         _ (itrace/mark-canonical! root)
-        allocate #(sp/open! root (merge {:seed (random/fresh-seed)}
+        allocate #(sp/open! root (merge {:seed (or (::session-seed opts) (random/fresh-seed))}
                                         (dissoc opts :executor :inference-scope :world-opts :canonical-source
-                                                :fork-opts :retain-released? :purpose)))
+                                                :fork-opts :retain-released? :purpose ::session-seed)))
         session (if inference-scope
                   (scope/acquire! inference-scope allocate sp/close!)
                   (allocate))]
@@ -92,8 +93,9 @@
 (defn- run-fresh*
   [model policy {:keys [executor inference-scope] :as opts}]
   (let [root (lt/world opts (when executor {:executor executor}))
-        allocate #(sp/open! root (merge {:seed (random/fresh-seed)}
-                                        (dissoc opts :executor :inference-scope :purpose :fork-opts :retain-released?)))
+        allocate #(sp/open! root (merge {:seed (or (::session-seed opts) (random/fresh-seed))}
+                                        (dissoc opts :executor :inference-scope :purpose :fork-opts :retain-released?
+                                                ::session-seed)))
         session (if inference-scope
                   (scope/acquire! inference-scope allocate sp/close!)
                   (allocate))]
@@ -101,13 +103,26 @@
      :operation (fn [resolve reject]
                   (deliver-run session model policy itrace/anchor? resolve reject))}))
 
-(defn- run [model policy opts]
-  (:operation (run* model policy opts)))
+(defn- run
+  "The CPS operation of `run*`. Its root world and session are made when
+  the operation starts, as host code, so a task body may call this and
+  `await-op` the result (a body may not create or open a world, B7). The
+  session's seed is drawn when this is called, from the generator current
+  here, so a seeded program draws the same seeds wherever the operation
+  starts. Failing to make them (a closed lifetime or inference scope)
+  rejects."
+  [model policy opts]
+  (let [opts (assoc opts ::session-seed (random/fresh-seed))]
+    (fn [resolve reject]
+      (when-let [r (try (run* model policy opts)
+                        (catch #?(:clj Throwable :cljs :default) e (reject e) nil))]
+        ((:operation r) resolve reject)))))
 
 (defn run-policy*
   "As `run-policy`, but returns {:session s :operation op}: the session is
   known before the run ends, for a caller that must close it whatever
-  happens to others."
+  happens to others. The root world and session are made when this is
+  called, so call it as host code (a driver), not in a task body."
   ([model policy] (run-policy* model policy nil))
   ([model policy opts] (run* model policy opts)))
 
