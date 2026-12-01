@@ -12,7 +12,7 @@
             [org.replikativ.foerster.dist :refer [categorical normal]]
             [org.replikativ.foerster.effects :refer [sample observe]]
             [org.replikativ.foerster.measure :as m]
-            [org.replikativ.spindel.v2.core :as sp :refer [task]]))
+            [org.replikativ.spindel.core :as sp :refer [task]]))
 
 (def initial-state {:free-at 1.0 :jobs [{:id :in-flight :finish 1.0}]})
 (def readings [{:id :a :arrival 0.5 :work 1.0 :reported 1.9}

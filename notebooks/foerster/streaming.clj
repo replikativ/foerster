@@ -15,7 +15,7 @@
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.inference.smc :as smc]
-            [org.replikativ.spindel.v2.core :refer [task]]
+            [org.replikativ.spindel.core :refer [task]]
             [org.replikativ.foerster.runtime.async :refer [await-op]]
             [scicloj.kindly.v4.kind :as kind]
             [scicloj.tableplot.v1.plotly :as plotly]

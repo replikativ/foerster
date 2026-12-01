@@ -10,7 +10,7 @@
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [sample observe]]
             [org.replikativ.foerster.measure :as m]
-            [org.replikativ.spindel.v2.core :as sp :refer [task]]))
+            [org.replikativ.spindel.core :as sp :refer [task]]))
 
 ;; ## Own the world, fork it, and join release
 ;;

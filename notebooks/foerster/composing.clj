@@ -27,7 +27,7 @@
             [org.replikativ.foerster.proposal :as proposal]
             [org.replikativ.foerster.runtime.trace :as trace]
             [org.replikativ.foerster.weights :as weights]
-            [org.replikativ.spindel.v2.core :refer [task]]
+            [org.replikativ.spindel.core :refer [task]]
             [org.replikativ.foerster.runtime.async :refer [await-op]]))
 
 ;; `run` starts the inference in an owned world and waits for its result.

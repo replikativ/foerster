@@ -23,7 +23,7 @@
 (def guides
   [["concepts.md" "Concepts and Reading Paths" "worlds, traces, measures, populations and numerical blocks"]
    ["programming-model.md" "The Programming Model" "proposals, kernels, pairs, population programs and contracts: where each plugs in"]
-   ["language.md" "Language" "sites, addresses and explicit spin scopes"]
+   ["language.md" "Language" "sites, addresses and explicit task scopes"]
    ["algorithms.md" "Algorithms" "entry points and their model requirements"]
    ["posteriors.md" "Posteriors" "summaries, diagnostics and evidence"]
    ["workflow.md" "Checking a Model and its Inference" "predictive checks, convergence diagnostics and calibration"]
