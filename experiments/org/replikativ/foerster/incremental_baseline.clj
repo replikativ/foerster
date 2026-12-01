@@ -15,13 +15,12 @@
     items  the same, but each point is a sub-task the loop awaits, created
            under its index (`with-key`): the shape Gen's Map combinator
            incrementalizes
-    keyed  the points as one `for-keyed` loop of item computations: a move
-           of a point re-runs only its key (`update-step`). Engine v2
-           currently refuses a savepoint in a computation body, and a
-           `for-keyed` item is a computation whose sample sites are
-           savepoints; whether that refusal is by design or a planned
-           feature is an open engine decision. `run` measures flat and
-           items; `incremental-baseline-test` runs keyed (^:engine-v2-gap)
+    keyed  the points as `keyed` items of a tracked region
+           (`foerster.runtime.keyed/tracked-model`): their sites are
+           recorded, not published, and a move of a point re-runs its item
+           and the region's root (which collects the items' results)
+    keyed-quiet  the same, but the items return nothing and the result is
+           the parameters, so a move re-runs the point's item alone
 
   Robust regression is the artifact's model (m, b ~ N(0, 1); a point is an
   outlier with probability 0.1, y ~ N(0, 100), else y ~ N(m x + b, 0.5); x
@@ -48,9 +47,9 @@
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.runtime.gfi :as gfi]
             [org.replikativ.foerster.runtime.trace :as itrace]
+            [org.replikativ.foerster.runtime.keyed :refer [tracked-model keyed]]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.spindel.v2.core :as v2 :refer [task]]
-            [org.replikativ.spindel.v2.incremental :refer [for-keyed]]
             [org.replikativ.spindel.v2.trace :as trace]))
 
 ;; --- robust regression (case study 1) ---------------------------------------
@@ -85,18 +84,30 @@
      o)))
 
 (defn regression-keyed
-  "The points as one keyed loop: a move of one point re-runs that key
-  (`update-step`)."
+  "The points as keyed items of a tracked region: a move of one point
+  re-runs its item (and the root, which counts the outliers)."
   [{:keys [xs ys]}]
-  (task
-   (let [m (sample (dist/normal 0.0 1.0) :id :m)
-         b (sample (dist/normal 0.0 1.0) :id :b)
-         os (for-keyed [i (range (count xs)) :key identity]
-                       (let [x (xs i) y (ys i)
-                             o (sample (dist/flip 0.1) :id [:o i])]
-                         (observe (dist/normal (if o 0.0 (+ (* m x) b)) (if o 100.0 0.5)) y :id [:y i])
-                         o))]
-     [m b (count (filter true? os))])))
+  (tracked-model [m (sample (dist/normal 0.0 1.0) :id :m)
+                  b (sample (dist/normal 0.0 1.0) :id :b)]
+                 (let [os (keyed [i (range (count xs)) :key identity]
+                                 (let [x (xs i) y (ys i)
+                                       o (sample (dist/flip 0.1) :id [:o i])]
+                                   (observe (dist/normal (if o 0.0 (+ (* m x) b)) (if o 100.0 0.5)) y :id [:y i])
+                                   o))]
+                   [m b (count (filter true? os))])))
+
+(defn regression-keyed-quiet
+  "`regression-keyed` whose items return nothing: a move of a point leaves
+  the root's result unchanged, so the root does not run again."
+  [{:keys [xs ys]}]
+  (tracked-model [m (sample (dist/normal 0.0 1.0) :id :m)
+                  b (sample (dist/normal 0.0 1.0) :id :b)]
+                 (keyed [i (range (count xs)) :key identity]
+                        (let [x (xs i) y (ys i)
+                              o (sample (dist/flip 0.1) :id [:o i])]
+                          (observe (dist/normal (if o 0.0 (+ (* m x) b)) (if o 100.0 0.5)) y :id [:y i])
+                          nil))
+                 [m b]))
 
 (defn regression-items [{:keys [xs ys]}]
   (task
@@ -140,18 +151,29 @@
      z)))
 
 (defn mixture-keyed
-  "The points as one keyed loop: an assignment's Gibbs update re-runs that
-  key once per value (`update-gibbs`)."
+  "The points as keyed items of a tracked region: an assignment's Gibbs
+  update re-runs its item once per value (`update-gibbs`)."
   [{:keys [points]}]
-  (task
-   (let [w (sample (dist/beta 0.5 0.5) :id :weight)
-         mu0 (sample (dist/mvn (prior-means 0) mean-cov) :id [:mu 0])
-         mu1 (sample (dist/mvn (prior-means 1) mean-cov) :id [:mu 1])
-         zs (for-keyed [i (range (count points)) :key identity]
-                       (let [z (sample (dist/flip w) :id [:z i])]
-                         (observe (dist/mvn (if z mu1 mu0) identity2) (nth points i) :id [:x i])
-                         z))]
-     [w mu0 mu1 (count (filter true? zs))])))
+  (tracked-model [w (sample (dist/beta 0.5 0.5) :id :weight)
+                  mu0 (sample (dist/mvn (prior-means 0) mean-cov) :id [:mu 0])
+                  mu1 (sample (dist/mvn (prior-means 1) mean-cov) :id [:mu 1])]
+                 (let [zs (keyed [i (range (count points)) :key identity]
+                                 (let [z (sample (dist/flip w) :id [:z i])]
+                                   (observe (dist/mvn (if z mu1 mu0) identity2) (nth points i) :id [:x i])
+                                   z))]
+                   [w mu0 mu1 (count (filter true? zs))])))
+
+(defn mixture-keyed-quiet
+  "`mixture-keyed` whose items return nothing."
+  [{:keys [points]}]
+  (tracked-model [w (sample (dist/beta 0.5 0.5) :id :weight)
+                  mu0 (sample (dist/mvn (prior-means 0) mean-cov) :id [:mu 0])
+                  mu1 (sample (dist/mvn (prior-means 1) mean-cov) :id [:mu 1])]
+                 (keyed [i (range (count points)) :key identity]
+                        (let [z (sample (dist/flip w) :id [:z i])]
+                          (observe (dist/mvn (if z mu1 mu0) identity2) (nth points i) :id [:x i])
+                          nil))
+                 [w mu0 mu1]))
 
 (defn mixture-items [{:keys [points]}]
   (task
@@ -205,10 +227,12 @@
 (def cases
   {:regression {:data regression-data :site :o :param :b
                 :constraints {:m 0.0 :b 0.0}
-                :shapes {:flat regression-flat :items regression-items :keyed regression-keyed}}
+                :shapes {:flat regression-flat :items regression-items :keyed regression-keyed
+                         :keyed-quiet regression-keyed-quiet}}
    :mixture {:data mixture-data :site :z :param [:mu 0]
              :constraints {:weight 0.4 [:mu 0] [-2.0 -2.0] [:mu 1] [2.0 2.0]}
-             :shapes {:flat mixture-flat :items mixture-items :keyed mixture-keyed}}})
+             :shapes {:flat mixture-flat :items mixture-items :keyed mixture-keyed
+                      :keyed-quiet mixture-keyed-quiet}}})
 
 (defn measure
   "One row: `case` (a key of `cases`) in `shape` at `n` points."
@@ -226,8 +250,7 @@
                      t))
         run-ms (median (for [_ (range 3)] (ms #(await* (gfi/close! (generate))))))
         t (generate)
-        ;; a keyed model moves a point by re-running its key
-        step (if (= :keyed shape) itrace/update-step itrace/mh-step)]
+        step itrace/mh-step]
     (try
       (cond-> {:case case :shape shape :n n
                :run run-ms
@@ -235,7 +258,7 @@
                :mid (move-ms step t (at [site (quot n 2)] flip-value) reps)
                :last (move-ms step t (at [site (dec n)] flip-value) reps)
                :param (move-ms step t (at param shift-value) reps)}
-        (and (#{:items :keyed} shape) (= :z site))
+        (and (#{:items :keyed :keyed-quiet} shape) (= :z site))
         (assoc :gibbs (median (for [i (range reps)]
                                 (ms #(await* (itrace/update-gibbs t [site (quot n 2)]
                                                                   {:iteration (+ 1000 i) :keep-old? true})))))))
@@ -243,7 +266,7 @@
 
 (def shapes
   "The shapes `run` measures."
-  [:flat :items])
+  [:flat :items :keyed :keyed-quiet])
 
 (defn run
   "Rows for every case and shape at `sizes`, each printed as it is measured."
@@ -255,7 +278,7 @@
   (doseq [case (keys cases) shape shapes] (measure case shape 50 2))
   (vec (for [case (keys cases) shape shapes n sizes]
          (let [row (measure case shape n reps)]
-           (println (format "%-10s %-5s %5d  run %8.1f  first %8.1f  mid %8.1f  last %6.1f  param %8.1f%s"
+           (println (format "%-10s %-11s %5d  run %8.1f  first %8.1f  mid %8.1f  last %6.1f  param %8.1f%s"
                             (name case) (name shape) n
                             (:run row) (:first row) (:mid row) (:last row) (:param row)
                             (if-let [g (:gibbs row)] (format "  gibbs %6.1f" g) "")))
