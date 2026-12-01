@@ -6,7 +6,7 @@
             [raster.dl.gsdm :as g]
             [raster.dl.diffusion :as diffusion]
             [raster.params :as params]
-            [org.replikativ.spindel.v2.core :as v2]))
+            [org.replikativ.spindel.core :as spindel]))
 
 (defn- layout [task]
   (let [types (vec (distinct (map :type (:schema task))))
@@ -344,6 +344,6 @@
                              :dimension (get-in payload [:engine :dimension])
                              :attention-edges (get-in payload [:engine :layout :n-edges])
                              :training (:training payload)})
-    :train (fn [task rows training-options] (v2/task (fit task rows (merge options training-options))))
-    :sample (fn [payload request sample-options] (v2/task (sample-rows payload request sample-options)))
+    :train (fn [task rows training-options] (spindel/task (fit task rows (merge options training-options))))
+    :sample (fn [payload request sample-options] (spindel/task (sample-rows payload request sample-options)))
     :freeze freeze-payload :thaw (fn [task data] (thaw-payload task data options))}))

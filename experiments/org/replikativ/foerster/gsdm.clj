@@ -11,7 +11,7 @@
             [org.replikativ.foerster.causal.counterfactual :as cf]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [sample]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn scm []
   (task
@@ -275,13 +275,13 @@
   the known SCM equation, then report the resulting counterfactual moments."
   [experiment evidence n seed]
   (let [p (promise)
-        world (v2/world)]
+        world (spindel/world)]
     (let [[status population] (try
-                                (binding [v2/*world* world]
+                                (binding [spindel/*world* world]
                                   ((causal-query experiment evidence n seed) #(deliver p [:ok %]) #(deliver p [:error %])))
                                 (deref p 60000 [:timeout nil])
-                                (finally (v2/release-world! world)))]
-      (when-not (v2/await-complete world 60000 false)
+                                (finally (spindel/release-world! world)))]
+      (when-not (spindel/await-complete world 60000 false)
         (throw (ex-info "The query's world did not complete within a minute of its release" {})))
       (when-not (= status :ok)
         (throw (ex-info "Causal replay failed" {:status status} population)))
