@@ -147,7 +147,7 @@ under a policy, and `trace/reexecute` re-runs a trace after a move.
 ## Programmable inference and settled results
 
 `foerster.program` composes initialization, target advancement, resampling,
-Markov moves and scored transport with ordinary `spin` / `await` and Clojure
+Markov moves and scored transport with ordinary `task` / `await-op` and Clojure
 control flow. Value populations and complete-trace populations share normalized
 selection weights and total-mass accounting. Markov transitions are compiled by
 `foerster.moves.transition`; proposals and weighted transport have separate contracts.

@@ -152,10 +152,10 @@ running them in parallel.
 Streams are keyed by **address**. A named site (`:id`) is addressed by its
 name, so a seeded run draws the same numbers wherever and however often the
 model is created. An unnamed site's address includes the identity of its
-spin, and a spin created again in the same world gets a new identity: run
+task, and a task created again in the same world gets a new identity: run
 such a model twice in one world with the same seed and it draws differently.
 Name the sites of a model you want to reproduce, or create it in a fresh
-world (`sp/create-execution-context`) for each run.
+world (`sp/world`) for each run.
 
 The moves draw from streams too: the accept steps of MH, `gfi/mh`,
 `involutive/step` (and its auxiliary draw) from the worlds they decide, PIMH's

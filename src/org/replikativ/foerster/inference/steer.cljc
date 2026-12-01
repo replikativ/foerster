@@ -20,7 +20,7 @@
                                    :done? (fn [state] …)})
                      16 {:resampling :stratified})
 
-  `:step`, `:value` and `:reward` may return a spin or a plain value.
+  `:step`, `:value` and `:reward` may return a task or a plain value.
 
   A step drawn from a proposal q other than the process p — a learned
   proposal, a smaller model — returns `(weighted state log-w)` with
@@ -44,7 +44,7 @@
   (->Weighted state log-weight))
 
 (defn- value-of
-  "`x` or, when it is a spin, a spin resolving its value."
+  "`x` when it is a task, else a task resolving it."
   [x]
   (if (spindel/handle? x) x (task x)))
 
@@ -53,7 +53,7 @@
   namespace). Options:
 
     :init       the initial state
-    :step       (fn [state]) → the next state (a spin or a value)
+    :step       (fn [state]) → the next state (a task or a value)
     :done?      (fn [state]) → whether the trajectory ends at `state`
     :value      (fn [state]) → log ψ(state), an estimate of the reward to come
                 (default: none, 0)

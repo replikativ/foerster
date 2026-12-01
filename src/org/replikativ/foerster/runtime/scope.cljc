@@ -36,7 +36,7 @@
     resource))
 
 (defn- release-resources [releases]
-  ;; Partial-CPS supplies a stack-safe trampoline without allocating a Spin
+  ;; Partial-CPS supplies a stack-safe trampoline without allocating a spindel
   ;; world for each resource. Downstream callback execution is not inside a
   ;; manual try/catch that could mistake stack overflow for a release failure.
   (pcps/async

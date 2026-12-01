@@ -62,7 +62,7 @@
        (not (:observed? (:savepoint/payload s)))))
 
 (defn enumerate
-  "Exact enumeration of `model` (a spin), see the namespace. Options:
+  "Exact enumeration of `model` (a function creating a task), see the namespace. Options:
 
     :max-branches  bound on the branches made (default 100000)
     :policy        a `foerster.runtime.trace/policy`, the caller's: it decides every

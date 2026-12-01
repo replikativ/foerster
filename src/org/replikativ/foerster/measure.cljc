@@ -14,14 +14,14 @@
 (defprotocol PMeasure
   "Protocol for probability measures over execution traces.
 
-  A measure represents a distribution over execution contexts (traces);
+  A measure represents a distribution over program runs (worlds, traces);
   inference resolves an EmpiricalMeasure, a weighted particle set."
 
   (measure-type [this]
     "Returns the type of measure: :empirical.")
 
   (sample-measure [this n]
-    "Sample n execution contexts from this measure.
+    "Sample n particles (worlds or Samples) from this measure.
 
     Returns vector of [context log-weight] pairs, drawn according to the
     weights.")
@@ -158,7 +158,7 @@
 ;; =============================================================================
 
 (defn get-contexts
-  "Extract execution contexts from measure."
+  "The particles' worlds (or Samples) of measure."
   [measure]
   (mapv first (:particles measure)))
 
@@ -185,12 +185,12 @@
   (->Sample result trace))
 
 (defn get-value
-  "Extract the program result from an execution context (or a Sample).
+  "Extract the program result from a particle's world (or a Sample).
 
   The result is stored in [:inference :result] after execution completes.
 
   Args:
-    context - ExecutionContext from inference
+    context - a particle's world from inference, or a Sample
 
   Returns: The value returned by the probabilistic program"
   [context]

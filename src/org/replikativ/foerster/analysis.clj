@@ -2,7 +2,7 @@
   "The structure of a model, read from its source: which sites it has, what
   each one reads, and the facts an inference plan can be derived from.
 
-  `analyze` walks the macro-expanded body of a model (a `spin` form, or the
+  `analyze` walks the macro-expanded body of a model (a `task` or `spin` form, or the
   forms inside one) and returns its site graph:
 
     {:sites   {n {:kind :latent | :observed | :factor
@@ -21,7 +21,7 @@
   a call's result as reading everything its arguments read. A loop whose
   recurring values read none of its own sites runs independent iterations (a
   plate); otherwise it is sequential. What the walk cannot see — a site in a
-  closure, which the spin macro cannot see either — is listed under
+  closure, which the task macro cannot see either — is listed under
   `:unknown`, never guessed.
 
   Every value also carries its expression of the model's inputs, constants
@@ -489,7 +489,7 @@
                     (some? (:expr result)) {:expr (:expr result)})})))
 
 (defmacro analyze
-  "The site graph of the model `body` (a `spin` form or the forms inside one),
+  "The site graph of the model `body` (a `task` or `spin` form or the forms inside one),
   analyzed where it is written. Locals in scope are its inputs."
   [& body]
   `(quote ~(analyze-form (if (next body) (cons 'do body) (first body))

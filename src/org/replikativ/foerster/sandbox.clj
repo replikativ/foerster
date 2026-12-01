@@ -8,14 +8,14 @@
   makes `sample`/`observe` effect breakpoints, installs these maps, decides
   the world policy and the limits, and owns the lifecycle of started jobs.
 
-    infer/  run inference (every `foerster.core/infer` method), as a spin or
+    infer/  run inference (every `foerster.core/infer` method), as a task or
             as a job; posterior accessors and summaries
     model/  numerical blocks: a log density over θ as one choice site
     opt/    MAP, Laplace, Pathfinder on a block site
     diag/   R-hat, ESS, MCSE and summaries of a posterior's chains
     lp/     log densities summed over data vectors, computed on the host
 
-  No result carries an execution context, a world handle or an executor:
+  No result carries a world, a task handle or an executor:
   `posterior` projects a measure to values, weights and its chain
   structure. Seeds are per run (`:seed`); the process generator is not
   exposed."

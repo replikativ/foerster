@@ -123,7 +123,7 @@
       (update :schema #(mapv (fn [v] (if (:encoder v) (update v :encoder dissoc :encode) v)) %))))
 
 (defn task
-  "Declare a zero-argument simulator factory returning a spin with a map result.
+  "Declare a zero-argument simulator factory returning a task with a map result.
   :schema is an ordered vector of {:name :role :type :shape ...} descriptors.
   :conditionings declares supported sets of observed names; :input variables
   are always known. Missing observations remain latent, NOT nonexistent.
@@ -224,7 +224,7 @@
         :else (base sp old)))))
 
 (defn examples
-  "A spin generating n independent prior simulator rows through GFI. Sessions
+  "A CPS operation generating n independent prior simulator rows through GFI. Sessions
   close on success and failure. Observe-site generation must be opted into;
   factors require an explicit normalized joint-data provider instead."
   [task n & [{:keys [seed] :or {seed 1}}]]
@@ -260,9 +260,9 @@
   (measure-stats [_ f] (assoc (m/measure-stats (m/empirical particles) f) :type :amortized)))
 
 (defn artifact
-  "Bind a task to a backend payload. Backend :sample returns a spin yielding
+  "Bind a task to a backend payload. Backend :sample returns a task or CPS operation yielding
   n full encoded rows; :freeze and :thaw convert payload to/from data.
-  :train returns a spin yielding a payload. These are optional backend APIs;
+  :train returns a task or CPS operation yielding a payload. These are optional backend APIs;
   sampling never implies a usable proposal density."
   [task backend payload & [validation]]
   (when-not (and (some? (:id backend)) (fn? (:sample backend)))
@@ -287,7 +287,7 @@
                      (and (:freeze backend) (:thaw backend)) (conj :checkpoint))}))
 
 (defn validate
-  "Run an application-defined posterior validator (artifact -> spin/report).
+  "Run an application-defined posterior validator (artifact -> task or CPS operation resolving a report).
   It must return {:scope :posterior :passed? boolean ...}. Passing applies only
   to the checks declared by that validator, not every possible observation."
   [fitted validator]
@@ -336,7 +336,7 @@
                   options {:resume (:payload fitted)}))))
 
 (defn infer
-  "Return a spin resolving an ApproximateMeasure over target maps. :targets
+  "Return a CPS operation resolving an ApproximateMeasure over target maps. :targets
   projects samples of the trained joint, without pretending to skip neural
   computation. Equal weights are not an accuracy certificate; evidence and
   proposal densities are not estimated. Diagnostics retain this distinction."
@@ -385,7 +385,7 @@
            (recur (rest remaining) (inc i) (conj out (assoc a :weight weight)))) out)))))
 
 (defn worlds
-  "A spin replaying declared causal worlds using approximate abductions."
+  "A CPS operation replaying declared causal worlds using approximate abductions."
   [artifact posterior evidence specs]
   (pcps/async
    (when-not (get-in artifact [:task :model]) (fail "Task needs a causal replay model" {}))
@@ -394,7 +394,7 @@
                                         {:abductions abductions :worlds specs}))))))
 
 (defn predictive
-  "A spin generating forward rollouts from learned posterior draws. model-fn
+  "A CPS operation generating forward rollouts from learned posterior draws. model-fn
   receives a target map and returns a simulator task, explicitly binding the
   parameters/state used by the rollout. Observations draw fresh; no posterior
   noise is reused. This supports action evaluation, not retrospective worlds."

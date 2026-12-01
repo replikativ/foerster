@@ -52,7 +52,7 @@
   as `foerster.runtime.trace/policy` takes them) sets sites by the do-operator
   first — a scenario under the posterior.
 
-  Returns a spin resolving a vector of {:value v :observations {address x}}:
+  Returns a CPS operation resolving a vector of {:value v :observations {address x}}:
   the program's value and what each observed site drew."
   [model measure n & [{:keys [interventions]}]]
   (pcps/async

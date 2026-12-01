@@ -19,7 +19,7 @@ world where it should run. For example, with `queue-model` from the
 
 ```clojure
 (require '[org.replikativ.foerster.core :as infer]
-         '[org.replikativ.spindel.v2.core :as sp])
+         '[org.replikativ.spindel.core :as sp])
 
 (let [world (sp/world)]
   (try
@@ -58,8 +58,8 @@ keep the values the application needs.
 
 Keep speculative writes in Spindel-managed state, such as `sp/atom`.
 Ordinary Clojure atoms, foreign buffers and external I/O are shared with
-the host. Resource-authority grants and budget splitting are unavailable
-on engine v2.
+the host. Resource-authority grants and budget splitting are not available
+yet.
 
 Failure propagates to the inference caller. If the caller stops early,
 cancel its inference task and release and join the caller-owned world

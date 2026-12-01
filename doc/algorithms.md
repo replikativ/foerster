@@ -1,9 +1,9 @@
 # Algorithms
 
 A reference for every inference entry point in `org.replikativ.foerster.core`
-(`infer` below). Each returns a spin resolving an `EmpiricalMeasure` (see
-[posteriors](posteriors.md)); at the REPL deref it inside
-`sp/with-context`, inside a spin `await` it. For which to use when, see the
+(`infer` below). Each returns a task resolving an `EmpiricalMeasure` (see
+[posteriors](posteriors.md)); at the REPL read its value (`spindel.core/value`)
+with a world you own bound, inside a task `await` it. For which to use when, see the
 [algorithms notebook](https://replikativ.github.io/foerster/foerster.algorithms.html).
 
 ## One call shape, and which method
@@ -11,9 +11,9 @@ A reference for every inference entry point in `org.replikativ.foerster.core`
 `infer/infer` runs any method by name, as Anglican's `doquery` did:
 
 ```clojure
-(infer/infer (model) {:method :smc :particles 1000})
-(infer/infer (model) {:method :mh :iterations 4000 :chains 4 :burn 1000})
-(infer/infer (model) {:method :pmmh :particles 100 :iterations 2000 :params #{:sigma}})
+(infer/infer model {:method :smc :particles 1000})
+(infer/infer model {:method :mh :iterations 4000 :chains 4 :burn 1000})
+(infer/infer model {:method :pmmh :particles 100 :iterations 2000 :params #{:sigma}})
 ```
 
 Methods: `:enumerate` (exact, see below); `:importance`, `:smc`, `:tempered` (`:particles`);
@@ -135,8 +135,8 @@ Use it for posteriors with separated modes, which a Markov chain does not
 cross and SMC in program order only reaches if its early particles happen to:
 
 ```clojure
-(infer/tempered-infer (model) 1000)                    ; β schedule in :temperatures
-(infer/tempered-infer (model) 1000 {:waste-free 10})   ; Dau & Chopin 2022
+(infer/tempered-infer model 1000)                    ; β schedule in :temperatures
+(infer/tempered-infer model 1000 {:waste-free 10})   ; Dau & Chopin 2022
 ```
 
 | Option | Default | |
@@ -189,7 +189,7 @@ rounds of doubling length, spacing the temperatures evenly in the
 communication barrier Λ the swap rejections measure.
 
 ```clojure
-(infer/infer (model) {:method :parallel-tempering :chains 10 :rounds 11})
+(infer/infer model {:method :parallel-tempering :chains 10 :rounds 11})
 ```
 
 The last round's states of the β = 1 chain are the sample (2^(rounds−1) of
@@ -283,7 +283,7 @@ batches of B in arrival order; a full batch resamples within itself at once
 of an observation closes once no other particle can still reach it.
 
 ```clojure
-(infer/smc-infer (model) 1000 {:batch 32})
+(infer/smc-infer model 1000 {:batch 32})
 ```
 
 Weights are never reset, so the evidence is the final mean weight. Each
@@ -333,7 +333,7 @@ gives every particle Metropolis-Hastings moves after each resampling, which
 restores diversity without changing the target or the weights:
 
 ```clojure
-(infer/smc-infer (model) 1000
+(infer/smc-infer model 1000
   {:anchors #{:mu}                          ; where moves may start
    :rejuvenate {:moves 2                    ; per particle, per resampling
                 :propose (proposal/random-walk 0.2)}})
@@ -398,7 +398,7 @@ the weight keeps the particle properly weighted:
                   :log-jacobian 0.0}))       ; a random walk preserves volume
    :backward (fn [choices' u'] (dist/logpdf (dist/normal 0.0 0.05) u'))})
 
-(infer/smc-infer (model) 1000 {:anchors #{:mu} :smcp3 random-walk-kernel})
+(infer/smc-infer model 1000 {:anchors #{:mu} :smcp3 random-walk-kernel})
 ```
 
 K draws from `foerster.random` (it runs in the particle's stream), must
@@ -430,9 +430,9 @@ as at an observation. `foerster.inference.steer/model` builds the step loop:
 ```clojure
 (infer/smc-infer
   (steer/model {:init s0
-                :step (fn [state] (spin …))      ; the next state, from the process
-                :value (fn [state] (spin …))     ; log ψ: the reward to come
-                :reward (fn [state] (spin …))    ; the final log potential
+                :step (fn [state] (task …))      ; the next state, from the process
+                :value (fn [state] (task …))     ; log ψ: the reward to come
+                :reward (fn [state] (task …))    ; the final log potential
                 :done? (fn [state] …)})
   16 {:resampling :stratified})
 ```
@@ -467,7 +467,7 @@ score each datum under the posterior predictive, update the posterior in
 closed form, and draw the parameter only if it is needed:
 
 ```clojure
-(spin (loop [c (conjugate/beta-bernoulli 1 1) remaining (seq ys)]
+(task (loop [c (conjugate/beta-bernoulli 1 1) remaining (seq ys)]
         (if remaining
           (let [y (first remaining)]
             (observe (conjugate/predictive c) y)
@@ -497,10 +497,10 @@ difference of their SMC log-evidences.
 
 ```clojure
 ;; a Markov chain over θ, each proposal scored by an SMC of 100 particles
-(smc2/pmmh (model) 100 2000 {:params #{:sigma} :scale 0.2 :burn 200})
+(smc2/pmmh model 100 2000 {:params #{:sigma} :scale 0.2 :burn 200})
 
 ;; online, for a program whose data arrive at stream sites
-(smc2/smc2 (model) {:params #{:sigma} :n-theta 50 :n-x 100})
+(smc2/smc2 model {:params #{:sigma} :n-theta 50 :n-x 100})
 ;; → a step like smc/stream's: :push the next observation, :measure over θ
 ```
 
@@ -552,7 +552,7 @@ protocol serves every place a value is proposed: the particle methods'
 
 ```clojure
 ;; importance sampling whose :mu is drawn near the data
-(infer/importance-sampling (model) 1000
+(infer/importance-sampling model 1000
   {:proposal (proposal/only #{:mu} (proposal/distribution (dist/normal 7.0 1.0)))})
 ```
 
@@ -708,10 +708,10 @@ smoother. Windowing changes no draw: the filtering marginals are those of
 ## Programmable inference and counterfactuals
 
 - `org.replikativ.foerster.runtime.gfi`: `simulate`, `generate`, `assess`, `update`,
-  `regenerate`, `mh`, `close!` — CPS operations on traces of a model spin.
+  `regenerate`, `mh`, `close!` — CPS operations on traces of a model task.
 - `org.replikativ.foerster.moves.involutive/step`: an involutive MCMC move.
 - `(counterfactual/counterfactual model {:evidence :interventions
-  :particles})`: twin-world counterfactuals of the model spin.
+  :particles})`: twin-world counterfactuals of the model.
 
 See the [programmable](https://replikativ.github.io/foerster/foerster.programmable.html)
 and [counterfactuals](https://replikativ.github.io/foerster/foerster.counterfactuals.html)
@@ -726,7 +726,7 @@ the host installs (`(sandbox/namespaces host-opts)`) and their help text
 
 | Namespace | Functions |
 |---|---|
-| `infer/` | `run` (a spin of the posterior as plain data), `start`/`status`/`result`/`cancel`/`forget` for background jobs, and `summary`, `query`, `values`, `weights`, `log-weights`, `ess`, `log-marginal` |
+| `infer/` | `run` (a task of the posterior as plain data), `start`/`status`/`result`/`cancel`/`forget` for background jobs, and `summary`, `query`, `values`, `weights`, `log-weights`, `ess`, `log-marginal` |
 | `model/` | `block`, `site`, `constrain`, `numeric-gradient` |
 | `opt/` | `map-estimate`, `laplace` (with `:draws`), `pathfinder` |
 | `diag/` | `rhat`, `ess-bulk`, `ess-tail`, `mcse`, `chains`, `summary` |

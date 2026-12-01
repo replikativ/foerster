@@ -1114,7 +1114,7 @@
                                    (spindel/update-in-world! w [:inference :slot] (constantly slot))
                                    (spindel/update-in-world! w [:inference :log-weight] (constantly w0))
                                    ;; and does not keep the displaced world
-                                   ;; alive as the source of reused spins
+                                   ;; alive as the source of reused tasks
                                    (sp/install-handlers! w @handler-table)
                                    (when (sp/pending? sp) (sp/abandon sp))
                                    (sp/release-world! session world0)
@@ -1243,7 +1243,7 @@
                                   callbacks))))})))
 
 (defn smc
-  "Run `model` (a spin) with `n` particles. Options: `:resample-threshold`
+  "Run `model` (a function creating a task) with `n` particles. Options: `:resample-threshold`
   (ESS fraction, default 0.5; the ESS never exceeds N, so ##Inf resamples
   at every barrier, as conditional SMC does), `:policy` (an `foerster.runtime.trace/policy`,
   default the prior with no options), `:executor` for the root world,

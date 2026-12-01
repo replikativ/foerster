@@ -393,7 +393,7 @@
   worlds of its own, or, with `:org.replikativ.foerster.core/source` (a
   frozen fork of the caller's world, `:world-policy :fork`; see
   `foerster.core/kernel-infer`), each in a fork of that source with
-  `:world-opts`. Returns a spin resolving the chains' measure."
+  `:world-opts`. Returns a CPS operation resolving the chains' measure."
   [model-task kernel num-chains opts]
   (when (and (= :fork (:world-policy opts)) (not (:org.replikativ.foerster.core/source opts)))
     (throw (ex-info "Markov chains under :world-policy :fork need the caller's frozen fork (foerster.core/kernel-infer)"

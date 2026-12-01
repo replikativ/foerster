@@ -1,7 +1,7 @@
 #+title: Programmable inference
 
 Inference programs combine weighted-population operations using ordinary
-Clojure functions, loops and Spindel =spin= / =await=. The numerical and trace
+Clojure functions, loops and Spindel =task= / =await-op=. The numerical and trace
 engines share mass accounting; Markov transitions are a separate interface.
 
 * A custom resample-move program
@@ -9,22 +9,22 @@ engines share mass accounting; Markov transitions are a separate interface.
 #+begin_src clojure
 (require '[org.replikativ.foerster.program :as ip]
          '[org.replikativ.foerster.moves.kernel :as k]
-         '[org.replikativ.spindel.spin.cps :refer [spin]]
-         '[org.replikativ.spindel.effects.await :refer [await]])
+         '[org.replikativ.foerster.runtime.async :refer [await-op]]
+         '[org.replikativ.spindel.core :refer [task]])
 
 (defn anneal [model]
   (ip/run {:seed 42}
     (fn [scope]
-      (spin
-        (loop [p (await (ip/initialize scope (ip/trace-target model) 256))
+      (task
+        (loop [p (await-op (ip/initialize scope (ip/trace-target model) 256))
                betas [0.25 0.5 0.75 1.0]]
           (if-not (seq betas)
             (ip/finish scope p)
             (let [target (ip/temperature (:target p) (first betas))
                   p (ip/advance scope p target)
                   p (if (< (ip/ess p) 128)
-                      (await (ip/resample scope p)) p)
-                  p (await (ip/move scope p (k/single-site-mh-kernel 2)))]
+                      (await-op (ip/resample scope p)) p)
+                  p (await-op (ip/move scope p (k/single-site-mh-kernel 2)))]
               (recur p (next betas)))))))))
 #+end_src
 
@@ -35,7 +35,7 @@ weight of observations/factors without changing the trace's state space.
 empirical measure used by built-in inference, enriched with =:target=,
 =:log-mass=, =:inference-contract= and =:history=. The result goes directly to
 =infer/query=, =infer/predict= and diagnostics; there is no =:measure= wrapper.
-For example, inside a caller's =spin=, =(infer/query (await (anneal model)) identity)=
+For example, inside a caller's =task=, =(infer/query (await-op (anneal model)) identity)=
 computes statistics of numeric model results. =run= settles
 all owned sessions before delivering the result, including on cancellation.
 A program must finish rather than return a live population.
@@ -52,7 +52,7 @@ Unsupported block transitions are refused rather than run at the wrong target.
 
 A trace population is a live, versioned resource: advancing, resampling, moving,
 transporting or finishing consumes that version. Reusing an old version or
-starting concurrent operations on it fails. =(await (ip/fork scope p))= creates
+starting concurrent operations on it fails. =(await-op (ip/fork scope p))= creates
 an independent population while keeping =p= usable; future random streams are
 independent. Value populations remain persistent snapshots, subject to the
 mutable-value copy contract below. Consumed trace state is reclaimed as it
@@ -90,7 +90,7 @@ should use =foerster.random= / =foerster.dist= so each particle has a keyed stre
 * Scored transport
 
 =transport-kernel= binds forward and backward proposal laws to source and
-destination target identities. =(await (ip/transport scope p destination kernel))=
+destination target identities. =(await-op (ip/transport scope p destination kernel))=
 proposes new particles and corrects each weight by the target-score difference,
 minus the forward log density, plus the backward log density and the supplied
 log Jacobian. Value transport may change dimension when these laws justify it.

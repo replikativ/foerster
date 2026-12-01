@@ -57,7 +57,7 @@
            (fn [e] (when (compare-and-set! failed? false true) (reject e)))))))))
 
 (defn cascade
-  "The particle cascade of `model` (a spin) with `n` initial particles.
+  "The particle cascade of `model` (a function creating a task) with `n` initial particles.
   Options:
 
     :cap      the most particles alive at once (default 4·n); copies beyond

@@ -47,7 +47,7 @@ the evidence is `:unverified`.
 
 ```clojure
 ;; a proposal that knows where the data is
-(infer/importance-sampling (model) 1000
+(infer/importance-sampling model 1000
   {:proposal (proposal/only #{:mu} (proposal/distribution (dist/normal 7.0 1.0)))})
 ```
 
@@ -64,7 +64,7 @@ that answers for a site takes precedence over it.
 [Inference programs](inference-programs.org) expose scoped initialization, target
 advancement, resampling, invariant moves and final projection over complete
 traces or persistent numerical values. Their operations compose inside ordinary
-`spin` control flow. They keep population mass separate from selection weights
+`task` control flow. They keep population mass separate from selection weights
 and release owned sessions before returning.
 
 ## An MH move
@@ -82,7 +82,7 @@ and release owned sessions before returning.
 
 **A proposal program** — `(gfi/mh-proposal trace proposal & args)` is
 Gen's `metropolis_hastings(trace, proposal, args)`: `proposal` is
-`(fn [choices & args])` returning a spin whose sample sites are named by
+`(fn [choices & args])` returning a task whose sample sites are named by
 the model addresses it proposes, any number of them, jointly and correlated
 as the program likes. The move runs the proposal forward, updates the model
 with what it drew, and scores the reverse move by assessing the proposal on
@@ -92,7 +92,7 @@ to propose the reverse move.
 
 ```clojure
 (defn along-the-ridge [{:keys [x y]}]          ; x and y move together
-  (spin (let [x' (sample (dist/normal x 0.6) :id :x)]
+  (task (let [x' (sample (dist/normal x 0.6) :id :x)]
           (sample (dist/normal (- y (- x' x)) 0.15) :id :y))))
 
 ((gfi/mh-proposal trace along-the-ridge) on-step on-error)  ; {:trace :accepted?}
@@ -124,7 +124,7 @@ makes one from a function of the site:
    ;; reverse with
    (fn [_ v] (dist/logpdf (dist/normal 7.0 1.0) v))))
 
-(infer/smc-infer (model) 100 {:proposal near-data})
+(infer/smc-infer model 100 {:proposal near-data})
 ```
 
 `(:trace site)` is a delay of the particle's choices so far. Implementing
@@ -152,7 +152,7 @@ rejuvenates SMC (`:rejuvenate {:kernel k}`):
                                       :propose (proposal/random-walk 0.3))))
             {:retains? true :samples :all :burn 100}))
 
-(infer/kernel-infer (model) (k/cycle 500 [mine (k/single-site-mh-kernel 1)]) 4)
+(infer/kernel-infer model (k/cycle 500 [mine (k/single-site-mh-kernel 1)]) 4)
 ```
 
 Passing `context` on to `mh-step` keeps the target, the replay frontier

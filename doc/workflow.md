@@ -18,14 +18,19 @@ mean and scale:
          '[org.replikativ.foerster.dist :as dist]
          '[org.replikativ.foerster.random :as random]
          '[org.replikativ.foerster.effects :refer [sample observe]]
-         '[org.replikativ.spindel.core :as sp]
-         '[org.replikativ.spindel.effects.await :refer [await]]
-         '[org.replikativ.spindel.spin.cps :refer [spin]])
+         '[org.replikativ.foerster.runtime.async :as async]
+         '[org.replikativ.spindel.core :as sp :refer [task]])
 
-(def world (sp/create-execution-context))
+;; programs run in a spindel world the host owns; `value-in` starts a task
+;; or CPS operation in it and reads its value (release the world with
+;; `sp/release-world!` and join it with `sp/await-complete` when done)
+(def world (sp/world))
+
+(defn value-in [make]
+  (binding [sp/*world* world] (sp/value (async/as-task (make)))))
 
 (defn model [ys]
-  (spin
+  (task
    (let [mu (sample (dist/normal 0.0 1.0) :id :mu)
          sigma (sample (dist/half-normal 1.0) :id :sigma)]
      (loop [i 0]
@@ -48,13 +53,13 @@ distribution instead of scoring the data — a policy option of
 
 ```clojure
 (defn prior-draw []
-  (spin
-   (let [t (await (gfi/run-policy (model ys) (trace/policy {:simulate-observed? true})))
-         c (trace/choices t)]          ; latents and simulated observations
-     (await (gfi/close! t))
-     c)))
+  (let [t (value-in #(gfi/run-policy (fn [] (model ys))
+                                     (trace/policy {:simulate-observed? true})))
+        c (trace/choices t)]          ; latents and simulated observations
+    (value-in #(gfi/close! t))
+    c))
 
-(sp/with-context world @(prior-draw))
+(prior-draw)
 ;; => {:mu -0.72, :sigma 1.34, [:y 0] 0.25, [:y 1] -3.49, …}
 ```
 
@@ -72,12 +77,11 @@ impossible, change the prior before fitting.
 the same model twice costs a line:
 
 ```clojure
-(def smc (sp/with-context world
-           @(infer/infer (model ys) {:method :smc :particles 1000})))
+(def smc (value-in #(infer/infer (fn [] (model ys)) {:method :smc :particles 1000})))
 
-(def chains (sp/with-context world
-              @(infer/infer (model ys) {:method :rmh :iterations 2000 :chains 4
-                                        :burn 500 :step-size 0.3})))
+(def chains (value-in #(infer/infer (fn [] (model ys))
+                                    {:method :rmh :iterations 2000 :chains 4
+                                     :burn 500 :step-size 0.3})))
 ```
 
 Two methods that rest on different assumptions — particles in program
@@ -152,11 +156,11 @@ N(0, √2):
 
 ```clojure
 (defn toy []
-  (spin (let [mu (sample (dist/normal 0.0 1.0) :id :mu)]
+  (task (let [mu (sample (dist/normal 0.0 1.0) :id :mu)]
           (observe (dist/normal mu 1.0) 1.0 :id :y)
           mu)))
 
-(let [s (sp/with-context world @(infer/infer (toy) {:method :smc :particles 2000}))]
+(let [s (value-in #(infer/infer toy {:method :smc :particles 2000}))]
   [(:mean (infer/query s identity))                     ; ≈ 0.5
    (m/log-marginal s)                                   ; ≈ -1.52
    (dist/logpdf (dist/normal 0.0 (Math/sqrt 2.0)) 1.0)]) ; -1.5155
@@ -174,7 +178,7 @@ the data. `infer/predictive` replays posterior draws with their latent
 choices held and every observed site drawing a fresh value:
 
 ```clojure
-(def pp (sp/with-context world @(infer/predictive (model ys) smc 1000)))
+(def pp (value-in #(infer/predictive (fn [] (model ys)) smc 1000)))
 (first pp)
 ;; => {:value 0.77 :observations {[:y 0] 1.04, [:y 1] 2.33, …}}
 ```

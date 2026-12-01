@@ -12,11 +12,11 @@ on a model with a known answer.
 
 | Piece | Namespace | Interface | Made by |
 |---|---|---|---|
-| **Model** | `foerster.effects` | a `spin` whose sites are `sample`, `observe`, `factor`, `deterministic`; site options `:id :observe :proposal :init :stream` (others refused) | your code; `keyed` regions give it structure for incremental moves |
+| **Model** | `foerster.effects` | a function creating a `task` whose sites are `sample`, `observe`, `factor`, `deterministic`; site options `:id :observe :proposal :init :stream` (others refused) | your code; `keyed` regions give it structure for incremental moves |
 | **Proposal** | `foerster.proposal` | `(propose p site)` → `{:value :log-q}` or `{:value :symmetric? true}` or nil; `(log-q p site v)`; `(verified? p)`. A `site` is `{:address :dist :options :old :trace}` | `prior`, `distribution`, `random-walk`, `only`, `from-fn` |
 | **Kernel** | `foerster.moves.kernel` | a Markov move that leaves the target invariant; `:only` selects its sites | `single-site-mh-kernel`, `finite-gibbs-kernel`, `block-gibbs-kernel`, `random-walk-mh-kernel`, `hmc-kernel`, `nuts-kernel`, `within-gibbs`, `delayed-acceptance-kernel`, `involutive-kernel`, `proposal-mh-kernel`, `kernel` (your own), composed by `cycle` and `mixture` |
 | **Pair** | `foerster.moves.pair` | a move with auxiliary randomness: forward `(fn [choices trace])` → `{:updates :log-q :reverse :log-jacobian}`, backward `(fn [choices' u'])` → log density | `pair`, `from-involution` |
-| **Population program** | `foerster.program` | `run` → `initialize` → `advance` / `resample` / `move` / `transport` / `fork` → `finish`, composed with `spin` and `await` | your code |
+| **Population program** | `foerster.program` | `run` → `initialize` → `advance` / `resample` / `move` / `transport` / `fork` → `finish`, composed with `task` and `await-op` | your code |
 | **Result** | `foerster.measure`, `foerster.contract` | a measure with an `:inference-contract`: its semantics and how to read its evidence (`:exact`, `:unbiased`, `:estimate`, `:unverified`, `:unavailable`) | every entry point |
 
 Two more choices apply to every run: the **world policy** (`:fresh`, or

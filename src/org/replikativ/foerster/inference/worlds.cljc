@@ -85,7 +85,7 @@
   (= :fresh (world-policy opts)))
 
 (defn on-savepoints
-  "A spin resolving the savepoint CPS `operation`, a failure reported as
+  "A CPS operation resolving the savepoint CPS `operation`, a failure reported as
   `::core/inference-failed` with the model's error as its cause."
   [operation]
   (pcps/async

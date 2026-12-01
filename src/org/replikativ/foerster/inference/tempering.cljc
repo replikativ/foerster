@@ -119,7 +119,7 @@
                                                        :log-selection #(- (Math/log (double (count (others %)))))}))))
                  (fn [{t' :trace accepted? :accepted?}]
                    ;; the accepted world need not keep the one it replayed
-                   ;; from alive as a source of reused spins
+                   ;; from alive as a source of reused tasks
                    (when accepted?)
                    (single-site t' step (inc j) n states (if accepted? (conj seen t') seen)
                                 (if accepted? (inc accepted) accepted) (inc total)))
@@ -157,7 +157,7 @@
                     (vswap! accepted + (or (:accepted-moves r) (if accepted? 1 0)))
                     (when accepted?
                       ;; the accepted world need not keep the one it replayed
-                      ;; from alive as a source of reused spins
+                      ;; from alive as a source of reused tasks
                       (vswap! seen conj t')))]
         (letfn [(go [t s states]
                     (if (= s steps)
@@ -212,7 +212,7 @@
      :exhausted (fn [beta] (ex-info "Tempering did not reach β = 1" {:type ::too-many-steps :beta beta}))}))
 
 (defn tempered
-  "Tempered SMC of `model` (a spin) with `n` particles. Options:
+  "Tempered SMC of `model` (a function creating a task) with `n` particles. Options:
 
     :ess-target  the conditional ESS fraction each step keeps (default 0.5):
                  higher, more and smaller temperature steps

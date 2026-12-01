@@ -18,7 +18,7 @@
 
 (defmacro model
   "Write ordinary simulator code; this wrapper records source for analysis.
-  Like analysis/model, the body is already inside a spin. No mask declaration."
+  Like analysis/model, the body is already inside a task. No mask declaration."
   [args & body]
   `(analysis/model ~args ~@body))
 

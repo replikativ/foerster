@@ -12,7 +12,7 @@
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.foerster.dist :as dist])
-  ;; the spin macro knows sample/observe/factor only once this namespace has
+  ;; the task macro knows sample/observe/factor only once this namespace has
   ;; registered them on the JVM, where ClojureScript's macros expand
   #?(:cljs (:require-macros [org.replikativ.foerster.effects])))
 
@@ -23,7 +23,7 @@
 (defn choose
   "Unified primitive for probabilistic choice.
 
-  Must only be called inside a spin; outside, this throws.
+  Must only be called inside a task (or spin) body; outside, this throws.
 
   Examples:
     ;; Sample from prior
@@ -126,7 +126,7 @@
           w (sample (dist/normal 70 10) :id :weight)]
       (deterministic (/ w (* h h)) :id :bmi))
 
-  Must only be called inside a spin; outside, this throws."
+  Must only be called inside a task (or spin) body; outside, this throws."
   [& _]
   (throw (ex-info "deterministic called outside of a task body" {})))
 
@@ -193,7 +193,7 @@
   program whose data is a score (a verifier's, a value estimate's; see
   `foerster.inference.steer`).
 
-  Must only be called inside a spin; outside, this throws."
+  Must only be called inside a task (or spin) body; outside, this throws."
   [& _]
   (throw (ex-info "factor called outside of a task body" {})))
 

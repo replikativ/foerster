@@ -112,8 +112,8 @@
            false: plain steps
            :executor
 
-   Returns: Spin<EmpiricalMeasure> — `num-particles` importance-weighted
-   samples from the final q (with 0 iterations: from the priors); the learned
+   Returns: a CPS operation resolving the EmpiricalMeasure — `num-particles`
+   importance-weighted samples from the final q (with 0 iterations: from the priors); the learned
    q is under `:variational-dists` (see `get-variational-dists`)."
   [model-task num-particles num-iterations & [opts]]
   (check-options! opts (-> particle-options

@@ -16,36 +16,36 @@ An ordinary source-backed `defn` works:
          '[org.replikativ.foerster.amortized :as amortized]
          '[org.replikativ.foerster.amortized.compiler :as compiler]
          '[org.replikativ.foerster-raster.amortized :as gsdm]
-         '[org.replikativ.spindel.effects.await :refer [await]]
-         '[org.replikativ.spindel.spin.cps :refer [spin]])
+         '[org.replikativ.foerster.runtime.async :refer [await-op]]
+         '[org.replikativ.spindel.core :refer [task]])
 
 (defn simulator []
-  (spin
+  (task
    (let [z (sample (d/normal 0 1) :id :z)
          x (sample (d/normal z 1) :id :x)
          y (sample (d/normal (+ (* 2 x) z) 1) :id :y)]
      {:z z :x x :y y})))
 
-(def task (compiler/compile #'simulator {:targets [:z] :causal? true}))
+(def sim-task (compiler/compile #'simulator {:targets [:z] :causal? true}))
 
 ;; These are derived from the program, not authored masks:
-(:schema task)
-(:attention-edges task)
-(:compilation task)
+(:schema sim-task)
+(:attention-edges sim-task)
+(:compilation sim-task)
 
-(spin
- (let [fitted (await (amortized/train task (gsdm/backend)
-                     {:simulations 4096 :seed 811
-                      :stages [{:updates 100000 :rate 0.0003}
-                               {:updates 100000 :rate 0.00005}]}))
-       posterior (await (amortized/infer fitted {:x 1.0 :y 2.5} {:draws 512}))]
-   (await (amortized/worlds fitted posterior {:x 1.0 :y 2.5}
-            [[:z-zero {:z {:do 0.0}}]]))))
+(task
+ (let [fitted (await-op (amortized/train sim-task (gsdm/backend)
+                        {:simulations 4096 :seed 811
+                         :stages [{:updates 100000 :rate 0.0003}
+                                  {:updates 100000 :rate 0.00005}]}))
+       posterior (await-op (amortized/infer fitted {:x 1.0 :y 2.5} {:draws 512}))]
+   (await-op (amortized/worlds fitted posterior {:x 1.0 :y 2.5}
+               [[:z-zero {:z {:do 0.0}}]]))))
 ```
 
 The body is ordinary Foerster code. In a REPL, where source for a `defn` may
 not be available, use `(compiler/model [args] body...)`; like `analysis/model`,
-this wrapper already supplies the surrounding spin and retains its source.
+this wrapper already supplies the surrounding task and retains its source.
 Existing `analysis/model` functions also work. Public `core/sample` and
 `core/observe` aliases are recognized.
 
@@ -196,7 +196,7 @@ Intervention inference can model a prior over intervention families directly:
 
 ```clojure
 (defn intervention-simulator []
-  (spin
+  (task
    (let [intervention (sample (d/flip 0.5) :id :intervention)
          x (sample (d/normal (if intervention 2.0 0.0) 0.5) :id :x)
          y (sample (d/normal (* 3 x) 0.5) :id :y)]
@@ -245,13 +245,13 @@ The backend receipt at `[:payload :training]` includes the validation history,
 losses by observation mask, selected optimizer step and elapsed time.
 
 ```clojure
-(spin
- (let [fitted (await (amortized/train task (gsdm/backend)
-                     {:simulations 4096 :validation-simulations 256
-                      :updates 100000 :validation-every 1000
-                      :validation-cases 128 :patience 10 :min-delta 0.001
-                      :max-seconds 120
-                      :on-progress #(prn (select-keys % [:status :updates :validation-loss]))}))]
+(task
+ (let [fitted (await-op (amortized/train sim-task (gsdm/backend)
+                        {:simulations 4096 :validation-simulations 256
+                         :updates 100000 :validation-every 1000
+                         :validation-cases 128 :patience 10 :min-delta 0.001
+                         :max-seconds 120
+                         :on-progress #(prn (select-keys % [:status :updates :validation-loss]))}))]
    {:outcome (:training-outcome fitted)
     :deployment (:deployment-status fitted)}))
 ```
@@ -281,7 +281,7 @@ counts unsuccessful validation checks. Set `:restore-best? false` to retain the
 last state instead. Reusing the validation bank for checkpoint selection can
 overfit that bank; final posterior checks need separate data.
 
-`(amortized/resume fitted {:updates 50000 :rate 0.00005})` returns a spin and
+`(amortized/resume fitted {:updates 50000 :rate 0.00005})` returns a CPS operation and
 continues from the selected checkpoint. This also works after EDN export/thaw.
 The same training/validation banks, simulator count, seed and validation-case
 count must be reproduced; explicit banks must be supplied again. Resume checks
@@ -292,9 +292,9 @@ further training. Older sampling-only checkpoints remain readable, but lack the
 optimizer state needed for continuation.
 
 Posterior validation is separate. `(amortized/validate fitted validator)` returns
-a spin. The validator receives the artifact and returns a spin containing
-`{:scope :posterior :passed? boolean :checks ...}`. It should declare its tests,
-observation patterns, data, tolerances and results. It can check rank/coverage,
+a CPS operation. The validator receives the artifact and returns a task or CPS
+operation resolving `{:scope :posterior :passed? boolean :checks ...}`. It
+should declare its tests, observation patterns, data, tolerances and results. It can check rank/coverage,
 reference moments, posterior predictive behavior or application decisions.
 Alternatively pass it as `:posterior-validator` to `train`.
 Only such an explicit assessment sets `:deployment-status` to
@@ -306,13 +306,14 @@ warnings; numerical failures block inference.
 
 ## Deployment and numerical backends
 
-`train`, `infer`, `abduct`, and `worlds` return spins. `infer` returns an
+`train`, `infer`, `abduct`, and `worlds` return CPS operations (`await-op` them
+in a task). `infer` returns an
 `ApproximateMeasure` supporting ordinary Foerster summaries. Equal weights do
 not certify accuracy; `log-marginal` returns nil rather than a fabricated
 evidence estimate. Training information and optional validation accompany it.
 
 For prospective control, `amortized/predictive` accepts a posterior and a
-function from its target map to a new simulator spin. This explicitly binds
+function from its target map to a new simulator task. This explicitly binds
 inferred parameters/state and draws fresh future randomness. The usual
 trace-based `core/predictive` refuses trace-less learned draws instead of
 silently reverting to the prior. Retrospective counterfactuals use `worlds`
