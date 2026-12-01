@@ -9,7 +9,8 @@ of publishing them, so a move of one of them re-runs only the computations
 that hold it.
 
 #+begin_src clojure
-(require '[org.replikativ.foerster.core :refer [sample observe tracked-model keyed]])
+(require '[org.replikativ.foerster.core :refer [sample observe]]
+         '[org.replikativ.foerster.tracked :refer [tracked-model keyed]])
 
 (defn mixture [points]
   (tracked-model [w (sample (dist/beta 2.0 2.0) :id :w)]          ; task: savepoints
@@ -40,12 +41,22 @@ and is correct:
   that has more than one region;
 - a move under constraints or interventions on other sites;
 - a move that changes the key set of a =keyed= form;
-- every 64th cheap move in a row, which re-roots the world.
+- the move after 64 accepted cheap moves in a row (each forked the world
+  of the one before), which re-roots the world;
+- a move from a trace of weight −∞, which a replay rejects whatever it
+  proposes;
+- a move whose options are not those of an ordinary keeping move
+  (=:keep?=, =:constraints= on its targets or on sites already constrained
+  to the same value, =:draw= deciding only its targets, =:interventions= on
+  its targets, =:out-of-support=), or that is not made by =policy=.
 
-Inside a region every site is decided by the inference's policy, exactly as
-a published site would be, from the same per-address random streams. A
+Inside a region every site is decided by the policy the inference runs
+with, exactly as a published site would be, from the same per-address
+random streams: the driver's own policy, so the checks of a policy that
+wraps another (SMC²'s parameter prefix) apply to the region's sites too. A
 region is one SMC step: its observations are not barriers, so SMC and
-importance sampling weigh it as a whole. Exact enumeration and the cascade
+importance sampling weigh it as a whole, and resample-move does not
+rejuvenate its sites (they hold no anchors). Exact enumeration and the cascade
 refuse it (=:org.replikativ.foerster.tracked/no-controller=).
 
 The contract: a region's computations may run any number of times, and one
@@ -61,6 +72,9 @@ Name a latent site with an =:id= that includes its key.
 The root still re-runs when an item's result changes, re-adopting every
 item: a move costs one item plus that bookkeeping, linear in the number of
 keys with a small constant. Items whose results do not change cost one item.
+A site an item no longer reaches is retracted, which rewrites the trace's
+order (linear in its length); a =keyed= form that a re-run does not reach,
+or whose keys change, makes the move a replay.
 
 * Finite-support Gibbs
 

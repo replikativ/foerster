@@ -41,8 +41,7 @@
             #?(:clj [org.replikativ.foerster.inference.compiled :as compiled])
             [org.replikativ.spindel.v2.core :as v2 :refer [task]]
             [org.replikativ.foerster.dist :as dist]
-            [org.replikativ.foerster.effects :as effects]
-            [org.replikativ.foerster.tracked :as tracked]))
+            [org.replikativ.foerster.effects :as effects]))
 
 ;; =============================================================================
 ;; Modelling primitives
@@ -63,30 +62,8 @@
 
 (effects/register-probabilistic-effects! "org.replikativ.foerster.core")
 
-;; Tracked regions (`foerster.tracked`): choices recorded in
-;; computations, moved by re-running the computations that hold them. The
-;; macros keep the caller's form (its source position names a keyed form).
-;; They are JVM macros here; ClojureScript code takes them from
-;; `foerster.tracked`: a self :require-macros here breaks the ClojureScript
-;; build of the namespaces that :as-alias this one.
-
-#?(:clj
-   (defmacro tracked
-     "See `org.replikativ.foerster.tracked/tracked`."
-     [& body]
-     (with-meta `(tracked/tracked ~@body) (meta &form))))
-
-#?(:clj
-   (defmacro tracked-model
-     "See `org.replikativ.foerster.tracked/tracked-model`."
-     [bindings & body]
-     (with-meta `(tracked/tracked-model ~bindings ~@body) (meta &form))))
-
-#?(:clj
-   (defmacro keyed
-     "See `org.replikativ.foerster.tracked/keyed`."
-     [binding & body]
-     (with-meta `(tracked/keyed ~binding ~@body) (meta &form))))
+;; Tracked regions (`tracked-model`, `tracked`, `keyed`) are macros of
+;; `org.replikativ.foerster.tracked`, their one home in both runtimes.
 
 ;; =============================================================================
 ;; Markov chains
