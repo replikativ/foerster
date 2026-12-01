@@ -10,7 +10,7 @@
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.runtime.trace :as itrace]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (def ^:private ys [0.4 -0.9 1.3 0.2 -0.5 1.1])
 

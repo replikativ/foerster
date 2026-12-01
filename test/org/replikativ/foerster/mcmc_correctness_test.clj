@@ -16,15 +16,15 @@
   reject the specific wrong ratio it is there for."
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.foerster.proposal :as proposal]
-            [org.replikativ.spindel.v2.savepoint :as sp]
+            [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.v2.trace :as trace]
+            [org.replikativ.spindel.trace :as trace]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.measure :as measure]
             [org.replikativ.foerster.effects :refer [sample observe]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
             [org.replikativ.foerster.dist :as dist]))
 
@@ -41,7 +41,7 @@
   `burn-in`."
   [model-fn step-opts steps burn-in seed]
   (random/set-seed! (long seed))
-  (let [root (v2/world)
+  (let [root (spindel/world)
         session (sp/open! root {:seed (random/fresh-seed) :fork-opts {:systems :none} :retain-released? false})
         seen (atom [])]
     (try
@@ -58,7 +58,7 @@
         (subvec @seen burn-in))
       (finally
         (await-cps (sp/close! session) 20000)
-        (v2/release-world! root)))))
+        (spindel/release-world! root)))))
 
 (defn- stats [xs]
   (let [n (count xs)
@@ -169,12 +169,12 @@
                           ["random-walk" (k/random-walk-mh-kernel 120 {:step-size 0.8})]]]
     (testing label
       (random/set-seed! 5)
-      (let [root (v2/world)]
+      (let [root (spindel/world)]
         (try
-          (binding [v2/*world* root]
+          (binding [spindel/*world* root]
             (let [meas @(task (await-op (infer/kernel-infer (fn [] (interleaved-model)) kernel 60 {})))
                   finals (map (comp measure/get-value first) (measure/get-particles meas))
                   x (stats (map first finals))]
               (is (= 60 (count finals)))
               (is (< (Math/abs (- (:mean x) 1.0)) 0.3) (str "x mean " (:mean x)))))
-          (finally (v2/release-world! root)))))))
+          (finally (spindel/release-world! root)))))))

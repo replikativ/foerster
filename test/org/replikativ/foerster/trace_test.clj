@@ -2,12 +2,12 @@
   "The inference layer over savepoint traces, through its own API."
   (:require [org.replikativ.foerster.runtime.async :as async]
             [clojure.test :refer [deftest is testing]]
-            [org.replikativ.spindel.v2.savepoint :as sp]
+            [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.v2.trace :as trace]
+            [org.replikativ.spindel.trace :as trace]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.effects :refer [sample observe factor]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.dist :as dist]))
 
 (defn- await-cps [operation]
@@ -19,13 +19,13 @@
       (if (= :ok (first outcome)) (second outcome) (throw (second outcome))))))
 
 (defmacro ^:private with-session [[root session] & body]
-  `(let [~root (v2/world)
+  `(let [~root (spindel/world)
          ~session (sp/open! ~root {:seed (random/fresh-seed) :fork-opts {:systems :none} :retain-released? false})]
      (try
        ~@body
        (finally
          (await-cps (sp/close! ~session))
-         (v2/release-world! ~root)))))
+         (spindel/release-world! ~root)))))
 
 (defn- model []
   (task

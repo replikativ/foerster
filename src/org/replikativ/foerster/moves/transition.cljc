@@ -16,9 +16,9 @@
             [org.replikativ.foerster.runtime.gfi :as gfi]
             [org.replikativ.foerster.moves.involutive :as involutive]
             [org.replikativ.foerster.runtime.trace :as itrace]
-            [org.replikativ.spindel.v2.savepoint :as sp]
-            [org.replikativ.spindel.v2.trace :as trace]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.trace :as trace]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]])
   #?(:cljs (:require-macros [is.simm.partial-cps.async :as pcps])))
 
@@ -235,7 +235,7 @@
   ;; Share mh-chain's allocator: distinct prepared descriptors can move the
   ;; same world after rejection without replaying an earlier random stream.
   (let [path [:inference :org.replikativ.foerster.runtime.trace/chain-moves]]
-    (- (get-in (v2/update-in-world! (:trace/world current) path #(+ (or % 0) size)) path) size)))
+    (- (get-in (spindel/update-in-world! (:trace/world current) path #(+ (or % 0) size)) path) size)))
 
 (defn step
   "Run a prepared descriptor's configured iterations. Context is the target
@@ -327,7 +327,7 @@
                         ;; every chain runs the whole model, from a site a
                         ;; move can re-execute it from (`itrace/reexecute`)
                         (fn [] (task (sp/savepoint :org.replikativ.foerster.inference.smc/start nil)
-                                     (v2/await (model-task))))
+                                     (spindel/await (model-task))))
                         model-task)]
        (try
          (let [initial (pcps/await (async/op-of (itrace/run session model-task (itrace/policy {:init? true})
@@ -386,7 +386,7 @@
          (finally
            ;; Request release of every world in the chain.
            ((sp/close! session) (fn [_]) (fn [_]))
-           (v2/release-world! root)))))))
+           (spindel/release-world! root)))))))
 
 (defn infer
   "`num-chains` chains of the Markov `kernel` on `model-task`, each in fresh

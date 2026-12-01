@@ -12,9 +12,9 @@
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
-            [org.replikativ.spindel.v2.savepoint :as sp]
+            [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.foerster.runtime.execution :as executor]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.random :as random]))
 
 ;; μ ~ N(0,1), y_i ~ N(μ,1), 50 observations: μ | y ~ N(Σy/51, 1/51)
@@ -77,7 +77,7 @@
     (is (= (run) (run)))))
 
 (deftest options-are-checked
-  (let [root (v2/world)
+  (let [root (spindel/world)
         model static-model
         refusal (fn [opts] (try ((smc/smc model 10 opts) (fn [_]) (fn [_])) nil
                                 (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))]
@@ -103,12 +103,12 @@
   ;; the session closes: the live worlds stay near N·(lag + 1)
   (random/set-seed! 15)
   (let [n 100
-        root (v2/world)
+        root (spindel/world)
         live (promise)
         close! sp/close!]
     ;; the worlds the session still holds when inference ends and closes it
     (with-redefs [sp/close! (fn [s] (deliver live (count @(:worlds s))) (close! s))]
-      (binding [v2/*world* root]
+      (binding [spindel/*world* root]
         (let [done (promise)]
           ((smc/smc (fn [] (hmm)) n {:root root :resample-threshold 1.0
                                      :anchors {:lag 2} :rejuvenate {:moves 3}})
@@ -159,7 +159,7 @@
   ;; the stream data stay fixed in every move; the last state follows the
   ;; Kalman filter
   (random/set-seed! 6)
-  (let [root (v2/world)
+  (let [root (spindel/world)
         step0 (await-cps (smc/stream (fn [] (random-walk root)) 2000
                                      {:resample-threshold 1.0 :anchors {:lag 1} :rejuvenate {:moves 1}
                                       :executor (executor/thread-pool-executor {:threads 1})}))
@@ -184,7 +184,7 @@
 (deftest conditional-moves-are-refused-in-a-stream
   ;; the retained trajectory is drawn backwards through the moves before the
   ;; sweep, which needs stream values not yet seen
-  (let [root (v2/world)
+  (let [root (spindel/world)
         model (fn [] (task (let [x (sample (dist/bernoulli 0.5) :id :x)]
                              (sample (dist/flip 0.5) :id :y :stream true)
                              x)))

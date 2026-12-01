@@ -6,18 +6,18 @@
   (E[Y | do(X=1)] = 1)."
   (:require [org.replikativ.foerster.runtime.async :as async]
             [clojure.test :refer [deftest is testing]]
-            [org.replikativ.spindel.v2.savepoint :as sp]
+            [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.spindel.select :as sel]
-            [org.replikativ.spindel.v2.trace :as trace]
+            [org.replikativ.spindel.trace :as trace]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.effects :refer [sample]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.dist :as dist]))
 
 (deftest policy-interventions-precede-live-world-interventions
-  (let [world (v2/world)
+  (let [world (spindel/world)
         opts {:interventions {:x {:do 1.0}}}
         policy (itrace/policy opts)
         site (fn [address]
@@ -25,10 +25,10 @@
                 :savepoint/address address
                 :savepoint/payload {:dist (dist/normal 0.0 1.0)}})]
     (is (= opts (itrace/policy-options policy)))
-    (v2/update-in-world! world [:inference :interventions] (constantly {:x 2.0 :y 3.0}))
+    (spindel/update-in-world! world [:inference :interventions] (constantly {:x 2.0 :y 3.0}))
     (is (= 1.0 (:value (policy (site :x) nil))))
     (is (= 3.0 (:value (policy (site :y) nil))))
-    (v2/update-in-world! world [:inference :interventions] #(assoc % :y 4.0))
+    (spindel/update-in-world! world [:inference :interventions] #(assoc % :y 4.0))
     (is (= 4.0 (:value (policy (site :y) nil))))))
 
 (defn- await-cps [operation]
@@ -42,7 +42,7 @@
 (defn- run
   "One run of `(make)` under `policy-opts`; returns [result log-weight trace]."
   [make policy-opts]
-  (let [root (v2/world)
+  (let [root (spindel/world)
         session (sp/open! root {:seed (random/fresh-seed) :fork-opts {:systems :none} :retain-released? false})
         t (await-cps (trace/run session make
                                 (itrace/policy policy-opts)))]

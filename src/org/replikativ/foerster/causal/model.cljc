@@ -8,9 +8,9 @@
             [org.replikativ.foerster.effects :refer [sample]]
             [org.replikativ.foerster.model.mechanism :as mechanism]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :refer [await-op]])
-  #?(:cljs (:require-macros [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+  #?(:cljs (:require-macros [org.replikativ.spindel.core :as spindel :refer [task]]
                             [org.replikativ.foerster.runtime.async :refer [await-op]])))
 
 (defn- finite? [x] (and (number? x) (< ##-Inf x ##Inf)))

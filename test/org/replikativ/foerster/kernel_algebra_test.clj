@@ -10,7 +10,7 @@
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.moves.nuts :as nuts]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- model []
   (task

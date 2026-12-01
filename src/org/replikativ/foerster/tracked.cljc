@@ -25,7 +25,7 @@
   `tracked-model` is a task whose result is that root's value, which a
   move recomputes; only its traces take cheap moves, other models replay.
   `keyed` (in the root or in an item) creates one computation per key, as
-  `spindel.v2.incremental/for-keyed` does.
+  `spindel.incremental/for-keyed` does.
 
   The root and every item is a *frame*: its body runs inside a lexical
   finally region (spec §2 re-entrant sites), so every re-run starts from
@@ -43,8 +43,8 @@
   are `:stream` sites, barrier factors and policies that decide
   asynchronously. A tracked region is one SMC step: its observations are
   not barriers."
-  (:require [org.replikativ.spindel.v2.core :as v2]
-            [org.replikativ.spindel.v2.savepoint :as sp]
+  (:require [org.replikativ.spindel.core :as spindel]
+            [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.dist :as dist])
@@ -83,7 +83,7 @@
 (defn ledger
   "The tracked-region bookkeeping of world `w`."
   [w]
-  (v2/get-in-world w ledger-path))
+  (spindel/get-in-world w ledger-path))
 
 ;; =============================================================================
 ;; The controller
@@ -95,7 +95,7 @@
   every driver brings its own policy; `:old-entries` are the entries of the
   trace a replay or move rewrites (`:keep?` reads them)."
   [w controller]
-  (v2/assoc-in-world! w (conj ledger-path :controller) controller))
+  (spindel/assoc-in-world! w (conj ledger-path :controller) controller))
 
 ;; =============================================================================
 ;; Mode of a site
@@ -106,7 +106,7 @@
   computation or task that a frame created but that is not a frame itself:
   nothing would re-run it, retract its sites or restart it."
   [w ctx]
-  (let [frames (v2/get-in-world w (conj ledger-path :frames))]
+  (let [frames (spindel/get-in-world w (conj ledger-path :frames))]
     (if (empty? frames)
       :task
       (let [f (:frame ctx)]
@@ -185,8 +185,8 @@
   to the weight is captured as the entry's contribution; it reaches the
   weight when the region delivers (`apply-batch!`)."
   [ctx site address payload forward]
-  (let [w (v2/current-world)
-        controller (v2/get-in-world w (conj ledger-path :controller))
+  (let [w (spindel/current-world)
+        controller (spindel/get-in-world w (conj ledger-path :controller))
         sp (site-map w site address payload)
         [decision contribution]
         (cond
@@ -203,9 +203,9 @@
           (throw (no-controller-ex address))
 
           :else (forward))]
-    (v2/swap-world! w record-in (:frame ctx) (:run ctx) address
-                    {:site site :payload payload :value (:value decision) :note (:note decision)
-                     :savepoint nil ::frame (:frame ctx) ::run (:run ctx) ::contrib contribution})
+    (spindel/swap-world! w record-in (:frame ctx) (:run ctx) address
+                         {:site site :payload payload :value (:value decision) :note (:note decision)
+                          :savepoint nil ::frame (:frame ctx) ::run (:run ctx) ::contrib contribution})
     [:value (:value decision)]))
 
 (defn barrier-ex
@@ -220,7 +220,7 @@
   intervention's value, an observation scored, or a draw from the site's
   stream (repeat-safe in a seeded world)."
   [w source options address]
-  (let [interventions (v2/get-in-world w [:inference :interventions])]
+  (let [interventions (spindel/get-in-world w [:inference :interventions])]
     (cond
       (contains? interventions address)
       [{:value (get interventions address)
@@ -256,7 +256,7 @@
   an address two live frames record. Returns the changed addresses."
   [w]
   (let [out (volatile! nil)]
-    (v2/swap-world!
+    (spindel/swap-world!
      w
      (fn [st]
        (let [l (get-in st ledger-path)
@@ -307,16 +307,16 @@
 (defn settle!
   "After a delivery: what the eligibility of a cheap move compares against."
   [w]
-  (v2/swap-world! w (fn [st]
-                      (update-in st ledger-path assoc
-                                 :delivered? true
-                                 :end-n (count (get-in st [:savepoint/trace :trace/order]))
-                                 :user (user-state st)))))
+  (spindel/swap-world! w (fn [st]
+                           (update-in st ledger-path assoc
+                                      :delivered? true
+                                      :end-n (count (get-in st [:savepoint/trace :trace/order]))
+                                      :user (user-state st)))))
 
 (defn delivered!
   "Called by `tracked` in the task once the root delivered `v`."
   [v]
-  (let [w (v2/current-world)]
+  (let [w (spindel/current-world)]
     (apply-batch! w)
     (settle! w)
     v))
@@ -377,9 +377,9 @@
                     {:type ::tracked-structure-changed :why why}))))
 
 (defn- enter-frame-op [[fid] ctx]
-  (let [w (v2/current-world)
+  (let [w (spindel/current-world)
         f (:frame ctx)]
-    (v2/swap-world!
+    (spindel/swap-world!
      w update-in ledger-path
      (fn [l]
        (let [l (update-in l [:runs (if (= ::root fid) :root :item)] (fnil inc 0))]
@@ -395,9 +395,9 @@
     [:value nil]))
 
 (defn- exit-frame-op [[v] ctx]
-  (let [w (v2/current-world)
+  (let [w (spindel/current-world)
         f (:frame ctx) r (:run ctx)]
-    (v2/swap-world!
+    (spindel/swap-world!
      w (fn [st]
          (let [owned (get-in st (into ledger-path [:frames f :owned]))
                entries (get-in st [:savepoint/trace :trace/entries])
@@ -424,7 +424,7 @@
     [:value v]))
 
 (defn- children-op [[fid ks hs] ctx]
-  (let [w (v2/current-world)
+  (let [w (spindel/current-world)
         p (:frame ctx) r (:run ctx)
         l (ledger w)
         entry (get-in l [:children [p fid]])]
@@ -437,38 +437,38 @@
              ;; the form ran in the frame's last completed run: its items
              ;; were adopted, the refs are theirs
              (= (:run entry) (get-in l [:frames p :last-run])))
-      (v2/swap-world! w assoc-in (into ledger-path [:children [p fid] :run]) r)
+      (spindel/swap-world! w assoc-in (into ledger-path [:children [p fid] :run]) r)
       (let [refs (loop [i 0 counts {} refs (transient {})]
                    (if (< i (count ks))
                      (let [k (nth ks i) n (get counts k 0)]
                        (recur (inc i) (assoc counts k (inc n))
-                              (assoc! refs [k n] (v2/world-ref (nth hs i)))))
+                              (assoc! refs [k n] (spindel/world-ref (nth hs i)))))
                      (persistent! refs)))]
-        (v2/swap-world! w update-in ledger-path
-                        (fn [l]
-                          (cond-> (-> l
-                                      (assoc-in [:children [p fid]] {:ks ks :refs refs :run r})
-                                      (update-in [:forms-of p] (fnil conj #{}) fid))
+        (spindel/swap-world! w update-in ledger-path
+                             (fn [l]
+                               (cond-> (-> l
+                                           (assoc-in [:children [p fid]] {:ks ks :refs refs :run r})
+                                           (update-in [:forms-of p] (fnil conj #{}) fid))
                             ;; phase 1: a changed key set is not retracted
-                            (and entry (not= ks (:ks entry))) (structure-changed :key-set-changed))))))
+                                 (and entry (not= ks (:ks entry))) (structure-changed :key-set-changed))))))
     [:value nil]))
 
 (defn- begin-tracked-op [[h tail?] ctx]
-  (let [w (v2/current-world)]
+  (let [w (spindel/current-world)]
     (when (not= :task (site-mode w ctx))
       (throw (ex-info "A tracked region is created in a task body, not inside another"
                       {:type ::nested-tracked})))
     ;; the root's ref first: observing it may run it
-    (v2/swap-world! w update-in ledger-path
-                    (fn [l]
-                      (-> l
-                          (update :tracked (fnil inc 0))
-                          (assoc :root (v2/world-ref h) :tail? (boolean tail?) :delivered? false
-                                 :pending {} :changed #{} :contested {}))))
+    (spindel/swap-world! w update-in ledger-path
+                         (fn [l]
+                           (-> l
+                               (update :tracked (fnil inc 0))
+                               (assoc :root (spindel/world-ref h) :tail? (boolean tail?) :delivered? false
+                                      :pending {} :changed #{} :contested {}))))
     ;; kept hot (demanded) for as long as its world lives: a move's fork
     ;; inherits the observation, and releasing a world (a trace's, at its
     ;; release) ends it (T21)
-    (v2/observe! h (fn [_ _]))
+    (spindel/observe! h (fn [_ _]))
     [:value nil]))
 
 (def ^:private handlers
@@ -478,7 +478,7 @@
    'begin-tracked begin-tracked-op})
 
 (doseq [[n h] handlers]
-  (v2/register-effect! (symbol "org.replikativ.foerster.tracked" (name n)) h))
+  (spindel/register-effect! (symbol "org.replikativ.foerster.tracked" (name n)) h))
 
 ;; =============================================================================
 ;; Macros
@@ -500,9 +500,9 @@
      "`tracked`; `tail?` states that the task returns the root's value."
      [tail? & body]
      `(do (sp/savepoint ::tracked nil)
-          (let [h# (v2/spin (frame-body ::root ~@body))]
+          (let [h# (spindel/spin (frame-body ::root ~@body))]
             (begin-tracked h# ~tail?)
-            (delivered! (v2/await h#))))))
+            (delivered! (spindel/await h#))))))
 
 #?(:clj
    (defmacro tracked
@@ -518,7 +518,7 @@
      region's: the model shape whose traces take cheap moves. `bindings`
      are task code (their sites publish savepoints)."
      [bindings & body]
-     `(v2/task (let ~bindings (tracked-with true ~@body)))))
+     `(spindel/task (let ~bindings (tracked-with true ~@body)))))
 
 #?(:clj
    (defmacro keyed
@@ -536,8 +536,8 @@
        `(let [~xs (vec (iv/get-new (iv/as-interval ~coll)))
               ~ks (mapv ~kf ~xs)
               ~hs (mapv (fn [~item ~k]
-                          (v2/with-key ~k
-                            ~(with-meta `(v2/spin (frame-body ~fid (let [~x ~item] ~@body))) (meta &form))))
+                          (spindel/with-key ~k
+                            ~(with-meta `(spindel/spin (frame-body ~fid (let [~x ~item] ~@body))) (meta &form))))
                         ~xs ~ks)]
           (children ~fid ~ks ~hs)
-          (v2/await-all ~hs)))))
+          (spindel/await-all ~hs)))))

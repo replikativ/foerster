@@ -13,7 +13,7 @@
             [org.replikativ.foerster.causal.counterfactual :as cf]
             [org.replikativ.foerster.runtime.gfi :as gfi]
             [org.replikativ.foerster.runtime.trace :as trace]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]))
 
 (defmacro model

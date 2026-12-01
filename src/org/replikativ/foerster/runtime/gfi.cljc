@@ -26,10 +26,10 @@
   (:refer-clojure :exclude [update await])
   (:require [org.replikativ.foerster.runtime.scope :as scope]
             [org.replikativ.foerster.runtime.lifetime :as lt]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
-            [org.replikativ.spindel.v2.savepoint :as sp]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
+            [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.select :as sel]
-            [org.replikativ.spindel.v2.trace :as trace]
+            [org.replikativ.spindel.trace :as trace]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.random :as random]))
 
@@ -71,7 +71,7 @@
      :operation (fn [resolve reject]
                   (deliver-run session
                                (fn [] (task (sp/savepoint :org.replikativ.foerster.inference.smc/start nil)
-                                            (v2/await (model))))
+                                            (spindel/await (model))))
                                policy itrace/canonical-anchor? resolve reject))}))
 
 (declare run-fresh*)
@@ -372,7 +372,7 @@
   [trace proposal & args]
   (fn [resolve reject]
     (let [world (:trace/world trace)
-          move (get-in (v2/update-in-world! world [:inference ::proposals] (fnil inc 0)) [:inference ::proposals])
+          move (get-in (spindel/update-in-world! world [:inference ::proposals] (fnil inc 0)) [:inference ::proposals])
           seed-of (fn [role] (sp/derive-seed (sp/seed world) ::proposal [move role]))]
       ((simulate (apply proposal (itrace/choices trace) args) {:seed (seed-of :forward)})
        (fn [fwd]

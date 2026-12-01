@@ -3,7 +3,7 @@
             [clojure.test :refer [deftest is]]
             [is.simm.partial-cps.async :as pcps]
             [org.replikativ.foerster.runtime.scope :as scope]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]])
+            [org.replikativ.spindel.core :as spindel :refer [task]])
   (:import [java.util.concurrent CompletableFuture]))
 
 (defn- completion [operation]
@@ -39,7 +39,7 @@
       (is (identical? error (second @(completion (scope/close! s))))))))
 
 (deftest inference-failure-remains-the-cause-if-cleanup-fails
-  (binding [v2/*world* (v2/world)]
+  (binding [spindel/*world* (spindel/world)]
     (let [original (ex-info "model failure" {}) cleanup (ex-info "cleanup failure" {})
           [_ error] @(completion
                       (scope/run (fn [s]
@@ -50,8 +50,8 @@
       (is (= ::scope/cleanup-failed (:type (ex-data error)))))))
 
 (deftest cancellation-awaits-asynchronous-resource-finalization
-  (let [root (v2/world)
-        child (v2/fork! root)
+  (let [root (spindel/world)
+        child (spindel/fork! root)
         resources (scope/create)
         close (scope/close! resources)
         proceed (CompletableFuture.)
@@ -60,9 +60,9 @@
         entered (promise)
         finalized (promise)]
     (try
-      (binding [v2/*world* child]
+      (binding [spindel/*world* child]
         (task
-         (v2/await-op
+         (spindel/await-op
           (fn [resolve reject]
             (scope/acquire! resources (constantly :resource)
                             (fn [_]
@@ -70,11 +70,11 @@
                                 (deliver releasing true)
                                 (.thenRunAsync proceed #(binding [pcps/*in-trampoline* false]
                                                           (released nil))))))
-            (v2/on-cancel! #(close resolve reject))
+            (spindel/on-cancel! #(close resolve reject))
             ;; The child owns the native operation for as long as its scope
             ;; has a resource to release. Its parent can join that close.
             (deliver cleanup
-                     (v2/cleanup-operation
+                     (spindel/cleanup-operation
                       root
                       (fn [ok fail]
                         (close (fn [v] (resolve v) (ok v))
@@ -82,29 +82,29 @@
                         nil)))))))
       (let [operation (deref cleanup 5000 nil)]
         (when (is (some? operation))
-          (binding [v2/*world* root]
+          (binding [spindel/*world* root]
             (let [t (task (try
                             (deliver entered true)
-                            (v2/await (v2/deferred))
+                            (spindel/await (spindel/deferred))
                             (finally
-                              (v2/await-finalization operation)
+                              (spindel/await-finalization operation)
                               (deliver finalized true))))
                   joined (promise)]
-              (v2/on-joined t #(deliver joined (realized? finalized)))
+              (spindel/on-joined t #(deliver joined (realized? finalized)))
               (is (true? (deref entered 5000 false)))
-              (v2/cancel-task! t)
+              (spindel/cancel-task! t)
               (is (true? (deref releasing 5000 false)))
               ;; T14 publishes cancellation before T26 permits retirement.
-              (is (= :cancelled (try (v2/value t 5000 ::timeout)
+              (is (= :cancelled (try (spindel/value t 5000 ::timeout)
                                      (catch clojure.lang.ExceptionInfo e
-                                       (if (v2/cancelled? e) :cancelled (throw e))))))
+                                       (if (spindel/cancelled? e) :cancelled (throw e))))))
               (is (not (realized? joined)))
               (.complete proceed nil)
               (is (true? (deref joined 5000 false)))))))
       (finally
         (.complete proceed nil)
-        (v2/release-world! root)
-        (is (true? (v2/await-complete root 5000 false)))))))
+        (spindel/release-world! root)
+        (is (true? (spindel/await-complete root 5000 false)))))))
 
 (deftest thousands-of-synchronous-releases-are-stack-safe-and-exactly-once
   (let [s (scope/create) released (atom [])]

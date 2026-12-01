@@ -12,7 +12,7 @@
             [org.replikativ.foerster.inference.parallel-tempering :as pt]
             [org.replikativ.foerster.population.theta :as pop]
             [org.replikativ.foerster.inference.tempering :as tempering]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- lnorm [x mu s] (dist/logpdf (dist/normal mu s) x))
 

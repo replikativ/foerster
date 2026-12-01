@@ -14,7 +14,7 @@
             [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.moves.pair :as pair]
             [org.replikativ.foerster.moves.transport :as transport]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (def ^:private ys
   (let [r (java.util.Random. 3)] (vec (repeatedly 30 #(+ 0.7 (.nextGaussian r))))))
@@ -120,7 +120,7 @@
     (is (< (Math/abs (- (m/log-marginal measure) ll)) 0.15) (str (m/log-marginal measure) " vs " ll))))
 
 (deftest options-are-checked
-  (let [root (v2/world)
+  (let [root (spindel/world)
         model static-model
         refusal (fn [opts] (try ((smc/smc model 10 opts) (fn [_]) (fn [_])) nil
                                 (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))]

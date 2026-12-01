@@ -12,7 +12,7 @@
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.effects :refer [sample]]
             [org.replikativ.foerster.runtime.execution :as executor]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.random :as random]))
 
@@ -56,7 +56,7 @@
 
 (deftest online-smc-tracks-the-kalman-filter
   (random/set-seed! 5)
-  (let [root (v2/world)
+  (let [root (spindel/world)
         truth (kalman ys)
         first-step (await-cps (smc/stream (fn [] (random-walk root)) 3000
                                           {:executor (executor/thread-pool-executor {:threads 1})}))]
@@ -75,13 +75,13 @@
           (recur step' (inc t)))))))
 
 (deftest batch-smc-refuses-stream-sites
-  (let [root (v2/world)]
+  (let [root (spindel/world)]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"stream sites"
                           (await-cps (smc/smc (fn [] (random-walk root)) 10))))))
 
 (deftest a-population-forks-into-independent-copies
   (random/set-seed! 7)
-  (let [root (v2/world)
+  (let [root (spindel/world)
         truth (kalman ys)
         push (fn [step y] (await-cps ((:push step) y)))
         start (await-cps (smc/stream (fn [] (random-walk root)) 2000
@@ -103,7 +103,7 @@
     ((:close forked))))
 
 (deftest a-population-with-anchors-offers-no-fork
-  (let [root (v2/world)
+  (let [root (spindel/world)
         step (await-cps (smc/stream (fn [] (random-walk root)) 20 {:anchors :all}))]
     (is (nil? (:fork step)))
     ((:close step))))
@@ -112,7 +112,7 @@
   ;; do(y_0 = 0): the stream site takes the intervened value and scores
   ;; nothing, as an observed site does under the same policy; scoring the
   ;; pushed 5.0 instead would give log N(5; 0, √2) ≈ −7.5
-  (let [root (v2/world)
+  (let [root (spindel/world)
         step (await-cps (smc/stream (fn [] (random-walk root)) 50
                                     {:policy (itrace/policy {:interventions {[:y 0] {:do 0.0}}})}))
         step' (await-cps ((:push step) 5.0))]
@@ -122,7 +122,7 @@
 (deftest a-pushed-value-is-tempered-as-an-observation
   ;; under temperature 1/2 the pushed y = 5 counts N(5; x, 1)^(1/2):
   ;; log Z = −¼ log 2π + ½ log 4π + log N(5; 0, √3) ≈ −4.829
-  (let [root (v2/world)
+  (let [root (spindel/world)
         exact (+ (* -0.25 (Math/log (* 2 Math/PI))) (* 0.5 (Math/log (* 4 Math/PI)))
                  (dist/logpdf (dist/normal 0.0 (Math/sqrt 3.0)) 5.0))
         step (await-cps (smc/stream (fn [] (random-walk root)) 4000 {:policy (itrace/policy {:temperature 0.5})}))
@@ -141,7 +141,7 @@
   ;; The step measure is built at every push. Converting every particle's
   ;; whole trace there made a push cost O(particles x steps so far): a
   ;; consumer reading the latest site must convert nothing.
-  (let [root (v2/world)
+  (let [root (spindel/world)
         conversions (atom 0)
         convert itrace/legacy-trace
         pushes 30]
@@ -169,7 +169,7 @@
   "[x-means trace-keys] after each of `pushes` pushes: the weighted mean of
   x_t, and the keys of the first particle's trace."
   [opts pushes]
-  (let [root (v2/world)]
+  (let [root (spindel/world)]
     (loop [step (await-cps (smc/stream (fn [] (endless-walk root)) 20
                                        (merge {:seed 7 :executor (executor/thread-pool-executor {:threads 1})} opts)))
            t 0 acc []]
@@ -184,7 +184,7 @@
 
 (deftest stream-values-read-as-observed
   (let [[[_ ks]] (run-stream {} 1)
-        root (v2/world)
+        root (spindel/world)
         step (await-cps (smc/stream (fn [] (endless-walk root)) 5 {:seed 1}))
         step' (await-cps ((:push step) 0.5))
         tr (m/get-trace (ffirst (m/get-particles (:measure step'))))]
@@ -211,12 +211,12 @@
   (doseq [opts [{:retain :filtering :anchors true}
                 {:retain {:last 2} :retained {}}]]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #":retain is not supported"
-                          (await-cps (smc/stream (fn [] (endless-walk (v2/world))) 4 opts)))))
+                          (await-cps (smc/stream (fn [] (endless-walk (spindel/world))) 4 opts)))))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #":retain is :all"
-                        (await-cps (smc/stream (fn [] (endless-walk (v2/world))) 4 {:retain {:last 0}})))))
+                        (await-cps (smc/stream (fn [] (endless-walk (spindel/world))) 4 {:retain {:last 0}})))))
 
 (deftest a-windowed-population-forks
-  (let [root (v2/world)
+  (let [root (spindel/world)
         step (await-cps (smc/stream (fn [] (endless-walk root)) 10 {:seed 2 :retain :filtering}))
         step (reduce (fn [s y] (await-cps ((:push s) y))) step [0.1 0.2 0.3])
         copy (await-cps ((:fork step)))

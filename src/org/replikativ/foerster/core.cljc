@@ -39,7 +39,7 @@
             [org.replikativ.foerster.runtime.lifetime :as lt]
             #?(:clj [org.replikativ.foerster.analysis :as analysis])
             #?(:clj [org.replikativ.foerster.inference.compiled :as compiled])
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :as effects]))
 
@@ -414,8 +414,8 @@
 ;; Entry points: tasks
 ;; =============================================================================
 ;; The `-op` functions are the drivers, CPS operations that run as host code;
-;; these return v2 tasks in the current world (a body's, or the bound
-;; `v2/*world*`): `v2/value` one at the REPL, `await` one in a task.
+;; these return spindel tasks in the current world (a body's, or the bound
+;; `spindel/*world*`): `spindel/value` one at the REPL, `await` one in a task.
 
 (defn smc-infer "`smc-infer-op` as a task." [& args] (async/as-task (apply smc-infer-op args)))
 (defn tempered-infer "`tempered-infer-op` as a task." [& args] (async/as-task (apply tempered-infer-op args)))

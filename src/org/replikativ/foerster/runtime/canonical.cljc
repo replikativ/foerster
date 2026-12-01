@@ -5,21 +5,21 @@
   Markov chain, a tempered-SMC particle, an inference program) forks a world
   of its own. See doc/worlds.md.
 
-  Engine v2: the frozen fork is a host fork of the caller's world (`v2/fork!`),
+  The frozen fork is a host fork of the caller's world (`spindel/fork!`),
   released when the inference ends. Resource authority and grants (wallets,
-  budget splitting) are not available on engine v2 yet: `:authority` and
-  `:grant` are refused."
+  budget splitting) are not available yet: `:authority` and `:grant` are
+  refused."
   (:require [is.simm.partial-cps.async :as pcps]
             [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.foerster.runtime.trace :as itrace]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]])
-  #?(:cljs (:require-macros [org.replikativ.spindel.v2.core :refer [task]]
+  #?(:cljs (:require-macros [org.replikativ.spindel.core :refer [task]]
                             [org.replikativ.foerster.runtime.async :as async :refer [await-op]])))
 
 (defn- no-authority! [opts]
   (when (or (:authority opts) (:grant opts))
-    (throw (ex-info ":authority and :grant are not available on engine v2 yet"
+    (throw (ex-info ":authority and :grant are not available yet"
                     {:type ::unsupported-authority}))))
 
 (defn share
@@ -32,11 +32,11 @@
 
 (defn balance-op
   "CPS: what is left in the wallet under `authority`; nil without one (the
-  only case on engine v2)."
+  only case for now)."
   [authority _world]
   (fn [resolve reject]
     (if authority
-      (reject (ex-info ":authority is not available on engine v2 yet" {:type ::unsupported-authority}))
+      (reject (ex-info ":authority is not available yet" {:type ::unsupported-authority}))
       (resolve nil))))
 
 (defn frozen-source
@@ -58,16 +58,16 @@
   inference started, whatever the caller does meanwhile. The fork is
   released after `body` ends. The caller's world is the current one when
   this is called, possibly inside a body; it is forked when the operation
-  starts, as host code (engine v2 forks a world between slices).
+  starts, as host code (spindel forks a world between slices).
 
   Inside an inference already (`opts` name a lifetime), `(body opts)`:
   the methods a driver runs share its lifetime and frozen fork. `body`
-  returns a v2 handle or a CPS operation; this returns a CPS operation."
+  returns a spindel handle or a CPS operation; this returns a CPS operation."
   [opts body]
   (no-authority! opts)
   (if (lt/of opts)
     (body opts)
-    (let [caller (v2/current-world)
+    (let [caller (spindel/current-world)
           fork? (and (= :fork (:world-policy opts :fresh)) (not (frozen-source opts)))]
       (pcps/async
        (let [l (lt/create)
@@ -80,7 +80,7 @@
                                             source (assoc :org.replikativ.foerster.core/source source)))))
            (finally
              (lt/finish! l)
-             (when source (v2/release-world! source)))))))))
+             (when source (spindel/release-world! source)))))))))
 
 (defn run-options
   "`opts` for a driver whose runs are `foerster.runtime.gfi` runs: inside

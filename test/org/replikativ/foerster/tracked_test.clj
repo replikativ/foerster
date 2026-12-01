@@ -17,8 +17,8 @@
             [org.replikativ.foerster.runtime.async :as async]
             [org.replikativ.foerster.tracked :as tracked :refer [tracked tracked-model]]
             [org.replikativ.foerster.runtime.trace :as itrace]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
-            [org.replikativ.spindel.v2.savepoint :as sp]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]
+            [org.replikativ.spindel.savepoint :as sp]))
 
 (use-fixtures :once (fn [f]
                       (reset! tracked/check-repeat-safety true)
@@ -37,13 +37,13 @@
       (if (= :ok (first outcome)) (second outcome) (throw (second outcome))))))
 
 (defmacro ^:private with-session [[session] & body]
-  `(let [root# (v2/world)
+  `(let [root# (spindel/world)
          ~session (sp/open! root# {:seed (random/fresh-seed) :fork-opts {:systems :none} :retain-released? false})]
      (try
        ~@body
        (finally
          (await-cps (sp/close! ~session))
-         (v2/release-world! root#)))))
+         (spindel/release-world! root#)))))
 
 (defn- run [session model policy]
   (await-cps (itrace/run session model policy {:anchor? itrace/anchor?})))
@@ -300,7 +300,7 @@
     (with-session [s]
       (let [t (run s (fn [] (tracked-model []
                                            (tracked/keyed [i (range 2) :key identity]
-                                                          (v2/await (v2/spin (sample (dist/normal 0.0 1.0) :id [:a i]))))))
+                                                          (spindel/await (spindel/spin (sample (dist/normal 0.0 1.0) :id [:a i]))))))
                    (itrace/policy))]
         (is (caused-by? ::tracked/site-under-tracked (:trace/error t))))))
   (testing "keyed outside a tracked region"
@@ -323,7 +323,7 @@
   (with-session [s]
     (let [t (run s (fn [] (tracked-model []
                                          (tracked/keyed [i (range 2) :key identity]
-                                                        (v2/swap-world! (v2/current-world) update :writes (fnil inc 0))
+                                                        (spindel/swap-world! (spindel/current-world) update :writes (fnil inc 0))
                                                         (sample (dist/flip 0.5) :id [:z i]))))
                  (itrace/policy))]
       (is (nil? (:trace/error t)))
@@ -331,12 +331,12 @@
                       (try (move t [:z 0] (flip-move [:z 0])) nil (catch Exception e e)))))))
 
 (deftest outside-inference-a-tracked-model-simulates
-  (let [w (v2/world)]
+  (let [w (spindel/world)]
     (try
-      (let [[p n] (binding [v2/*world* w] (v2/value (mixture) 20000 ::timeout))]
+      (let [[p n] (binding [spindel/*world* w] (spindel/value (mixture) 20000 ::timeout))]
         (is (< 0.0 p 1.0))
         (is (<= 0 n (count points))))
-      (finally (v2/release-world! w)))))
+      (finally (spindel/release-world! w)))))
 
 ;; -----------------------------------------------------------------------------
 ;; Drivers

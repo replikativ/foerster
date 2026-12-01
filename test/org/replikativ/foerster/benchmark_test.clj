@@ -21,7 +21,7 @@
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.effects :refer [sample observe]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :refer [await-op]]
             [org.replikativ.foerster.runtime.execution :as executor]
             [org.replikativ.foerster.dist :as dist]
@@ -34,20 +34,20 @@
 (defonce ^:private serial-executor (executor/thread-pool-executor {:threads 1}))
 
 (defn run-infer
-  "Run `(make-inference)` (an inference call: a v2 task, or a CPS operation)
+  "Run `(make-inference)` (an inference call: a spindel task, or a CPS operation)
    to its measure under a fresh root world, seeded. The world is then
    released and must complete within a minute; a failed run's error is
    rethrown, with a failed release attached to it as suppressed."
   [seed make-inference]
   (random/set-seed! (long seed))
-  (let [root (v2/world)
-        release! #(do (v2/release-world! root)
-                      (when-not (v2/await-complete root 60000 false)
+  (let [root (spindel/world)
+        release! #(do (spindel/release-world! root)
+                      (when-not (spindel/await-complete root 60000 false)
                         (throw (ex-info "the inference world did not complete within a minute of its release" {}))))
-        r (try (binding [v2/*world* root]
+        r (try (binding [spindel/*world* root]
                  (let [op (make-inference)
-                       r (if (v2/handle? op)
-                           (v2/value op 120000 ::timeout)
+                       r (if (spindel/handle? op)
+                           (spindel/value op 120000 ::timeout)
                            ;; a CPS operation (fn [resolve reject])
                            (let [p (promise)]
                              (op #(deliver p %) #(deliver p %))

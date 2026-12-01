@@ -1,5 +1,5 @@
 (ns org.replikativ.foerster.world-fork-test
-  "`:world-policy :fork` on engine v2: inference forks the caller's world
+  "`:world-policy :fork`: inference forks the caller's world
   (once per inference for methods of several runs), every particle, branch,
   chain or iteration runs in a world of its own descending from that fork,
   sees the caller's state as inference started and its own writes, nothing
@@ -19,21 +19,21 @@
             [org.replikativ.foerster.runtime.async :refer [await-op]]
             [org.replikativ.foerster.runtime.canonical :as canonical]
             [org.replikativ.foerster.runtime.execution :as executor]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- released? [w]
-  (try (v2/get-in-world w [::probe]) false
+  (try (spindel/get-in-world w [::probe]) false
        (catch clojure.lang.ExceptionInfo e (boolean (:spindel/released (ex-data e))))))
 
 (defmacro ^:private capturing-forks
   "Run `body` with every host fork of a world made meanwhile in `forks`."
   [[forks] & body]
   `(let [~forks (atom [])
-         fork# v2/fork!]
-     (with-redefs [v2/fork! (fn [& args#]
-                              (let [w# (apply fork# args#)]
-                                (swap! ~forks conj w#)
-                                w#))]
+         fork# spindel/fork!]
+     (with-redefs [spindel/fork! (fn [& args#]
+                                   (let [w# (apply fork# args#)]
+                                     (swap! ~forks conj w#)
+                                     w#))]
        ~@body)))
 
 (defn- all-released? [forks]
@@ -42,21 +42,21 @@
 (defmacro ^:private in-root
   "Run `body` with a fresh caller world bound, released afterwards."
   [& body]
-  `(let [root# (v2/world)]
+  `(let [root# (spindel/world)]
      (try
-       (binding [v2/*world* root#] ~@body)
-       (finally (v2/release-world! root#)))))
+       (binding [spindel/*world* root#] ~@body)
+       (finally (spindel/release-world! root#)))))
 
 (defn- infer!
   "The value of the inference task `(run)`, created inside a task body of
   the caller's world (as a model calling inference would)."
   [run]
-  (v2/value (task (await-op (run))) 60000 ::timed-out))
+  (spindel/value (task (await-op (run))) 60000 ::timed-out))
 
 (defn- failure [run]
-  (v2/value (task (try (await-op (run)) :unexpected-success
-                       (catch Throwable error error)))
-            60000 ::timed-out))
+  (spindel/value (task (try (await-op (run)) :unexpected-success
+                            (catch Throwable error error)))
+                 60000 ::timed-out))
 
 (def ^:private F {:world-policy :fork})
 
@@ -85,7 +85,7 @@
 (deftest every-method-sees-the-caller-s-state-and-its-own-writes-only
   (doseq [[method run] particle-methods]
     (in-root
-     (let [log (v2/atom [:root])]
+     (let [log (spindel/atom [:root])]
        (capturing-forks [forks]
                         (let [posterior (infer! #(run (fn [] (writer log)) F))]
                           (is (seq (measure/get-contexts posterior)) (str method))
@@ -98,7 +98,7 @@
   (let [exec (executor/thread-pool-executor {:threads 4})]
     (try
       (in-root
-       (let [log (v2/atom [:root])
+       (let [log (spindel/atom [:root])
              model (fn [] (task (let [x (sample (dist/normal 0.0 1.0) :id :x)]
                                   (observe (dist/normal x 1.0) 0.5 :id :y)
                                   (observe (dist/normal x 1.0) 0.7 :id :z)
@@ -139,7 +139,7 @@
        (let [posterior (infer! #(inference/smc-infer
                                  (fn [] (task (try (observe (dist/normal 0.0 1.0) 0.0 :id :evidence)
                                                    :done
-                                                   (finally (swap! finalized conj (v2/current-world))))))
+                                                   (finally (swap! finalized conj (spindel/current-world))))))
                                  n (assoc F :executor exec :resample-threshold 2.0)))]
          (is (= (repeat n :done) (map measure/get-value (measure/get-contexts posterior))))
          (is (= n (count @finalized)))
@@ -166,13 +166,13 @@
            cleaned (promise)
            t (inference/smc-infer (fn [] (task (observe (dist/normal 0.0 1.0) 0.0 :id :evidence)
                                                (try (deliver entered true)
-                                                    (v2/await (v2/deferred))
+                                                    (spindel/await (spindel/deferred))
                                                     (finally (deliver cleaned true)))))
                                   2 {:world-policy policy})]
        (is (= true (deref entered 5000 ::timed-out)))
-       (v2/cancel-task! t)
-       (is (= :cancelled (try (v2/value t 5000 ::timed-out)
-                              (catch Exception e (when (v2/cancelled? e) :cancelled)))))
+       (spindel/cancel-task! t)
+       (is (= :cancelled (try (spindel/value t 5000 ::timed-out)
+                              (catch Exception e (when (spindel/cancelled? e) :cancelled)))))
        (is (= true (deref cleaned 5000 ::timed-out)) (str policy ": the blocked particle unwinds"))))))
 
 ;; -----------------------------------------------------------------------------
@@ -191,14 +191,14 @@
   ;; since every run forks the inference's one frozen fork of the caller
   (doseq [[method run] sweep-methods]
     (in-root
-     (let [caller v2/*world*
-           state (v2/atom :before)
-           log (v2/atom [:root])
+     (let [caller spindel/*world*
+           state (spindel/atom :before)
+           log (spindel/atom [:root])
            runs (atom 0)
            smc (var-get #'smc/smc)]
        (with-redefs [smc/smc (fn [& args]
                                (when (= 2 (swap! runs inc))
-                                 (binding [v2/*world* caller] (reset! state :changed)))
+                                 (binding [spindel/*world* caller] (reset! state :changed)))
                                (apply smc args))]
          (let [posterior (infer! #(run (fn [] (task (let [x (sample (dist/normal 0.0 1.0) :id :x)]
                                                       (observe (dist/normal x 1.0) 0.5 :id :y)
@@ -277,7 +277,7 @@
 (deftest enumeration-runs-on-the-caller-s-state
   (in-root
    (let [[p log-z] (queue-reference)
-         queue (v2/atom backlog)]
+         queue (spindel/atom backlog)]
      (capturing-forks [forks]
                       (let [posterior (infer! #(inference/infer (fn [] (queue-model queue)) (assoc F :method :enumerate)))
                             values (mapv measure/get-value (measure/get-contexts posterior))]
@@ -295,7 +295,7 @@
 
 (deftest enumeration-branches-write-in-isolation
   (in-root
-   (let [log (v2/atom [:root])
+   (let [log (spindel/atom [:root])
          posterior (infer! #(inference/infer (fn [] (task (let [x (sample (dist/flip 0.5) :id :x)]
                                                             (swap! log conj x)
                                                             (let [y (sample (dist/categorical {:a 0.2 :b 0.8}) :id :y)]
@@ -317,7 +317,7 @@
                         [:gibbs #(inference/kernel-infer %1 gibbs-sweep 4 (assoc F :seed %2))]]
           seed [1 2]]
     (in-root
-     (let [queue (v2/atom backlog)]
+     (let [queue (spindel/atom backlog)]
        (capturing-forks [forks]
                         (let [posterior (infer! #(run (fn [] (queue-model queue)) seed))]
                           ;; seed-to-seed SD over 12 seeds: MH 0.058, Gibbs 0.028
@@ -330,7 +330,7 @@
 
 (deftest tempered-smc-runs-on-the-caller-s-state
   (in-root
-   (let [queue (v2/atom backlog)
+   (let [queue (spindel/atom backlog)
          posterior (infer! #(inference/tempered-infer (fn [] (queue-model queue)) 300 (assoc F :seed 5)))]
      (is (< (Math/abs (- p-fast (weighted-fast posterior))) 0.08)
          (str (weighted-fast posterior) " vs exact " p-fast))
@@ -340,7 +340,7 @@
 (deftest pmmh-runs-every-iteration-on-the-caller-s-state
   ;; θ = the server's speed, the jitters filtered by SMC: P(speed = 1.4 | y)
   (in-root
-   (let [queue (v2/atom backlog)
+   (let [queue (spindel/atom backlog)
          posterior (infer! #(inference/infer (fn [] (queue-model queue))
                                              (assoc F :method :pmmh :particles 60 :iterations 600 :burn 50
                                                     :params #{:speed}
@@ -367,14 +367,14 @@
 
 (deftest inference-programs-run-trace-targets-on-the-caller-s-state
   (in-root
-   (let [queue (v2/atom backlog)
+   (let [queue (spindel/atom backlog)
          posterior (program-run queue 600 42)]
      (is (< (Math/abs (- p-fast (weighted-fast posterior))) 0.08)
          (str (weighted-fast posterior) " vs exact " p-fast))
      (is (served-once? (map measure/get-value (measure/get-contexts posterior))))
      (is (= backlog @queue)))
    (testing "resampling copies particles in their worlds"
-     (let [queue (v2/atom backlog)
+     (let [queue (spindel/atom backlog)
            posterior (program-run queue 40 7)]
        (is (= 40 (count (measure/get-particles posterior))))
        (is (served-once? (map measure/get-value (measure/get-contexts posterior))))
@@ -383,7 +383,7 @@
      (is (thrown-with-msg? Exception #"world-policy :fork"
                            (infer! #(ip/run {:seed 1}
                                             (fn [scope]
-                                              (task (ip/finish scope (await-op (ip/initialize scope (ip/trace-target (fn [] (queue-model (v2/atom backlog))) F)
+                                              (task (ip/finish scope (await-op (ip/initialize scope (ip/trace-target (fn [] (queue-model (spindel/atom backlog))) F)
                                                                                               4))))))))))))
 
 ;; -----------------------------------------------------------------------------
@@ -400,8 +400,8 @@
 
 (deftest nuts-reads-the-caller-s-state-as-block-inputs
   (in-root
-   (let [center (v2/atom 3.0)
-         log (v2/atom [])
+   (let [center (spindel/atom 3.0)
+         log (spindel/atom [])
          posterior (infer! #(inference/infer (fn [] (task (let [[x] (sample (block/block-dist centred {:center @center})
                                                                             :id :x :init [0.0])]
                                                             (swap! log conj x)
@@ -427,8 +427,8 @@
 
 (deftest parallel-tempering-reads-the-caller-s-state
   (in-root
-   (let [center (v2/atom 1.5)
-         log (v2/atom [])
+   (let [center (spindel/atom 1.5)
+         log (spindel/atom [])
          posterior (infer! #(inference/parallel-tempering-infer
                              (fn [] (task (let [[a b] (sample (block/block-dist pt-block {:center @center})
                                                               :id :theta :init [0.0 0.0])]
@@ -475,10 +475,10 @@
                                nil
                                (catch clojure.lang.ExceptionInfo e e))))))))
 
-(deftest resource-authority-is-refused-on-engine-v2
+(deftest resource-authority-is-refused
   (in-root
-   (doseq [[method run] {:smc #(inference/smc-infer (fn [] (writer (v2/atom []))) 2 %)
-                         :pimh #(inference/pimh-infer (fn [] (writer (v2/atom []))) 2 2 %)}]
+   (doseq [[method run] {:smc #(inference/smc-infer (fn [] (writer (spindel/atom []))) 2 %)
+                         :pimh #(inference/pimh-infer (fn [] (writer (spindel/atom []))) 2 2 %)}]
      (let [error (try (infer! #(run (assoc F :authority :ledger :grant {:tokens 1}))) nil
                       (catch Exception e e))]
        (is (some #(#{::canonical/unsupported-authority :org.replikativ.foerster.core/unsupported-authority}

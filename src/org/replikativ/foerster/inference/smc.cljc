@@ -20,10 +20,10 @@
             [org.replikativ.foerster.runtime.scope :as scope]
             [org.replikativ.foerster.runtime.cursor :as cursor]
             [org.replikativ.foerster.moves.transport :as transport]
-            [org.replikativ.spindel.v2.savepoint :as sp]
+            [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.foerster.runtime.execution :as execution]
-            [org.replikativ.spindel.v2.core :as v2]
-            [org.replikativ.spindel.v2.trace :as trace]
+            [org.replikativ.spindel.core :as spindel]
+            [org.replikativ.spindel.trace :as trace]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.foerster.analysis.derive :as derive]
@@ -47,8 +47,8 @@
   forked."
   ::start)
 
-(defn- slot-of [world] (v2/get-in-world world [:inference :slot]))
-(defn- weight-of [world] (or (v2/get-in-world world [:inference :log-weight]) 0.0))
+(defn- slot-of [world] (spindel/get-in-world world [:inference :slot]))
+(defn- weight-of [world] (or (spindel/get-in-world world [:inference :log-weight]) 0.0))
 
 (defn sample-of
   "The measure's particle for a world that returned `result`. A particle of a
@@ -59,9 +59,9 @@
   the stream's length."
   ([world result] (sample-of world result false))
   ([world result waiting?]
-   (let [t (v2/get-in-world world [:savepoint/trace])]
+   (let [t (spindel/get-in-world world [:savepoint/trace])]
      (cond-> (m/sample-particle result (if waiting? (itrace/legacy-trace-view t) (itrace/legacy-trace t)))
-       (v2/get-in-world world [:inference :canonical?]) (assoc :world-id world)))))
+       (spindel/get-in-world world [:inference :canonical?]) (assoc :world-id world)))))
 
 (defn- decide!
   "Decide `sp` under `policy` and record it in its world's trace, with
@@ -144,10 +144,10 @@
   "The `:until` of a replay that stops at the particle's k-th barrier."
   [k]
   (fn [s] (and (itrace/barrier-site? s)
-               (= k (v2/get-in-world (:savepoint/world s) [:inference :barriers])))))
+               (= k (spindel/get-in-world (:savepoint/world s) [:inference :barriers])))))
 
 (defn- particle-trace [session world]
-  (assoc (v2/get-in-world world [:savepoint/trace]) :trace/world world :trace/session session))
+  (assoc (spindel/get-in-world world [:savepoint/trace]) :trace/world world :trace/session session))
 
 (defn- constrained-values
   "{address value} of the constrained entries of `trace` (stream data, the
@@ -348,7 +348,7 @@
          (fn [t ok fail]
            (if (:trace/error t)
              (fail (:trace/error t))
-             (ok (or (v2/get-in-world (:trace/world t) [:inference :barriers]) 0)))))
+             (ok (or (spindel/get-in-world (:trace/world t) [:inference :barriers]) 0)))))
        (fn [barriers]
          (letfn [(stage [k path paths]
                    (if (zero? k)
@@ -658,7 +658,7 @@
               ;; `:retain`: each waiting particle keeps the sites of its last
               ;; `window` steps, and the measure the last `window` barriers
               (doseq [sp (vals streaming)]
-                (v2/update-in-world! (:savepoint/world sp) [:savepoint/trace] #(windowed window %)))
+                (spindel/update-in-world! (:savepoint/world sp) [:savepoint/trace] #(windowed window %)))
               (swap! state update :history
                      (fn [h] (if (> (count h) window) (into [] (drop (- (count h) window)) h) h))))
 
@@ -680,7 +680,7 @@
                      fail!)
 
                     ;; the savepoint is its own anchor: resumed, it stays
-                    ;; forkable until disposed (as `v2.trace` records)
+                    ;; forkable until disposed (as `spindel.trace` records)
                     (and anchor? (anchor? sp))
                     (do (swap! registry assoc (trace/anchor-id sp) sp)
                         (decide-site! sp slot sp))
@@ -708,7 +708,7 @@
             ;; expectation whatever decided its membership, so the estimate
             ;; stays unbiased with arrival order depending on the state.
             ;; -----------------------------------------------------------------
-            (stage-of [world] (or (v2/get-in-world world [:inference :barriers]) 0))
+            (stage-of [world] (or (spindel/get-in-world world [:inference :barriers]) 0))
 
             (join-batch! [sp slot value]
               (let [k (stage-of (:savepoint/world sp))]
@@ -757,8 +757,8 @@
                      (fn [children]
                        (doseq [[{:keys [slot]} child] (map vector entries children)
                                :let [w (:savepoint/world child)]]
-                         (v2/update-in-world! w [:inference :slot] (constantly slot))
-                         (v2/update-in-world! w [:inference :log-weight] (constantly mean)))
+                         (spindel/update-in-world! w [:inference :slot] (constantly slot))
+                         (spindel/update-in-world! w [:inference :log-weight] (constantly mean)))
                        (doseq [{:keys [sp]} entries :when (sp/pending? sp)]
                          (sp/abandon sp))
                        (resume-all! (map (fn [child a] [child (:value (nth entries a))]) children ancestors) fail!))
@@ -791,7 +791,7 @@
                              (doseq [[slot child] (map-indexed vector children)
                                      :while (not (:finished? @state))]
                                (lt/check! opts)
-                               (v2/update-in-world! (:savepoint/world child) [:inference :slot] (constantly slot))
+                               (spindel/update-in-world! (:savepoint/world child) [:inference :slot] (constantly slot))
                                (if (= start-site (:savepoint/site child))
                                  (sp/resume child nil)
                                  (run-site! child))))
@@ -826,7 +826,7 @@
             (smcp3-particle! [slot {:keys [sp value] :as entry} done]
               (try
                 (let [world0 (:savepoint/world sp)
-                      k (v2/get-in-world world0 [:inference :barriers])
+                      k (spindel/get-in-world world0 [:inference :barriers])
                       w0 (weight-of world0)
                       t0 (assoc (particle-trace session world0) :trace/pending sp :trace/pending-value value)
                       {:keys [updates log-q reverse log-jacobian]}
@@ -836,10 +836,10 @@
                        "An SMCP3 forward kernel")]
                   (if (empty? updates)
                     ;; staying is a move too: its densities still weigh
-                    (do (v2/update-in-world! world0 [:inference :log-weight]
-                                             (constantly (+ w0 (transport/correction 0.0 (or log-q 0.0)
-                                                                                     ((:backward smcp3) (itrace/choices t0) reverse)
-                                                                                     log-jacobian))))
+                    (do (spindel/update-in-world! world0 [:inference :log-weight]
+                                                  (constantly (+ w0 (transport/correction 0.0 (or log-q 0.0)
+                                                                                          ((:backward smcp3) (itrace/choices t0) reverse)
+                                                                                          log-jacobian))))
                         (done entry))
                     (let [from (trace/earliest t0 (keys updates))
                           _ (when-let [fixed (seq (filter #(let [n (:note (get-in t0 [:trace/entries %]))]
@@ -870,14 +870,14 @@
                              ;; K proposed a state the program cannot reach:
                              ;; the particle stays, with no weight
                              (do (trace/release! t1 t0)
-                                 (v2/update-in-world! world0 [:inference :log-weight] (constantly ##-Inf))
+                                 (spindel/update-in-world! world0 [:inference :log-weight] (constantly ##-Inf))
                                  (done entry))
                              (let [increment (transport/correction (itrace/mh-log-ratio t0 t1 (constantly 0.0) from)
                                                                    log-q ((:backward smcp3) (itrace/choices t1) reverse)
                                                                    log-jacobian)
                                    w1 (:trace/world t1)]
-                               (v2/update-in-world! w1 [:inference :slot] (constantly slot))
-                               (v2/update-in-world! w1 [:inference :log-weight] (constantly (+ w0 increment)))
+                               (spindel/update-in-world! w1 [:inference :slot] (constantly slot))
+                               (spindel/update-in-world! w1 [:inference :log-weight] (constantly (+ w0 increment)))
                                (sp/install-handlers! w1 @handler-table)
                                (swap! registry merge (anchors-of t1 k lag))
                                ;; the particle continues in t1's world
@@ -940,7 +940,7 @@
                                                                            (when (compare-and-set! failed? false true)
                                                                              (reject (:savepoint/payload e)))))}})
                        (fn [child]
-                         (v2/update-in-world! (:savepoint/world child) [:inference :log-weight] (constantly 0.0))
+                         (spindel/update-in-world! (:savepoint/world child) [:inference :log-weight] (constantly 0.0))
                          (sp/resume child value))
                        (fn [e] (when (compare-and-set! failed? false true) (reject e)))))))))
 
@@ -994,8 +994,8 @@
                              placed (map (fn [slot child]
                                            (let [a (nth ancestors slot)
                                                  w (:savepoint/world child)]
-                                             (v2/update-in-world! w [:inference :slot] (constantly slot))
-                                             (v2/update-in-world! w [:inference :log-weight] (constantly reset-weight))
+                                             (spindel/update-in-world! w [:inference :slot] (constantly slot))
+                                             (spindel/update-in-world! w [:inference :log-weight] (constantly reset-weight))
                                              [slot child (get parked a)]))
                                          forked-slots children)
                              parked' (into {} (keep (fn [[slot child p]]
@@ -1030,7 +1030,7 @@
               (let [live (reduce (fn [acc sp]
                                    (let [w (:savepoint/world sp)]
                                      (merge acc (anchors-of (particle-trace session w)
-                                                            (or (v2/get-in-world w [:inference :barriers]) 0)
+                                                            (or (spindel/get-in-world w [:inference :barriers]) 0)
                                                             lag))))
                                  {}
                                  (concat (map :sp (vals parked)) (vals streaming)))]
@@ -1061,7 +1061,7 @@
             (move-retained! [slot {:keys [sp value] :as entry} done]
               (try
                 (let [world0 (:savepoint/world sp)
-                      k (v2/get-in-world world0 [:inference :barriers])
+                      k (spindel/get-in-world world0 [:inference :barriers])
                       ;; the path after this barrier's move: the next stage's,
                       ;; or after the last barrier the retained trajectory
                       after (get @stages (inc k) retained)
@@ -1082,8 +1082,8 @@
                            (fail! (ex-info "The retained trajectory cannot be replayed to its moved state"
                                            {:type ::retained-path :barrier k}))
                            (let [w1 (:trace/world t1)]
-                             (v2/update-in-world! w1 [:inference :slot] (constantly slot))
-                             (v2/update-in-world! w1 [:inference :log-weight] (constantly w0))
+                             (spindel/update-in-world! w1 [:inference :slot] (constantly slot))
+                             (spindel/update-in-world! w1 [:inference :log-weight] (constantly w0))
                              (sp/install-handlers! w1 @handler-table)
                              (swap! registry merge (anchors-of t1 k lag))
                              (when (sp/pending? sp) (sp/abandon sp))
@@ -1096,7 +1096,7 @@
             (move-particle! [slot {:keys [sp value]} done]
               (try
                 (let [world0 (:savepoint/world sp)
-                      k (v2/get-in-world world0 [:inference :barriers])
+                      k (spindel/get-in-world world0 [:inference :barriers])
                       w0 (weight-of world0)
                       t0 (assoc (particle-trace session world0) :trace/pending sp :trace/pending-value value)
                       ;; stops at this particle's own k-th barrier
@@ -1111,8 +1111,8 @@
                                    ;; the moved particle continues in the
                                    ;; replay's world: it is the slot's now, with
                                    ;; the slot's weight
-                                   (v2/update-in-world! w [:inference :slot] (constantly slot))
-                                   (v2/update-in-world! w [:inference :log-weight] (constantly w0))
+                                   (spindel/update-in-world! w [:inference :slot] (constantly slot))
+                                   (spindel/update-in-world! w [:inference :log-weight] (constantly w0))
                                    ;; and does not keep the displaced world
                                    ;; alive as the source of reused spins
                                    (sp/install-handlers! w @handler-table)
@@ -1195,7 +1195,7 @@
             ((all-forked (mapv streaming slots))
              (fn [children]
                (doseq [[slot child] (map vector slots children)]
-                 (v2/update-in-world! (:savepoint/world child) [:inference :slot] (constantly slot))
+                 (spindel/update-in-world! (:savepoint/world child) [:inference :slot] (constantly slot))
                  (sp/install-handlers! (:savepoint/world child) @handler-table))
                (swap! state assoc
                       :streaming (zipmap slots children)

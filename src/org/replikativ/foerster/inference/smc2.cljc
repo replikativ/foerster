@@ -34,8 +34,8 @@
             [org.replikativ.foerster.contract :as contract]
             [org.replikativ.foerster.proposal :as proposal]
             [org.replikativ.foerster.dist :as dist]
-            [org.replikativ.spindel.v2.savepoint :as sp]
-            [org.replikativ.spindel.v2.core :as v2]))
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.core :as spindel]))
 
 (defn- then [operation f]
   (fn [resolve reject]
@@ -89,7 +89,7 @@
     (fn [savepoint old-entry]
       (when (and (= itrace/choose-site (:savepoint/site savepoint))
                  (not (contains? params (:savepoint/address savepoint))))
-        (let [entries (:trace/entries (v2/get-in-world (:savepoint/world savepoint) [:savepoint/trace]))
+        (let [entries (:trace/entries (spindel/get-in-world (:savepoint/world savepoint) [:savepoint/trace]))
               missing (remove #(= itrace/choose-site (:site (get entries %))) params)]
           (when (seq missing)
             (throw (ex-info "SMC² parameters must precede every inner sample site"

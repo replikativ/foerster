@@ -13,9 +13,9 @@
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.trace :as trace]
-            [org.replikativ.spindel.v2.core :as v2]
+            [org.replikativ.spindel.core :as spindel]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]])
-  #?(:cljs (:require-macros [org.replikativ.spindel.v2.core :as v2]
+  #?(:cljs (:require-macros [org.replikativ.spindel.core :as spindel]
                             [org.replikativ.foerster.runtime.async :as async :refer [await-op]])))
 
 (defn- finite? [x] (and (number? x) (< ##-Inf x ##Inf)))
@@ -292,7 +292,7 @@
   to the checks declared by that validator, not every possible observation."
   [fitted validator]
   (pcps/async
-   (let [report (pcps/await (async/op-of (async/with-world (v2/current-world) #(validator fitted))))]
+   (let [report (pcps/await (async/op-of (async/with-world (spindel/current-world) #(validator fitted))))]
      (when-not (and (= :posterior (:scope report)) (boolean? (:passed? report)))
        (fail "Posterior validator must declare its scope and boolean :passed?" {}))
      (artifact (:task fitted) (:backend fitted) (:payload fitted) report))))
@@ -306,7 +306,7 @@
   (when-not (fn? (:train backend)) (fail "Backend has no training capability" {}))
   (when-not (nat-int? validation-simulations) (fail "Validation simulation count must be nonnegative" {}))
   (pcps/async
-   (let [caller (v2/current-world)
+   (let [caller (spindel/current-world)
          rows (or examples (pcps/await (async/op-of (org.replikativ.foerster.amortized/examples task simulations {:seed seed}))))
          encoded (mapv #(encode-row task %) rows)
          held-out (or validation-examples
@@ -351,7 +351,7 @@
     (when-not (and (pos-int? draws) (seq targets) (set/subset? (set targets) (set all-targets)))
       (fail "Request a positive draw count and declared targets" {:draws draws :targets targets}))
     (pcps/async
-     (let [rows (pcps/await (async/op-of (async/with-world (v2/current-world) #((:sample backend) payload request {:draws draws :seed seed}))))]
+     (let [rows (pcps/await (async/op-of (async/with-world (spindel/current-world) #((:sample backend) payload request {:draws draws :seed seed}))))]
        (when-not (= draws (count rows)) (fail "Backend returned the wrong draw count" {:expected draws :actual (count rows)}))
        (->ApproximateMeasure
         (mapv (fn [row]

@@ -11,7 +11,7 @@
             [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.measure :as measure]
             [org.replikativ.foerster.effects :refer [sample observe]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :refer [await-op]]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.random :as random]))
@@ -21,8 +21,8 @@
    context plus the run's value and log-weight."
   [model-fn iterations step-size seed]
   (random/set-seed! (long seed))
-  (let [root (v2/world)]
-    (try (binding [v2/*world* root]
+  (let [root (spindel/world)]
+    (try (binding [spindel/*world* root]
            (let [meas @(task (await-op (infer/kernel-infer (fn [] (model-fn))
                                                            (k/random-walk-mh-kernel iterations {:step-size step-size})
                                                            1 {})))
@@ -32,7 +32,7 @@
               :mh (assoc mh :acceptance-rate
                          (/ (double (:acceptance-count mh 0))
                             (max 1 (:moves mh 0))))}))
-         (finally (v2/release-world! root)))))
+         (finally (spindel/release-world! root)))))
 
 (def visited (atom []))
 
@@ -107,13 +107,13 @@
   ;; of 80 steps on the conjugate model.
   (let [run1 (fn [seed]
                (random/set-seed! (long seed))
-               (let [root (v2/world)]
-                 (try (binding [v2/*world* root]
+               (let [root (spindel/world)]
+                 (try (binding [spindel/*world* root]
                         (let [meas @(task (await-op (infer/kernel-infer (fn [] (conjugate-model))
                                                                         (k/single-site-mh-kernel 80)
                                                                         1 {})))]
                           (measure/get-value (first (first (measure/get-particles meas))))))
-                      (finally (v2/release-world! root)))))
+                      (finally (spindel/release-world! root)))))
         finals (mapv run1 (range 1 61))
         n (count finals)
         mean (/ (reduce + finals) n)

@@ -16,8 +16,8 @@
             [org.replikativ.foerster.inference.worlds :refer [check-options! particle-options smc-options
                                                               on-savepoints? on-savepoints particles]]
             [org.replikativ.foerster.runtime.canonical :refer [share balance-op frozen-source with-frozen-caller]]
-            [org.replikativ.spindel.v2.savepoint :as sp]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
             [replikativ.logging :as log]))
 

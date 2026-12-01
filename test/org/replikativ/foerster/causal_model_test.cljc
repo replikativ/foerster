@@ -1,5 +1,5 @@
 (ns org.replikativ.foerster.causal-model-test
-  (:require [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+  (:require [org.replikativ.spindel.core :as spindel :refer [task]]
             #?(:clj [clojure.test :refer [deftest is]]
                :cljs [cljs.test :refer-macros [deftest is async]])
             [org.replikativ.foerster.causal.model :as cm]
@@ -125,7 +125,7 @@
 
 (deftest fitted-model-integrates-with-worlds-attribution-and-repairs
   (let [fitted (cm/fit dag (data 150 4)) incident {:z 0.0 :x 3.0 :y 10.0}
-        a (cm/abduct fitted incident) context (v2/world)
+        a (cm/abduct fitted incident) context (spindel/world)
         check (fn [result]
                 (let [[worlds report repairs] result
                       predicted (cm/replay fitted (:noise a) {:x 0.0})]
@@ -135,7 +135,7 @@
                   (is (= :set-x-zero (:candidate (first repairs))))
                   (is (= 1.0 (:success-probability (first repairs))))))
         task (fn [resolve reject]
-               (binding [v2/*world* context]
+               (binding [spindel/*world* context]
                  (let [m (cm/model fitted)]
                    ((cf/worlds m a [[:repaired {:x {:do 0.0}}]])
                     (fn [worlds]

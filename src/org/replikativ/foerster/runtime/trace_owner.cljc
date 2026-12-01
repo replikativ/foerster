@@ -1,7 +1,7 @@
 (ns org.replikativ.foerster.runtime.trace-owner
   "Reachability reclamation for complete trace populations sharing anchors."
-  (:require [org.replikativ.spindel.v2.savepoint :as sp]
-            [org.replikativ.spindel.v2.trace :as trace]))
+  (:require [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.trace :as trace]))
 
 (defn- anchor-ids [traces]
   (into #{} (comp (mapcat (comp vals :trace/entries))

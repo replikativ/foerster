@@ -4,7 +4,7 @@
             [org.replikativ.foerster.model.conjugate :as conj]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [observe sample]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- by-address [g]
   (into {} (for [[n s] (:sites g)] [(:address s) (assoc s :n n)])))

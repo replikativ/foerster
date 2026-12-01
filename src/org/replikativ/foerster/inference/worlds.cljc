@@ -15,10 +15,10 @@
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.runtime.canonical :refer [frozen-source with-frozen-caller]]
             [org.replikativ.foerster.runtime.lifetime :as lt]
-            [org.replikativ.spindel.v2.savepoint :as sp]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]])
-  #?(:cljs (:require-macros [org.replikativ.spindel.v2.core :refer [task]]
+  #?(:cljs (:require-macros [org.replikativ.spindel.core :refer [task]]
                             [org.replikativ.foerster.runtime.async :as async :refer [await-op]])))
 
 (defn world-policy
@@ -115,7 +115,8 @@
 
 (def ^:private canonical-start-address
   ;; The initial savepoint's address salts each particle's seed. Keep the
-  ;; address from the v2 port explicitly so edits cannot change those streams.
+  ;; address from the world-runtime port explicitly so edits cannot change those
+  ;; streams.
   [[] 486564049190912])
 
 (defn in-canonical-worlds
@@ -126,13 +127,13 @@
   (`enumerate/enumerate`). `root` is a host fork of the caller's world, or
   of the inference's frozen fork inside `with-frozen-caller`, taken when
   the operation starts (as host code; the caller's world is the current one
-  when this is called) and released when the inference ends. Engine v2: no
-  resource authority (`:authority`, `:grant`) and no world descriptors yet."
+  when this is called) and released when the inference ends. There is no
+  resource authority (`:authority`, `:grant`) and no world descriptor yet."
   [model opts run]
   (when (or (:authority opts) (:grant opts))
-    (throw (ex-info ":authority and :grant are not available on engine v2 yet"
+    (throw (ex-info ":authority and :grant are not available yet"
                     {:type ::core/unsupported-authority})))
-  (let [source (or (frozen-source opts) (v2/current-world))]
+  (let [source (or (frozen-source opts) (spindel/current-world))]
     (pcps/async
      (let [root (lt/fork opts source)]
        (itrace/mark-canonical! root)
@@ -141,14 +142,14 @@
                         ;; every particle runs the whole model: a canonical
                         ;; model's effects may be random without a sample site
                                          (task (sp/savepoint smc/start-site nil {:id canonical-start-address})
-                                               (v2/await (model))))
+                                               (spindel/await (model))))
                                        root nil)))
          (catch #?(:clj Throwable :cljs :default) e
            (throw (if (lt/stopping? e)
                     e
                     (ex-info "Inference failed during particle execution"
                              {:type ::core/inference-failed} e))))
-         (finally (v2/release-world! root)))))))
+         (finally (spindel/release-world! root)))))))
 
 (defn canonical-options
   "A savepoint driver's options in the canonical worlds `root` of `scope`:

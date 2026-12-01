@@ -8,7 +8,7 @@
             [org.replikativ.foerster.effects :refer [deterministic observe sample]]
             [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.measure :as m]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 ;; μ ~ N(0,1), y = 1 ~ N(μ,1): μ | y ~ N(1/2, 1/2), so 2μ has mean 1.
 (defn- model []
@@ -36,5 +36,5 @@
             "the recorded value is the one computed")))))
 
 (deftest a-forward-run-returns-the-value
-  (let [world (v2/world)]
-    (is (number? (binding [v2/*world* world] (v2/value (model) 10000 nil))))))
+  (let [world (spindel/world)]
+    (is (number? (binding [spindel/*world* world] (spindel/value (model) 10000 nil))))))

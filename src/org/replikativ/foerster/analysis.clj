@@ -41,7 +41,7 @@
   (:require [clojure.set :as set]
             [clojure.string :as str]
             ;; `model` expands to a task
-            [org.replikativ.spindel.v2.core]))
+            [org.replikativ.spindel.core]))
 
 ;; -----------------------------------------------------------------------------
 ;; What the walk recognizes
@@ -57,7 +57,7 @@
     org.replikativ.foerster.core/factor :factor})
 
 (def ^:private spin-macros
-  '#{org.replikativ.spindel.v2.core/task org.replikativ.spindel.v2.core/spin})
+  '#{org.replikativ.spindel.core/task org.replikativ.spindel.core/spin})
 
 (def ^:private dist-ns "org.replikativ.foerster.dist")
 
@@ -204,7 +204,7 @@
                              :else [:loc (:line (meta form)) (:column (meta form))])
               :structural? (nil? id-form)
               ;; where it is written, as a site's runtime payload has it
-              ;; (`:site`: engine v2's call-site hash of ns, line and column)
+              ;; (`:site`: spindel's call-site hash of ns, line and column)
               :loc (when (:line (meta form))
                      (bit-and 0x3fffffff (hash [(str (ns-name (:ns st))) (:line (meta form)) (:column (meta form))])))
               :dist (cond-> {:args arg-values}
@@ -506,12 +506,12 @@
   afterwards: a `model` makes no task then; any other task is given up."
   [thunk]
   (let [probe (volatile! nil)
-        w (org.replikativ.spindel.v2.core/world)]
+        w (org.replikativ.spindel.core/world)]
     (try
-      (binding [org.replikativ.spindel.v2.core/*world* w
+      (binding [org.replikativ.spindel.core/*world* w
                 *probe* probe]
         (thunk))
-      (finally (org.replikativ.spindel.v2.core/release-world! w)))
+      (finally (org.replikativ.spindel.core/release-world! w)))
     @probe))
 
 (defmacro model
@@ -521,7 +521,7 @@
   [args & body]
   (let [g (analyze-form (cons 'do body) {:ns *ns* :locals (concat (keys &env) (flatten args))})]
     `(let [self# (promise)
-           make# (fn ~args (org.replikativ.spindel.v2.core/task ~@body))
+           make# (fn ~args (org.replikativ.spindel.core/task ~@body))
            f# (with-meta (fn [& xs#]
                            (if-let [probe# *probe*]
                              (vreset! probe# [@self# (vec xs#)])

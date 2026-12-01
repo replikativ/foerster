@@ -30,7 +30,7 @@
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.v2.savepoint :as sp]))
+            [org.replikativ.spindel.savepoint :as sp]))
 
 (defn- symbolic-address? [a]
   (some symbol? (tree-seq coll? seq a)))

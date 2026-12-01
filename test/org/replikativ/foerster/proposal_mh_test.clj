@@ -10,7 +10,7 @@
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.runtime.gfi :as gfi]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- model []
   (task
@@ -32,16 +32,16 @@
 
 (defn- run-chain [seed n burn]
   (random/set-seed! seed)
-  (let [root (v2/world)]
+  (let [root (spindel/world)]
     (try
-      (binding [v2/*world* root]
+      (binding [spindel/*world* root]
         (let [t0 (:trace (await* (gfi/generate (fn [] (model)) {:x 0.0 :y 0.0})))]
           (loop [i 0 t t0 out [] acc 0]
             (if (= i n)
               {:draws out :acceptance (/ acc (double n))}
               (let [{t' :trace a :accepted?} (await* (gfi/mh-proposal t along-the-ridge))]
                 (recur (inc i) t' (if (>= i burn) (conj out (:trace/result t')) out) (if a (inc acc) acc)))))))
-      (finally (v2/release-world! root)))))
+      (finally (spindel/release-world! root)))))
 
 (deftest a-joint-proposal-reaches-the-exact-posterior
   (let [runs (mapv #(run-chain % 4000 500) [1 2 3 4])
@@ -73,9 +73,9 @@
 
 (deftest a-proposal-that-drops-a-site-scores-its-regeneration
   (random/set-seed! 5)
-  (let [root (v2/world)]
+  (let [root (spindel/world)]
     (try
-      (binding [v2/*world* root]
+      (binding [spindel/*world* root]
         (let [t0 (:trace (await* (gfi/generate (fn [] (dimension-model)) {:k 1 :z 3})))
               ks (loop [i 0 t t0 out []]
                    (if (= i 4000)
@@ -84,4 +84,4 @@
                        (recur (inc i) t' (conj out (:trace/result t'))))))
               p (/ (reduce + ks) (double (count ks)))]
           (is (< (Math/abs (- p 0.9)) 0.03) (str "P(k = 1) " p))))
-      (finally (v2/release-world! root)))))
+      (finally (spindel/release-world! root)))))

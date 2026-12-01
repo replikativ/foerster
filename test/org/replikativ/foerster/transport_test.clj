@@ -8,7 +8,7 @@
             [org.replikativ.foerster.program :as ip]
             [org.replikativ.foerster.moves.transport :as transport]
             [org.replikativ.foerster.runtime.async :refer [await-op]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (deftest affine-transport-includes-its-jacobian-and-preserves-inputs
   (let [normal (d/normal 0.0 1.0)

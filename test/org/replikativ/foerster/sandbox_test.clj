@@ -11,15 +11,15 @@
             [org.replikativ.foerster.effects :refer [sample observe]]
             [org.replikativ.foerster.sandbox :as sb]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (def ^:private ns-maps (sb/namespaces {:world-policy :fresh :max-work 20000}))
 (defn- f [ns sym] (get-in ns-maps [ns sym]))
 
 (defn- in-context [thunk]
-  (let [root (v2/world)]
-    (try (binding [v2/*world* root] (thunk))
-         (finally (v2/release-world! root)))))
+  (let [root (spindel/world)]
+    (try (binding [spindel/*world* root] (thunk))
+         (finally (spindel/release-world! root)))))
 
 (defn- run!
   "Run the model `make-model` returns, in a fresh context."
@@ -143,9 +143,9 @@
              (is (some? finish))
              (sb/cancel-job! @job)
              (is (true? (deref cancelled 5000 false)))
-             (is (false? (v2/await-joined task 0 false)))
+             (is (false? (spindel/await-joined task 0 false)))
              (finally (when finish (finish nil))))
-           (is (true? (v2/await-joined task 5000 false)))))))))
+           (is (true? (spindel/await-joined task 5000 false)))))))))
 
 (deftest log-densities-equal-the-distributions
   (let [rng (java.util.Random. 2)

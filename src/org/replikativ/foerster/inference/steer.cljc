@@ -29,10 +29,10 @@
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.foerster.effects :refer [factor deterministic]]
             [org.replikativ.foerster.inference.smc :as smc]
-            [org.replikativ.spindel.v2.savepoint :refer [savepoint]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.savepoint :refer [savepoint]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :refer [await-op]])
-  #?(:cljs (:require-macros [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+  #?(:cljs (:require-macros [org.replikativ.spindel.core :as spindel :refer [task]]
                             [org.replikativ.foerster.runtime.async :refer [await-op]])))
 
 (defrecord Weighted [state log-weight])
@@ -46,7 +46,7 @@
 (defn- value-of
   "`x` or, when it is a spin, a spin resolving its value."
   [x]
-  (if (v2/handle? x) x (task x)))
+  (if (spindel/handle? x) x (task x)))
 
 (defn model
   "A program for SMC that steers `:step` by `:value` and `:reward` (see the

@@ -8,7 +8,7 @@
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.runtime.execution :as ex]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (deftest every-resampling-scheme-estimates-the-evidence
   (doseq [scheme [:systematic :stratified :residual :multinomial]]
@@ -39,7 +39,7 @@
 (deftest a-long-filter-on-the-synchronous-executor-completes
   ;; on an inline executor a thread losing a particle world's gate used to
   ;; reschedule its drainer inline, recursing until the stack overflowed and
-  ;; stranding the world's work: the run waited forever (spindel v2 H2)
+  ;; stranding the world's work: the run waited forever (spindel H2)
   (let [ys (vec (take 150 (cycle [0.1 0.4 -0.2 0.3 0.0])))
         model (fn [] (task (loop [t 0 v (sample (dist/normal 0.0 1.0) :id [:v 0])]
                              (observe (dist/normal v 1.0) (nth ys t) :id [:y t])

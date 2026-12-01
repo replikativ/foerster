@@ -11,7 +11,7 @@
             [org.replikativ.foerster.inference.worlds :refer [check-options! particle-options particles]]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.runtime.canonical :refer [with-frozen-caller]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
             [clojure.set :as set]))
 

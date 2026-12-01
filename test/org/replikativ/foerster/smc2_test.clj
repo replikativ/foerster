@@ -11,7 +11,7 @@
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.inference.smc2 :as smc2]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 ;; x_t = x_{t-1} + N(0,1), y_t ~ N(x_t, s), s ~ U(0.3, 2.0)
 (def ^:private ys [0.4 -0.6 1.9 0.2 2.8 1.1 3.5 2.0])
@@ -66,7 +66,7 @@
 
 (deftest smc2-tracks-the-noise-posterior-online
   (random/set-seed! 52)
-  (let [root (v2/world)
+  (let [root (spindel/world)
         step0 (await-cps (smc2/smc2 (fn [] (model true))
                                     {:params #{:s} :n-theta 40 :n-x 40 :ess-target 0.9}))
         final (reduce (fn [step y] (await-cps ((:push step) y))) step0 ys)
@@ -85,7 +85,7 @@
 (deftest seeded-smc2-reproduces
   (let [run (fn []
               (random/set-seed! 53)
-              (let [root (v2/world)
+              (let [root (spindel/world)
                     step0 (await-cps (smc2/smc2 (fn [] (model true))
                                                 {:params #{:s} :n-theta 10 :n-x 10 :ess-target 0.9}))
                     final (reduce (fn [step y] (await-cps ((:push step) y))) step0 (take 4 ys))
@@ -97,7 +97,7 @@
 
 (deftest smc2-counts-what-the-program-saw-before-the-stream
   (random/set-seed! 54)
-  (let [root (v2/world)
+  (let [root (spindel/world)
         step0 (await-cps (smc2/smc2 (fn [] (model true true))
                                     {:params #{:s} :n-theta 40 :n-x 30}))
         final (reduce (fn [step y] (await-cps ((:push step) y))) step0 ys)

@@ -1,14 +1,14 @@
 (ns org.replikativ.foerster.site-path-test
   "Readable site paths: `:id` names — hierarchical ones as vectors — give
   savepoint sites Gen-style addresses a caller can name from outside;
-  `v2/with-path` prefixes the names of the sites inside it."
+  `spindel/with-path` prefixes the names of the sites inside it."
   (:require [org.replikativ.foerster.runtime.async :as async]
             [clojure.test :refer [deftest is testing]]
-            [org.replikativ.spindel.v2.savepoint :as sp]
-            [org.replikativ.spindel.v2.trace :as trace]
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.trace :as trace]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.effects :refer [sample]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task with-path]]
+            [org.replikativ.spindel.core :as spindel :refer [task with-path]]
             [org.replikativ.foerster.dist :as dist]))
 
 (defn- await-cps [operation]
@@ -25,7 +25,7 @@
   returns the trace."
   ([make] (run make {}))
   ([make constraints]
-   (let [root (v2/world)
+   (let [root (spindel/world)
          session (sp/open! root {:fork-opts {:systems :none} :retain-released? false})
          t (await-cps (trace/run session make
                                  (itrace/policy {:constraints constraints})))]

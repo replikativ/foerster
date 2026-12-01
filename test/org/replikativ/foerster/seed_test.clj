@@ -8,7 +8,7 @@
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.weights :as weights]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- model []
   (task (let [x (sample (dist/normal 0.0 1.0) :id :x)]
@@ -34,7 +34,7 @@
     (is (= vs (values opts 2)) ":seed fixes the run, whatever the process generator")
     (is (not= vs (values (assoc opts :seed 100) 1)) "another seed, another run")))
 
-(deftest canonical-particle-seeds-preserve-the-v2-baseline
+(deftest canonical-particle-seeds-preserve-the-world-runtime-baseline
   (let [model (fn []
                 (task
                  (let [x (sample (dist/flip 0.3) :id :x)

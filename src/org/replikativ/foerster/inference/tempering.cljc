@@ -37,7 +37,7 @@
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.moves.transition :as transition]
-            [org.replikativ.spindel.v2.savepoint :as sp]))
+            [org.replikativ.spindel.savepoint :as sp]))
 
 (defn- log-likelihood
   "Σ untempered log-likelihood of `t`'s observations and factors."

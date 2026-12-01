@@ -8,10 +8,10 @@
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.moves.kernel :as kernel]
             [org.replikativ.foerster.runtime.async :refer [await-op]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- released? [w]
-  (try (v2/get-in-world w [::probe]) false
+  (try (spindel/get-in-world w [::probe]) false
        (catch clojure.lang.ExceptionInfo e (boolean (:spindel/released (ex-data e))))))
 
 (defn- wait-until [ms f]
@@ -23,11 +23,11 @@
   weakly (a collected world was released)."
   [[worlds] & body]
   `(let [~worlds (atom [])
-         world# v2/world
-         fork# v2/fork!
+         world# spindel/world
+         fork# spindel/fork!
          keep# (fn [w#] (swap! ~worlds conj (java.lang.ref.WeakReference. w#)) w#)]
-     (with-redefs [v2/world (fn [& args#] (keep# (apply world# args#)))
-                   v2/fork! (fn [& args#] (keep# (apply fork# args#)))]
+     (with-redefs [spindel/world (fn [& args#] (keep# (apply world# args#)))
+                   spindel/fork! (fn [& args#] (keep# (apply fork# args#)))]
        ~@body)))
 
 (defn- live [refs] (keep #(.get ^java.lang.ref.WeakReference %) refs))
@@ -42,7 +42,7 @@
        (if (= i 20)
          x
          (let [x (sample (dist/normal x 1.0) :id [:x i])]
-           (v2/sleep 2)
+           (spindel/sleep 2)
            (swap! steps inc)
            (observe (dist/normal x 1.0) 0.0 :id [:y i])
            (recur (inc i) x)))))))
@@ -63,14 +63,14 @@
   "Starts `run` in a caller world, cancels its task once its model ran a
   few times, and reports what happened after."
   [run policy]
-  (let [caller (v2/world)
+  (let [caller (spindel/world)
         starts (atom 0)]
     (try
       (capturing-worlds [worlds]
-                        (let [t (binding [v2/*world* caller] (task (await-op (run (model starts) {:world-policy policy}))))
+                        (let [t (binding [spindel/*world* caller] (task (await-op (run (model starts) {:world-policy policy}))))
                               started? (wait-until 20000 #(>= @starts 50))]
-                          (v2/cancel-task! t)
-                          (let [outcome (try (v2/value t 5000 ::timed-out) (catch Exception e (if (v2/cancelled? e) ::cancelled e)))
+                          (spindel/cancel-task! t)
+                          (let [outcome (try (spindel/value t 5000 ::timed-out) (catch Exception e (if (spindel/cancelled? e) ::cancelled e)))
                 ;; the driver notices at its next await or loop head
                                 _ (Thread/sleep 300)
                                 at-rest @starts
@@ -81,7 +81,7 @@
                              :quiet? (= at-rest @starts)
                              :released? (wait-until 5000 #(every? released? (remove #{caller} (live made))))
                              :worlds (count made)})))
-      (finally (v2/release-world! caller)))))
+      (finally (spindel/release-world! caller)))))
 
 (deftest cancelling-stops-every-method
   (doseq [[method run] (sort-by key particle-methods)
@@ -97,17 +97,17 @@
 (deftest a-nested-inference-is-cancelled-with-its-outer-one
   ;; an inference awaited inside a model body runs under that body's task:
   ;; releasing the outer particle's world cancels it
-  (let [caller (v2/world)
+  (let [caller (spindel/world)
         inner-starts (atom 0)]
     (try
-      (let [t (binding [v2/*world* caller]
+      (let [t (binding [spindel/*world* caller]
                 (task (await-op (inference/smc-infer
                                  (fn [] (task (await-op (inference/smc-infer (model inner-starts) 20))))
                                  2))))]
         (is (wait-until 20000 #(>= @inner-starts 50)))
-        (v2/cancel-task! t)
+        (spindel/cancel-task! t)
         (Thread/sleep 300)
         (let [at-rest @inner-starts]
           (Thread/sleep 700)
           (is (= at-rest @inner-starts) "the inner inference stopped too")))
-      (finally (v2/release-world! caller)))))
+      (finally (spindel/release-world! caller)))))

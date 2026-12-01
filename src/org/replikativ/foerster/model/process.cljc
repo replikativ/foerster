@@ -23,10 +23,10 @@
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [sample]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task await]])
-  #?(:cljs (:require-macros [org.replikativ.spindel.v2.core :as v2 :refer [task await]])))
+            [org.replikativ.spindel.core :as spindel :refer [task await]])
+  #?(:cljs (:require-macros [org.replikativ.spindel.core :as spindel :refer [task await]])))
 
-(defn- world [] (v2/current-world))
+(defn- world [] (spindel/current-world))
 
 (defn mem
   "`f` (a function returning a task or a value) memoized per world: each
@@ -39,19 +39,19 @@
       (task
        (let [key [::mem id (vec args)]
              ;; boxed, so a memoized nil is told from a missing value
-             cached (v2/get-in-world (world) [:inference :mem key])]
+             cached (spindel/get-in-world (world) [:inference :mem key])]
          (if cached
            (first cached)
            (let [out (apply f args)
-                 v (if (v2/handle? out) (await out) out)]
-             (v2/update-in-world! (world) [:inference :mem key] (constantly [v]))
+                 v (if (spindel/handle? out) (await out) out)]
+             (spindel/update-in-world! (world) [:inference :mem key] (constantly [v]))
              v)))))))
 
 (defn crp-tables
   "The customers at each table of the process `name` in the current world:
   a vector, table k at index k."
   [name]
-  (or (v2/get-in-world (world) [:inference :crp name]) []))
+  (or (spindel/get-in-world (world) [:inference :crp name]) []))
 
 (defn crp-draw
   "Seat a customer in the Chinese restaurant process `name` with
@@ -62,6 +62,6 @@
   (task
    (let [tables (crp-tables name)
          k (sample (dist/discrete (conj tables alpha)) :id id)]
-     (v2/update-in-world! (world) [:inference :crp name]
-                          (fn [ts] (let [ts (or ts [])] (if (= k (count ts)) (conj ts 1) (update ts k inc)))))
+     (spindel/update-in-world! (world) [:inference :crp name]
+                               (fn [ts] (let [ts (or ts [])] (if (= k (count ts)) (conj ts 1) (update ts k inc)))))
      k)))
