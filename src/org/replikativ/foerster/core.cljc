@@ -41,7 +41,9 @@
             #?(:clj [org.replikativ.foerster.inference.compiled :as compiled])
             [org.replikativ.spindel.v2.core :as v2 :refer [task]]
             [org.replikativ.foerster.dist :as dist]
-            [org.replikativ.foerster.effects :as effects]))
+            [org.replikativ.foerster.effects :as effects]
+            [org.replikativ.foerster.runtime.keyed :as keyed])
+  #?(:cljs (:require-macros [org.replikativ.foerster.core])))
 
 ;; =============================================================================
 ;; Modelling primitives
@@ -61,6 +63,28 @@
 (def intervene! "See `org.replikativ.foerster.effects/intervene!`." effects/intervene!)
 
 (effects/register-probabilistic-effects! "org.replikativ.foerster.core")
+
+;; Tracked regions (`foerster.runtime.keyed`): choices recorded in
+;; computations, moved by re-running the computations that hold them. The
+;; macros keep the caller's form (its source position names a keyed form).
+
+#?(:clj
+   (defmacro tracked
+     "See `org.replikativ.foerster.runtime.keyed/tracked`."
+     [& body]
+     (with-meta `(keyed/tracked ~@body) (meta &form))))
+
+#?(:clj
+   (defmacro tracked-model
+     "See `org.replikativ.foerster.runtime.keyed/tracked-model`."
+     [bindings & body]
+     (with-meta `(keyed/tracked-model ~bindings ~@body) (meta &form))))
+
+#?(:clj
+   (defmacro keyed
+     "See `org.replikativ.foerster.runtime.keyed/keyed`."
+     [binding & body]
+     (with-meta `(keyed/keyed ~binding ~@body) (meta &form))))
 
 ;; =============================================================================
 ;; Markov chains
