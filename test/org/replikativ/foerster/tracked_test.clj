@@ -634,33 +634,53 @@
    [:count count-keyed count-flat]
    [:branch branch-keyed branch-flat]])
 
-(defn- run-long
-  "`b/run-infer` with a deadline for long chains (20 minutes)."
-  [seed make-inference]
-  (random/set-seed! (long seed))
-  (let [root (v2/world)]
-    (try
-      (binding [v2/*world* root]
-        (let [r (v2/value (make-inference) 1200000 ::timeout)]
-          (when (= ::timeout r) (throw (ex-info "inference timed out" {})))
-          r))
-      (finally
-        (v2/release-world! root)
-        (v2/await-complete root 60000 false)))))
+(defn- chain
+  "`iterations` MH moves (`itrace/mh-chain`, uniform site selection, prior
+  proposals) on `model` from a seeded run: the results after `burn` moves,
+  and how many accepted moves were cheap (`keyed-update`)."
+  [model seed iterations burn]
+  (random/set-seed! seed)
+  (with-session [s]
+    (let [t (run s model (itrace/policy))
+          results (volatile! (transient []))
+          cheap (volatile! 0)
+          step (volatile! 0)
+          p (promise)]
+      ((async/op-of (itrace/mh-chain t iterations
+                                     {:first-iteration 0
+                                      :on-step (fn [{t :trace accepted? :accepted?}]
+                                                 (when (and accepted? (cheap? t)) (vswap! cheap inc))
+                                                 (when (>= (vswap! step inc) burn)
+                                                   (vswap! results conj! (:trace/result t))))}))
+       #(deliver p [:ok %]) #(deliver p [:error %]))
+      (let [[k v] (deref p 1200000 [:error (ex-info "chain timed out" {})])]
+        (when (= :error k) (throw v)))
+      {:results (persistent! @results) :cheap @cheap})))
+
+(defn- mean-of [f results] (/ (transduce (map f) + 0.0 results) (count results)))
 
 (defn chain-vs-exact
-  "{case {marginal [chain exact]}}: MH chains on the tracked model against
-  exact enumeration of the savepoint model."
+  "{case {:marginals {marginal [chain exact]} :cheap [n n]}}: two MH chains
+  on each tracked model against exact enumeration of its savepoint model,
+  with the number of accepted cheap moves of each chain."
   [iterations]
   (into {}
         (for [[case keyed-model flat-model] chain-cases]
           (let [exact (b/run-infer 50 #(infer/infer flat-model {:method :enumerate}))
-                chain (run-long 51 #(infer/infer keyed-model {:method :mh :iterations iterations
-                                                              :chains 2 :burn 1000}))]
-            [case (into {} (for [[label f] (marginals case)]
-                             [label [(:mean (d/summary chain f)) (:mean (d/summary exact f))]]))]))))
+                chains [(chain keyed-model 51 iterations 1000) (chain keyed-model 52 iterations 1000)]
+                results (into [] (mapcat :results) chains)]
+            [case {:cheap (mapv :cheap chains)
+                   :marginals (into {} (for [[label f] (marginals case)]
+                                         [label [(mean-of f results) (:mean (d/summary exact f))]]))}]))))
 
-(deftest mh-chains-recover-every-latent-marginal
-  (doseq [[case rows] (chain-vs-exact 120000)
-          [label [chain exact]] rows]
-    (is (< (Math/abs (- chain exact)) 0.012) (str case " " label ": chain " chain " exact " exact))))
+(deftest ^:slow mh-chains-recover-every-latent-marginal
+  ;; ^:slow: about four minutes; the default run (and CI) includes it,
+  ;; `-e :slow` leaves it out locally
+  (doseq [[case {:keys [cheap marginals]}] (chain-vs-exact 120000)]
+    (println "tracked chains" case "accepted cheap moves per chain" cheap)
+    (testing (name case)
+      ;; the chains must have moved by re-running items, not only by replays
+      ;; (a policy-admits? regression would still match the exact values)
+      (is (every? #(< 10000 %) cheap) (str case " accepted cheap moves per chain: " cheap))
+      (doseq [[label [chain exact]] marginals]
+        (is (< (Math/abs (- chain exact)) 0.012) (str case " " label ": chain " chain " exact " exact))))))
