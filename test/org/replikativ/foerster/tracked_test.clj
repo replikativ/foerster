@@ -18,8 +18,7 @@
             [org.replikativ.foerster.tracked :as tracked :refer [tracked tracked-model]]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.spindel.v2.core :as v2 :refer [task]]
-            [org.replikativ.spindel.v2.savepoint :as sp]
-            [org.replikativ.spindel.v2.trace :as trace]))
+            [org.replikativ.spindel.v2.savepoint :as sp]))
 
 (use-fixtures :once (fn [f]
                       (reset! tracked/check-repeat-safety true)
@@ -47,7 +46,7 @@
          (v2/release-world! root#)))))
 
 (defn- run [session model policy]
-  (await-cps (trace/run session model policy {:anchor? itrace/anchor?})))
+  (await-cps (itrace/run session model policy {:anchor? itrace/anchor?})))
 
 (defn- fresh
   "What the model computes run from scratch under `policy`."
@@ -61,12 +60,11 @@
 
 (defn- set-move [a v]
   (itrace/policy {:keep? true
-                  :draw (fn [sp _] (when (= a (:savepoint/address sp)) {:value v :symmetric? true}))}))
+                  :draw (itrace/targeted #{a} (fn [_ _] {:value v :symmetric? true}))}))
 
 (defn- flip-move [a]
   (itrace/policy {:keep? true
-                  :draw (fn [sp old] (when (= a (:savepoint/address sp))
-                                       {:value (not (:value old)) :symmetric? true}))}))
+                  :draw (itrace/targeted #{a} (fn [_ old] {:value (not (:value old)) :symmetric? true}))}))
 
 (defn- move [t a policy & [opts]]
   (await-cps (itrace/reexecute t #{a} policy (merge {:seed [::move a]} opts))))
@@ -238,7 +236,8 @@
           back (move on a (set-move a false))
           expected (fn [t] (transduce (comp (filter (comp :observed? :note)) (map (comp :log-prob :note))) + 0.0
                                       (itrace/entries t)))]
-      (is (every? cheap? [off on back]))
+      (is (every? cheap? [off on]) "into -Inf: cheap")
+      (is (not (cheap? back)) "out of -Inf: a replay, which rejects every move from there")
       (is (close? (expected off) (itrace/log-weight off)))
       (is (= ##-Inf (itrace/log-weight on)))
       (is (close? (itrace/log-weight off) (itrace/log-weight back)) "the -Inf left without NaN")
@@ -423,3 +422,231 @@
       (is (<= (:depth (tracked/ledger (:trace/world final)) 0) itrace/rebuild-every))
       (is (< 2000 @cheap-steps) "most accepted traces come from cheap moves")
       (is (< late (* 3 early)) (str "late " late " ns vs early " early " ns")))))
+
+;; -----------------------------------------------------------------------------
+;; Review fixes: structure, single steps, the controller, chains vs exact
+;; -----------------------------------------------------------------------------
+
+(defn- cond-keyed
+  "A keyed form under a branch: b moved false → true → false re-runs the
+  root without reaching it."
+  []
+  (tracked-model []
+                 (let [b (sample (dist/flip 0.5) :id :b)]
+                   (if b
+                     {:b true
+                      :zs (tracked/keyed [i (range 3) :key identity]
+                                         (let [z (sample (dist/flip 0.5) :id [:z i])]
+                                           (observe (dist/normal (if z 1.0 -1.0) 1.0) 0.7 :id [:x i])
+                                           z))}
+                     (do (factor (* 3 (Math/log 0.3)))
+                         {:b false :zs nil})))))
+
+(defn- cond-flat []
+  (task
+   (let [b (sample (dist/flip 0.5) :id :b)]
+     (if b
+       (loop [i 0 zs []]
+         (if (< i 3)
+           (let [z (sample (dist/flip 0.5) :id [:z i])]
+             (observe (dist/normal (if z 1.0 -1.0) 1.0) 0.7 :id [:x i])
+             (recur (inc i) (conj zs z)))
+           {:b true :zs zs}))
+       (do (factor (* 3 (Math/log 0.3)))
+           {:b false :zs nil})))))
+
+(deftest a-keyed-form-a-re-run-does-not-reach-is-replayed
+  (random/set-seed! 14)
+  (with-session [s]
+    (let [t0 (run s cond-keyed (itrace/policy))
+          on (if (get-in t0 [:trace/entries :b :value]) t0 (move t0 :b (set-move :b true)))
+          off (move on :b (set-move :b false))
+          off-r (move on :b (set-move :b false) {::itrace/replay? true})]
+      (is (not (cheap? off)) "the root no longer reached its keyed form: replayed")
+      (is (same-entries? off off-r))
+      (is (not (contains? (:trace/entries off) [:z 0])))
+      (is (close? (itrace/log-weight off) (itrace/log-weight off-r)))
+      (testing "back on, then a move of an item: no stale computation is re-run"
+        (let [on' (move off :b (set-move :b true))
+              a [:z 1]
+              v (not (get-in on' [:trace/entries a :value]))
+              z (move on' a (set-move a v))
+              z-r (move on' a (set-move a v) {::itrace/replay? true})]
+          (is (cheap? z))
+          (is (= v (get-in z [:trace/entries a :value])))
+          (is (contains? (::itrace/changed z) a))
+          (is (same-entries? z z-r))
+          (is (= (:trace/result z) (:trace/result z-r)))
+          (is (close? (itrace/mh-log-ratio on' z (constantly 0.0) nil nil (::itrace/changed z))
+                      (itrace/mh-log-ratio on' z-r (constantly 0.0) (::itrace/restart z-r)))))))))
+
+(defn- support-shift
+  "v's support depends on z: flipping z leaves the kept v outside it."
+  []
+  (tracked-model []
+                 (tracked/keyed [i (range 3) :key identity]
+                                (let [z (sample (dist/flip 0.5) :id [:z i])
+                                      v (sample (if z (dist/uniform 0.0 1.0) (dist/uniform 2.0 3.0)) :id [:v i])]
+                                  (observe (dist/normal v 1.0) 1.5 :id [:y i])
+                                  z))))
+
+(defn- both-ways [t a policy]
+  [(move t a policy) (move t a policy {::itrace/replay? true})])
+
+(defn- same-step? [t [cheap replayed]]
+  (let [score (itrace/tempered-score 1.0)]
+    (and (cheap? cheap)
+         (not (cheap? replayed))
+         (same-entries? cheap replayed)
+         (= (:trace/result cheap) (:trace/result replayed))
+         (close? (itrace/log-weight cheap) (itrace/log-weight replayed))
+         (close? (itrace/mh-log-ratio t cheap (constantly 0.0) nil score (::itrace/changed cheap))
+                 (itrace/mh-log-ratio t replayed (constantly 0.0) (::itrace/restart replayed) score)))))
+
+(deftest single-steps-match-the-replayed-steps
+  (testing "a draw from the prior (:log-proposal)"
+    (random/set-seed! 15)
+    (with-session [s]
+      (let [t (run s mixture (itrace/policy))
+            a [:z 3]
+            prior (itrace/policy {:keep? true :draw (itrace/targeted #{a} itrace/prior-draw)})
+            [c :as pair] (both-ways t a prior)]
+        (is (number? (get-in c [:trace/entries a :note :log-proposal])))
+        (is (same-step? t pair)))))
+  (testing "a kept value outside its new support is redrawn"
+    (random/set-seed! 16)
+    (with-session [s]
+      (let [t (run s support-shift (itrace/policy))
+            a [:z 1]
+            [c :as pair] (both-ways t a (flip-move a))]
+        (is (:redrawn? (get-in c [:trace/entries [:v 1] :note])))
+        (is (same-step? t pair)))))
+  (testing "constraints on tracked sites"
+    (random/set-seed! 17)
+    (with-session [s]
+      (let [t (run s mixture (itrace/policy {:constraints {[:z 0] true}}))
+            on-target (itrace/policy {:keep? true :constraints {[:z 0] true [:z 2] false}})
+            [c :as pair] (both-ways t [:z 2] on-target)]
+        (is (:constrained? (get-in c [:trace/entries [:z 2] :note])))
+        (is (:constrained? (get-in c [:trace/entries [:z 0] :note])))
+        (is (same-step? t pair))
+        (testing "a constraint that changes a site the move does not target replays"
+          (is (not (cheap? (move t [:z 2] (itrace/policy {:keep? true :constraints {[:z 0] false
+                                                                                    [:z 2] false}}))))))))))
+
+(deftest moves-a-replay-would-make-differently-replay
+  (random/set-seed! 18)
+  (with-session [s]
+    (let [t (run s mixture (itrace/policy))
+          a [:z 0]]
+      (testing "without :keep?"
+        (is (not (cheap? (move t a (itrace/policy {:draw (fn [sp _] (when (= a (:savepoint/address sp))
+                                                                      {:value true :symmetric? true}))}))))))
+      (testing "an option outside the allow-list"
+        (is (not (cheap? (move t a (itrace/policy {:keep? true :simulate-observed? true}))))))
+      (testing "a :draw not made by itrace/targeted"
+        (is (not (cheap? (move t a (itrace/policy {:keep? true
+                                                   :draw (fn [sp old] (when (#{[:z 0] [:z 1]} (:savepoint/address sp))
+                                                                        {:value (not (:value old)) :symmetric? true}))}))))))
+      (testing "a targeted :draw is cheap"
+        (is (cheap? (move t a (itrace/policy {:keep? true
+                                              :draw (itrace/targeted #{a} (fn [_ old] {:value (not (:value old))
+                                                                                       :symmetric? true}))}))))))))
+
+(deftest the-controller-is-the-policy-the-driver-runs-with
+  (let [seen (atom #{})
+        inner (itrace/policy)
+        wrapper (with-meta (fn [sp old]
+                             (when (= itrace/choose-site (:savepoint/site sp))
+                               (swap! seen conj (:savepoint/address sp)))
+                             (inner sp old))
+                  (meta inner))]
+    (random/set-seed! 19)
+    (with-session [s] (run s mixture wrapper))
+    (is (every? @seen (map #(vector :z %) (range (count points)))) "a run")
+    (reset! seen #{})
+    (b/run-infer 41 #(infer/infer mixture {:method :smc :particles 4 :policy wrapper}))
+    (is (contains? @seen [:z 0]) "SMC")
+    (testing "a wrapper's check applies to tracked sites"
+      (let [strict (with-meta (fn [sp old]
+                                (when (= [:z 2] (:savepoint/address sp))
+                                  (throw (ex-info "refused by the wrapper" {:type ::wrapper-refused})))
+                                (inner sp old))
+                     (meta inner))]
+        (with-session [s]
+          (is (caused-by? ::wrapper-refused (:trace/error (run s mixture strict)))))))))
+
+;; --- MH chains against exact enumeration -------------------------------------
+
+(def ^:private ys [0.8 -0.3 1.1])
+
+(defn- count-keyed []
+  (tracked-model []
+                 (let [k (sample (dist/uniform-discrete 1 4) :id :k)
+                       zs (tracked/keyed [i (range k) :key identity]
+                                         (let [z (sample (dist/flip 0.4) :id [:z i])]
+                                           (observe (dist/normal (if z 1.0 -1.0) 1.0) (nth ys i) :id [:x i])
+                                           z))]
+                   {:k k :zs zs})))
+
+(defn- count-flat []
+  (task
+   (let [k (sample (dist/uniform-discrete 1 4) :id :k)]
+     (loop [i 0 zs []]
+       (if (< i k)
+         (let [z (sample (dist/flip 0.4) :id [:z i])]
+           (observe (dist/normal (if z 1.0 -1.0) 1.0) (nth ys i) :id [:x i])
+           (recur (inc i) (conj zs z)))
+         {:k k :zs zs})))))
+
+(defn- branch-keyed []
+  (tracked-model []
+                 (tracked/keyed [i (range 3) :key identity]
+                                (let [z (sample (dist/flip 0.5) :id [:z i])
+                                      v (if z (sample (dist/flip 0.3) :id [:a i]) (sample (dist/flip 0.7) :id [:c i]))]
+                                  (observe (dist/normal (cond (and z v) 2.0 z 1.0 v -1.0 :else 0.0) 1.0) (nth ys i) :id [:y i])
+                                  [z v]))))
+
+(defn- branch-flat []
+  (task
+   (loop [i 0 out []]
+     (if (< i 3)
+       (let [z (sample (dist/flip 0.5) :id [:z i])
+             v (if z (sample (dist/flip 0.3) :id [:a i]) (sample (dist/flip 0.7) :id [:c i]))]
+         (observe (dist/normal (cond (and z v) 2.0 z 1.0 v -1.0 :else 0.0) 1.0) (nth ys i) :id [:y i])
+         (recur (inc i) (conj out [z v])))
+       out))))
+
+(defn- indicator [f] (fn [r] (if (f r) 1.0 0.0)))
+
+(def ^:private marginals
+  {:cond (into [[:b (indicator :b)]]
+               (for [i (range 3)] [[:z i] (indicator #(and (:b %) (nth (:zs %) i)))]))
+   :count (into (vec (for [k (range 1 4)] [[:k k] (indicator #(= k (:k %)))]))
+                (for [i (range 3)] [[:z i] (indicator #(and (< i (:k %)) (nth (:zs %) i)))]))
+   :branch (vec (for [i (range 3) [label f] [[:z (fn [[z _]] z)]
+                                             [:a (fn [[z v]] (and z v))]
+                                             [:c (fn [[z v]] (and (not z) v))]]]
+                  [[label i] (indicator #(f (nth % i)))]))})
+
+(def ^:private chain-cases
+  [[:cond cond-keyed cond-flat]
+   [:count count-keyed count-flat]
+   [:branch branch-keyed branch-flat]])
+
+(defn chain-vs-exact
+  "{case {marginal [chain exact]}}: MH chains on the tracked model against
+  exact enumeration of the savepoint model."
+  [iterations]
+  (into {}
+        (for [[case keyed-model flat-model] chain-cases]
+          (let [exact (b/run-infer 50 #(infer/infer flat-model {:method :enumerate}))
+                chain (b/run-infer 51 #(infer/infer keyed-model {:method :mh :iterations iterations
+                                                                 :chains 2 :burn 1000}))]
+            [case (into {} (for [[label f] (marginals case)]
+                             [label [(:mean (d/summary chain f)) (:mean (d/summary exact f))]]))]))))
+
+(deftest mh-chains-recover-every-latent-marginal
+  (doseq [[case rows] (chain-vs-exact 120000)
+          [label [chain exact]] rows]
+    (is (< (Math/abs (- chain exact)) 0.012) (str case " " label ": chain " chain " exact " exact))))
