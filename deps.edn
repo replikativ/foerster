@@ -23,7 +23,10 @@
         ;; (0.1.201 retired a world mid-drain: do not use it.)
         ;; The single world runtime under its final namespaces
         ;; (org.replikativ.spindel.core, savepoint, trace, host).
-        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "041e3dbbb1014aa5b5daeef195f20870b3280d57"}
+        ;; fix/release-settles-waiters: a release reaches a session's end
+        ;; however close to it it lands, and an observe refused in its
+        ;; caller's own turn reaches the caller (a cancelled inference joins).
+        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "3ba326d12fe2f3af7842eb8c6447316245712ed4"}
         ;; seeds: generator states from content hashes (`foerster.random`)
         org.replikativ/hasch {:mvn/version "0.4.104"}
         org.replikativ/logging {:mvn/version "0.1.3"}}
@@ -92,6 +95,12 @@
   :telemetry-long {:extra-paths ["experiments"]
                    :jvm-opts ["-Xmx2g"]
                    :main-opts ["-m" "org.replikativ.foerster.reactive-telemetry-long"]}
+
+  ;; A background MH inference cancelled just after it starts must join:
+  ;; a stress probe under load, not part of the suite.
+  ;; `clojure -M:cancel-stress [attempts [join-timeout-ms]]`
+  :cancel-stress {:extra-paths ["experiments"]
+                  :main-opts ["-m" "org.replikativ.foerster.cancel-stress"]}
 
   :repl {:extra-deps {nrepl/nrepl {:mvn/version "1.1.2"}
                       cider/cider-nrepl {:mvn/version "0.49.3"}}}

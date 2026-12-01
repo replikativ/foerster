@@ -8,7 +8,8 @@
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.moves.kernel :as kernel]
             [org.replikativ.foerster.runtime.async :refer [await-op]]
-            [org.replikativ.spindel.core :as spindel :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]
+            [org.replikativ.spindel.savepoint :as sp]))
 
 (defn- released? [w]
   (try (spindel/get-in-world w [::probe]) false
@@ -111,3 +112,36 @@
           (Thread/sleep 700)
           (is (= at-rest @inner-starts) "the inner inference stopped too")))
       (finally (spindel/release-world! caller)))))
+
+(defn- cancel-between-end-and-delivery
+  "Starts `run` and cancels its task at the first end of a model run that
+  the savepoint layer is about to deliver, then lets the delivery go on
+  once that run's world is released: the cancellation lands after the run
+  returned and before its handler read its world. Returns whether the task
+  joined: its driver settled (the task itself is cancelled at once)."
+  [run policy]
+  (let [caller (spindel/world)
+        t (promise)
+        cancelled? (atom false)
+        dispatch @#'sp/dispatch-terminal!]
+    (try
+      (with-redefs-fn {#'sp/dispatch-terminal!
+                       (fn [s w hs site payload]
+                         (when (compare-and-set! cancelled? false true)
+                           (spindel/cancel-task! @t)
+                           (wait-until 5000 #(spindel/released? w)))
+                         (dispatch s w hs site payload))}
+        #(do (deliver t (binding [spindel/*world* caller]
+                          (task (await-op (run (model (atom 0)) {:world-policy policy})))))
+             (spindel/await-joined @t 10000 ::not-joined)))
+      (finally (spindel/release-world! caller)))))
+
+(deftest a-cancellation-between-a-run-end-and-its-delivery-settles
+  ;; the lifetime releases the run's world after its model returned and
+  ;; before the result was delivered: the driver still settles. One chain:
+  ;; with two, the other chain's failure would settle the driver.
+  (doseq [[method run] (sort-by key (assoc particle-methods
+                                           :mh-one-chain #(inference/kernel-infer %1 (kernel/single-site-mh-kernel 100000 {:samples :final}) 1 %2)))
+          policy [:fresh :fork]]
+    (testing (str method " " policy)
+      (is (true? (cancel-between-end-and-delivery run policy))))))
