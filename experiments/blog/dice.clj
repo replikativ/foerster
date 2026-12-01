@@ -6,16 +6,16 @@
          '[org.replikativ.foerster.effects :refer [sample observe factor]]
          '[org.replikativ.foerster.measure :as m]
          '[org.replikativ.foerster.weights :as weights]
-         '[org.replikativ.spindel.v2.core :as v2 :refer [task]])
+         '[org.replikativ.spindel.core :as spindel :refer [task]])
 (defn release!
   "Release `world`; it must complete within a minute."
   [world]
-  (v2/release-world! world)
-  (when-not (v2/await-complete world 60000 false)
+  (spindel/release-world! world)
+  (when-not (spindel/await-complete world 60000 false)
     (throw (ex-info "The world did not complete within a minute of its release" {}))))
 (defn posterior [make]
-  (let [world (v2/world)
-        ms (try (binding [v2/*world* world] (v2/value (infer/infer make {:method :enumerate})))
+  (let [world (spindel/world)
+        ms (try (binding [spindel/*world* world] (spindel/value (infer/infer make {:method :enumerate})))
                 (catch Throwable t
                   (try (release! world) (catch Throwable e (.addSuppressed t e)))
                   (throw t)))
