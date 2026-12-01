@@ -31,9 +31,9 @@
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.trace :as itrace]
-            [org.replikativ.spindel.v2.savepoint :as sp]
-            [org.replikativ.spindel.v2.core :as v2]
-            [org.replikativ.spindel.v2.trace :as trace]))
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.core :as spindel]
+            [org.replikativ.spindel.trace :as trace]))
 
 (def ^:private finite-ctors
   "Constructors of `foerster.dist` with finite support."
@@ -109,7 +109,7 @@
   (when (= itrace/choose-site (:savepoint/site s))
     (get (:enumerate plan) (:site (:savepoint/payload s)))))
 
-(defn- weight-of [world] (or (v2/get-in-world world [:inference :log-weight]) 0.0))
+(defn- weight-of [world] (or (spindel/get-in-world world [:inference :log-weight]) 0.0))
 
 (defn- decide!
   "Decide `s` under `policy`, recording it in its world's trace."
@@ -170,7 +170,7 @@
         ((async/now sp/fork s {:handlers (table i)})
          (fn [child]
            (try
-             (v2/update-in-world! (:savepoint/world child) [:inference :log-weight] (constantly 0.0))
+             (spindel/update-in-world! (:savepoint/world child) [:inference :log-weight] (constantly 0.0))
              ;; a constraint adds log p(z = k)
              (let [{:keys [value]} (decide! (itrace/policy (assoc (itrace/policy-options policy)
                                                                   :constraints {address (nth values i)}))

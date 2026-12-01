@@ -13,15 +13,15 @@
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]])
-  #?(:cljs (:require-macros [org.replikativ.spindel.v2.core :as v2 :refer [task]])))
+            [org.replikativ.spindel.core :as spindel :refer [task]])
+  #?(:cljs (:require-macros [org.replikativ.spindel.core :as spindel :refer [task]])))
 
 (defn- run-spin
   "Run `task` (a spin) in a fresh context; `check` gets its result."
   [task-fn check done]
-  (let [context (v2/world)
+  (let [context (spindel/world)
         finish (fn [outcome] (check outcome) (done))]
-    (binding [v2/*world* context]
+    (binding [spindel/*world* context]
       ((async/op-of (task-fn)) finish finish))))
 
 (defn- conjugate-model []

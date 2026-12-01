@@ -1,5 +1,5 @@
 (ns org.replikativ.foerster.program
-  "Programmable weighted inference using ordinary Spin control flow.
+  "Programmable weighted inference using ordinary task control flow.
   Targets share a representation and a fixed state space. Custom scores/proposals
   and invariant value transitions have explicit mathematical obligations; a
   result does not automatically certify an unbiased likelihood estimator."
@@ -18,8 +18,8 @@
             [org.replikativ.foerster.runtime.gfi :as gfi]
             [org.replikativ.foerster.runtime.canonical :as canonical]
             [org.replikativ.foerster.runtime.trace :as it]
-            [org.replikativ.spindel.v2.savepoint :as sp]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]))
 
 (defn- options! [opts allowed]
@@ -46,9 +46,9 @@
 (defn- unnested
   "The CPS operation `op`, resolving only after its own call has returned:
   a resolution `op` delivers synchronously, from deep inside its own stack
-  (a trace copy's `spindel.trace/update` does, from inside its fork), is
-  handed back to the caller's frame and delivered there, where the awaiting
-  spin's trampoline does not nest the next step in it. A resample of about
+  (a trace copy's `foerster.runtime.trace/copy-complete` does, from inside
+  its fork), is handed back to the caller's frame and delivered there, where
+  the awaiting task's trampoline does not nest the next step in it. A resample of about
   130 trace particles overflowed the stack without it, and the error, raised
   in a callback, was lost."
   [op]
@@ -61,7 +61,7 @@
           (if (= ::value k) (resolve v) (reject v)))))))
 
 (defn- sequential
-  "A spin running the operation `(f x)` for each of `xs`, one after another,
+  "A CPS operation running the operation `(f x)` for each of `xs`, one after another,
   resolving the vector of their values."
   [xs f]
   (pcps/async
@@ -183,7 +183,7 @@
   the target must then be used in a program `run` with `:world-policy
   :fork`, whose frozen fork of the caller it forks (`foerster.runtime.canonical`).
   Moves then reuse nothing incrementally (`foerster.runtime.trace/reexecute`).
-  Model effects obey the Spin discipline."
+  Model effects obey the task discipline."
   [model & [{:keys [beta executor label world-policy] :or {beta 0.0 world-policy :fresh} :as opts}]]
   (options! opts #{:beta :executor :label :world-policy})
   (when-not (#{:fresh :fork} world-policy)

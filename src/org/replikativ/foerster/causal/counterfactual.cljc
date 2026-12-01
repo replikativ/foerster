@@ -252,7 +252,7 @@
               (catch #?(:clj Throwable :cljs :default) e (fail [t] e)))))))
 
 (defn counterfactual
-  "Pairs of factual and counterfactual results of `model` (a spin, as for
+  "Pairs of factual and counterfactual results of `model` (a function creating a task, as for
   `foerster.runtime.gfi`) given `:evidence` ({address value},
   fixed in the factual world) and `:interventions` ({selector transform}, as
   for `foerster.runtime.trace/policy`), from `:particles` importance-weighted

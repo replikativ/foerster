@@ -21,8 +21,9 @@
         ;; 0.1.202: a released world gives back its state once quiescent,
         ;; so a long stream (smc/stream with :retain) runs in bounded memory.
         ;; (0.1.201 retired a world mid-drain: do not use it.)
-        ;; Engine v2: Z#66 lexical cleanup and §5.1 transition refusals.
-        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "787e501adf9a4288df80e6f71fdb8c0d6293e50e"}
+        ;; The single world runtime under its final namespaces
+        ;; (org.replikativ.spindel.core, savepoint, trace, host).
+        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "041e3dbbb1014aa5b5daeef195f20870b3280d57"}
         ;; seeds: generator states from content hashes (`foerster.random`)
         org.replikativ/hasch {:mvn/version "0.4.104"}
         org.replikativ/logging {:mvn/version "0.1.3"}}
@@ -34,10 +35,8 @@
          :jvm-opts ["-Dspindel.missing-state=throw"]
          :extra-deps {io.github.cognitect-labs/test-runner
                       {:git/tag "v0.5.1" :git/sha "dfb30dd"}}
-         ;; ^:engine-v2-gap tests state what the engine v2 port does not do yet
-         :main-opts ["-m" "cognitect.test-runner" "-e" ":engine-v2-gap"]
-         :exec-fn cognitect.test-runner.api/test
-         :exec-args {:excludes [:engine-v2-gap]}}
+         :main-opts ["-m" "cognitect.test-runner"]
+         :exec-fn cognitect.test-runner.api/test}
 
   :build {:deps {io.github.clojure/tools.build {:mvn/version "0.10.5"}
                  slipset/deps-deploy {:mvn/version "0.2.2"}
@@ -69,7 +68,7 @@
 
   ;; Bayesian-workflow environments for dvergr agents: tasks verified against
   ;; posteriordb reference posteriors. Not part of the suite or the jar.
-  ;; Dvergr's engine-v2 (rooms own worlds of this checkout's Spindel), with
+  ;; Dvergr's engine-v2 branch (rooms own worlds of this checkout's Spindel), with
   ;; this checkout's Foerster instead of the one it pins. Dvergr pins the
   ;; Yggdrasil storage fix 3664bf9 over Spindel's 0.3.52; stated here, so
   ;; the git and Maven coordinates do not compete.

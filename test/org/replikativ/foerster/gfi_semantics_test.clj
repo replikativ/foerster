@@ -10,7 +10,7 @@
             [org.replikativ.foerster.moves.involutive :as inv]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.effects :refer [sample observe]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.random :as random]))
 
@@ -23,11 +23,11 @@
       (if (= :ok (first outcome)) (second outcome) (throw (second outcome))))))
 
 (defmacro ^:private with-root [[root] & body]
-  `(let [~root (v2/world)]
+  `(let [~root (spindel/world)]
      (try
        ~@body
        (finally
-         (v2/release-world! ~root)))))
+         (spindel/release-world! ~root)))))
 
 (defn- lp [d v] (dist/logpdf d v))
 

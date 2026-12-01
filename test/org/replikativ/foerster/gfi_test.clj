@@ -1,14 +1,15 @@
 (ns org.replikativ.foerster.gfi-test
   "Gen's weight identities for `inference.gfi`, checked by hand on small
   models, and MH-by-selection against an analytic posterior."
-  (:require [org.replikativ.foerster.runtime.async :as async]
+  (:require [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
+            [org.replikativ.foerster.runtime.scope :as scope]
             [clojure.test :refer [deftest is testing]]
             [org.replikativ.foerster.runtime.gfi :as gfi]
             [org.replikativ.spindel.select :as sel]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.effects :refer [sample observe]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.random :as random]))
 
@@ -21,11 +22,11 @@
       (if (= :ok (first outcome)) (second outcome) (throw (second outcome))))))
 
 (defmacro ^:private with-root [[root] & body]
-  `(let [~root (v2/world)]
+  `(let [~root (spindel/world)]
      (try
        ~@body
        (finally
-         (v2/release-world! ~root)))))
+         (spindel/release-world! ~root)))))
 
 (defn- lp [dist v] (dist/logpdf dist v))
 
@@ -139,3 +140,57 @@
           outcome (try (await-cps (gfi/simulate model)) (catch Exception e e))]
       (is (= :org.replikativ.foerster.runtime.gfi/model-failed (:type (ex-data outcome))))
       (is (= "boom" (ex-message (ex-cause outcome)))))))
+
+(defn- outcomes
+  "What simulate, generate, assess and run-policy resolve for `model`, each
+  seeded, as plain values; `run` awaits a CPS operation."
+  [model run]
+  (let [t (run (gfi/simulate model {:seed [1 2]}))
+        g (run (gfi/generate model {:x 0.25} {:seed [3 4]}))
+        a (run (gfi/assess model {:x 0.5 :z 1.5}))
+        p (run (gfi/run-policy model (itrace/policy {:simulate-observed? true}) {:seed [5 6]}))]
+    (doseq [trace [t (:trace g) p]] (run (gfi/close! trace)))
+    {:simulate (itrace/choices t) :generate [(itrace/choices (:trace g)) (:weight g)]
+     :assess a :run-policy (itrace/choices p)}))
+
+(deftest operations-start-from-a-task-body
+  ;; the root world and session are made when the operation starts, as host
+  ;; code: a task body may call them and await-op the result
+  (with-root [root]
+    (let [model (fn [] (hierarchical root))
+          host (outcomes model await-cps)
+          body (binding [spindel/*world* root]
+                 (spindel/value
+                  (task (let [t (await-op (gfi/simulate model {:seed [1 2]}))
+                              g (await-op (gfi/generate model {:x 0.25} {:seed [3 4]}))
+                              a (await-op (gfi/assess model {:x 0.5 :z 1.5}))
+                              p (await-op (gfi/run-policy model (itrace/policy {:simulate-observed? true})
+                                                          {:seed [5 6]}))]
+                          (await-op (gfi/close! t))
+                          (await-op (gfi/close! (:trace g)))
+                          (await-op (gfi/close! p))
+                          {:simulate (itrace/choices t) :generate [(itrace/choices (:trace g)) (:weight g)]
+                           :assess a :run-policy (itrace/choices p)}))
+                  20000 ::timeout))]
+      (is (= host body)))))
+
+(deftest a-seeded-program-draws-the-session-seeds-where-it-calls
+  ;; the session's seed comes from the generator current at the call, not
+  ;; where the operation starts: operations made in one order and started in
+  ;; the other draw what they would have started in program order
+  (let [model (fn [] (hierarchical nil))
+        in-order (do (random/set-seed! 7)
+                     (let [a (await-cps (gfi/simulate model)) b (await-cps (gfi/simulate model))]
+                       (mapv #(do (await-cps (gfi/close! %)) (itrace/choices %)) [a b])))
+        reversed (do (random/set-seed! 7)
+                     (let [op-a (gfi/simulate model) op-b (gfi/simulate model)
+                           b (await-cps op-b) a (await-cps op-a)]
+                       (mapv #(do (await-cps (gfi/close! %)) (itrace/choices %)) [a b])))]
+    (is (= in-order reversed))
+    (is (not= (first in-order) (second in-order)))))
+
+(deftest failing-to-make-the-run-rejects
+  (let [closed (doto (scope/create) (swap! assoc :phase :closed))
+        op (gfi/simulate (fn [] (hierarchical nil)) {:inference-scope closed})
+        outcome (try (await-cps op) (catch Exception e e))]
+    (is (= ::scope/closed (:type (ex-data outcome))))))

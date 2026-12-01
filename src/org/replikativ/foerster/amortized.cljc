@@ -13,9 +13,9 @@
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.trace :as trace]
-            [org.replikativ.spindel.v2.core :as v2]
+            [org.replikativ.spindel.core :as spindel]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]])
-  #?(:cljs (:require-macros [org.replikativ.spindel.v2.core :as v2]
+  #?(:cljs (:require-macros [org.replikativ.spindel.core :as spindel]
                             [org.replikativ.foerster.runtime.async :as async :refer [await-op]])))
 
 (defn- finite? [x] (and (number? x) (< ##-Inf x ##Inf)))
@@ -123,7 +123,7 @@
       (update :schema #(mapv (fn [v] (if (:encoder v) (update v :encoder dissoc :encode) v)) %))))
 
 (defn task
-  "Declare a zero-argument simulator factory returning a spin with a map result.
+  "Declare a zero-argument simulator factory returning a task with a map result.
   :schema is an ordered vector of {:name :role :type :shape ...} descriptors.
   :conditionings declares supported sets of observed names; :input variables
   are always known. Missing observations remain latent, NOT nonexistent.
@@ -224,7 +224,7 @@
         :else (base sp old)))))
 
 (defn examples
-  "A spin generating n independent prior simulator rows through GFI. Sessions
+  "A CPS operation generating n independent prior simulator rows through GFI. Sessions
   close on success and failure. Observe-site generation must be opted into;
   factors require an explicit normalized joint-data provider instead."
   [task n & [{:keys [seed] :or {seed 1}}]]
@@ -260,9 +260,9 @@
   (measure-stats [_ f] (assoc (m/measure-stats (m/empirical particles) f) :type :amortized)))
 
 (defn artifact
-  "Bind a task to a backend payload. Backend :sample returns a spin yielding
+  "Bind a task to a backend payload. Backend :sample returns a task or CPS operation yielding
   n full encoded rows; :freeze and :thaw convert payload to/from data.
-  :train returns a spin yielding a payload. These are optional backend APIs;
+  :train returns a task or CPS operation yielding a payload. These are optional backend APIs;
   sampling never implies a usable proposal density."
   [task backend payload & [validation]]
   (when-not (and (some? (:id backend)) (fn? (:sample backend)))
@@ -287,12 +287,12 @@
                      (and (:freeze backend) (:thaw backend)) (conj :checkpoint))}))
 
 (defn validate
-  "Run an application-defined posterior validator (artifact -> spin/report).
+  "Run an application-defined posterior validator (artifact -> task or CPS operation resolving a report).
   It must return {:scope :posterior :passed? boolean ...}. Passing applies only
   to the checks declared by that validator, not every possible observation."
   [fitted validator]
   (pcps/async
-   (let [report (pcps/await (async/op-of (async/with-world (v2/current-world) #(validator fitted))))]
+   (let [report (pcps/await (async/op-of (async/with-world (spindel/current-world) #(validator fitted))))]
      (when-not (and (= :posterior (:scope report)) (boolean? (:passed? report)))
        (fail "Posterior validator must declare its scope and boolean :passed?" {}))
      (artifact (:task fitted) (:backend fitted) (:payload fitted) report))))
@@ -306,7 +306,7 @@
   (when-not (fn? (:train backend)) (fail "Backend has no training capability" {}))
   (when-not (nat-int? validation-simulations) (fail "Validation simulation count must be nonnegative" {}))
   (pcps/async
-   (let [caller (v2/current-world)
+   (let [caller (spindel/current-world)
          rows (or examples (pcps/await (async/op-of (org.replikativ.foerster.amortized/examples task simulations {:seed seed}))))
          encoded (mapv #(encode-row task %) rows)
          held-out (or validation-examples
@@ -336,7 +336,7 @@
                   options {:resume (:payload fitted)}))))
 
 (defn infer
-  "Return a spin resolving an ApproximateMeasure over target maps. :targets
+  "Return a CPS operation resolving an ApproximateMeasure over target maps. :targets
   projects samples of the trained joint, without pretending to skip neural
   computation. Equal weights are not an accuracy certificate; evidence and
   proposal densities are not estimated. Diagnostics retain this distinction."
@@ -351,7 +351,7 @@
     (when-not (and (pos-int? draws) (seq targets) (set/subset? (set targets) (set all-targets)))
       (fail "Request a positive draw count and declared targets" {:draws draws :targets targets}))
     (pcps/async
-     (let [rows (pcps/await (async/op-of (async/with-world (v2/current-world) #((:sample backend) payload request {:draws draws :seed seed}))))]
+     (let [rows (pcps/await (async/op-of (async/with-world (spindel/current-world) #((:sample backend) payload request {:draws draws :seed seed}))))]
        (when-not (= draws (count rows)) (fail "Backend returned the wrong draw count" {:expected draws :actual (count rows)}))
        (->ApproximateMeasure
         (mapv (fn [row]
@@ -385,7 +385,7 @@
            (recur (rest remaining) (inc i) (conj out (assoc a :weight weight)))) out)))))
 
 (defn worlds
-  "A spin replaying declared causal worlds using approximate abductions."
+  "A CPS operation replaying declared causal worlds using approximate abductions."
   [artifact posterior evidence specs]
   (pcps/async
    (when-not (get-in artifact [:task :model]) (fail "Task needs a causal replay model" {}))
@@ -394,7 +394,7 @@
                                         {:abductions abductions :worlds specs}))))))
 
 (defn predictive
-  "A spin generating forward rollouts from learned posterior draws. model-fn
+  "A CPS operation generating forward rollouts from learned posterior draws. model-fn
   receives a target map and returns a simulator task, explicitly binding the
   parameters/state used by the rollout. Observations draw fresh; no posterior
   noise is reused. This supports action evaluation, not retrospective worlds."

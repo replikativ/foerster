@@ -9,7 +9,7 @@
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.runtime.gfi :as gfi]
             [org.replikativ.foerster.runtime.trace :as itrace]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]))
 
 (defn query
@@ -52,7 +52,7 @@
   as `foerster.runtime.trace/policy` takes them) sets sites by the do-operator
   first — a scenario under the posterior.
 
-  Returns a spin resolving a vector of {:value v :observations {address x}}:
+  Returns a CPS operation resolving a vector of {:value v :observations {address x}}:
   the program's value and what each observed site drew."
   [model measure n & [{:keys [interventions]}]]
   (pcps/async

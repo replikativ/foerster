@@ -11,7 +11,7 @@
             [org.replikativ.foerster.inference.tempering :as tp]
             [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.runtime.execution :as executor]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 ;; μ ~ N(0,1), y_i ~ N(μ,1): μ | y ~ N(Σy/(n+1), 1/(n+1)), and the evidence
 ;; in closed form
@@ -72,7 +72,7 @@
     (is (= (run) (run)))))
 
 (deftest options-are-checked
-  (let [root (v2/world)
+  (let [root (spindel/world)
         model bimodal
         refusal (fn [f] (try (f) nil (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))]
     (is (= ::tp/invalid-waste-free (refusal #(tp/tempered model 10 {:waste-free 3}))))

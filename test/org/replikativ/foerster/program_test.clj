@@ -8,12 +8,12 @@
             [org.replikativ.foerster.effects :refer [sample observe]]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.runtime.trace-owner :as owner]
-            [org.replikativ.spindel.v2.savepoint :as sp]
+            [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- run [make]
-  (binding [v2/*world* (v2/world)]
+  (binding [spindel/*world* (spindel/world)]
     (let [p (promise)]
       ((async/op-of (make)) #(deliver p [:ok %]) #(deliver p [:error %]))
       (let [[status result :as outcome] (deref p 30000 [::timeout nil])]

@@ -17,7 +17,7 @@
             [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.effects :refer [sample observe]]
             [org.replikativ.foerster.runtime.execution :as executor]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.dist :as dist]))
 
 (defn- model []
@@ -119,7 +119,7 @@
   `seed`; with `interleave?` a process draw precedes every move."
   [seed n step interleave?]
   (random/set-seed! seed)
-  (let [root (v2/world)
+  (let [root (spindel/world)
         model named-model]
     (loop [t (await-cps (gfi/simulate model)) i 0 xs []]
       (if (= i n)
@@ -145,7 +145,7 @@
 (deftest abduction-draws-from-the-factual-world
   (let [noise (fn [interleave?]
                 (random/set-seed! 9)
-                (let [root (v2/world)
+                (let [root (spindel/world)
                       model (fn [] (task (sample (dist/flip 0.3) :id :c)))
                       t (await-cps (gfi/simulate model))]
                   (when interleave? (random/uniform01))

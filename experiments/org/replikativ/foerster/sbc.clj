@@ -17,7 +17,7 @@
             [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.effects :refer [sample]]
-            [org.replikativ.spindel.v2.core :refer [task]])
+            [org.replikativ.spindel.core :refer [task]])
   (:import [org.apache.commons.math3.distribution ChiSquaredDistribution]))
 
 (def ^:private alpha 0.01)

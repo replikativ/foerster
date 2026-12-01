@@ -16,8 +16,8 @@
             [org.replikativ.foerster.inference.worlds :refer [check-options! particle-options smc-options
                                                               on-savepoints? on-savepoints particles]]
             [org.replikativ.foerster.runtime.canonical :refer [share balance-op frozen-source with-frozen-caller]]
-            [org.replikativ.spindel.v2.savepoint :as sp]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
             [replikativ.logging :as log]))
 
@@ -40,7 +40,7 @@
           `:authority`, `:grant`) and SMC's (`:resampling`, `:genealogy?`,
           and in fresh worlds `:anchors`, `:rejuvenate`, `:smcp3`)
 
-  Returns: Spin<EmpiricalMeasure>"
+  Returns: a CPS operation resolving the EmpiricalMeasure"
   [model-task num-particles num-iterations & [opts]]
   (check-options! opts (into particle-options smc-options))
   (if (on-savepoints? opts)
@@ -62,8 +62,8 @@
           resample-move inside each sweep, the retained particle included
           (`foerster.inference.smc/smc`; :fresh only)
 
-  Returns: Spin<EmpiricalMeasure> of every sweep's particles, each sweep
-  normalized to total weight one."
+  Returns: a CPS operation resolving the EmpiricalMeasure of every sweep's
+  particles, each sweep normalized to total weight one."
   [model-task num-particles num-iterations & [opts]]
   (check-options! opts (into particle-options #{:anchors :rejuvenate}))
   (if (on-savepoints? opts)
@@ -133,7 +133,7 @@
      retained-trace - Retained trace for CSMC (nil for plain SMC)
      opts - Inference options
 
-   Returns: Spin<Measure>"
+   Returns: a CPS operation resolving the Measure"
   [model-task num-particles retained-trace opts]
   (cond
     ;; SMC sweep (no retained trace)
@@ -157,17 +157,17 @@
      retained-traces - Vector of retained traces (nil for SMC, trace for CSMC)
      opts - Inference options
 
-   Returns: Spin<Vector<Measure>> - A spin that completes with all sweep measures"
+   Returns: a CPS operation resolving the vector of all sweep measures"
   [model-task num-particles retained-traces opts]
-  ;; Create individual sweep spins for each node
+  ;; Create individual sweep operations for each node
   ;; each node's seed derives from the sweep's (`:seed`) and its index, so
   ;; the nodes do not depend on the order in which they run
-  (let [sweep-spins (vec (map-indexed (fn [i retained-trace]
-                                        (run-sweep model-task num-particles retained-trace
-                                                   (assoc opts :seed (sp/derive-seed (:seed opts) ::core/node i))))
-                                      retained-traces))]
+  (let [sweeps (vec (map-indexed (fn [i retained-trace]
+                                   (run-sweep model-task num-particles retained-trace
+                                              (assoc opts :seed (sp/derive-seed (:seed opts) ::core/node i))))
+                                 retained-traces))]
     ;; Use parallel combinator to run all sweeps concurrently
-    (let [hs (vec sweep-spins)] (execution/parallel nil (count hs) (fn [i res rej] ((async/op-of (nth hs i)) res rej))))))
+    (let [hs (vec sweeps)] (execution/parallel nil (count hs) (fn [i res rej] ((async/op-of (nth hs i)) res rej))))))
 
 (declare ipmcmc)
 
@@ -192,7 +192,7 @@
    3. Output: Weighted samples from all nodes with Rao-Blackwellized weights
 
    Args:
-     model-task - Spin representing probabilistic program
+     model-task - a function creating the program's task
      num-particles - Number of particles per sweep (per node)
      num-iterations - Number of IPMCMC iterations
      opts - Optional map with:
@@ -209,7 +209,7 @@
    2016, §3; Anglican's ipmcmc.clj runs both node types alike). An
    ESS-adaptive free node would not be, so `:resample-threshold` is refused.
 
-   Returns: Spin<EmpiricalMeasure>
+   Returns: a CPS operation resolving the EmpiricalMeasure
 
    Reference:
      Rainforth et al., 'Interacting Particle Markov Chain Monte Carlo', ICML 2016"
@@ -296,8 +296,8 @@
   particle's future on the retained values. Improves mixing on state-space
   models; costs a forward re-run per particle per barrier.
 
-  Returns: Spin<EmpiricalMeasure> of every sweep's particles, each sweep
-  normalized to total weight one."
+  Returns: a CPS operation resolving the EmpiricalMeasure of every sweep's
+  particles, each sweep normalized to total weight one."
   [model-task num-particles num-iterations & [opts]]
   (check-options! opts particle-options)
   (if (on-savepoints? opts)

@@ -6,12 +6,12 @@
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.program :as program]
             [org.replikativ.foerster.runtime.async :refer [await-op]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (deftest a-custom-program-returns-a-queryable-measure-directly
-  (let [root (v2/world)]
+  (let [root (spindel/world)]
     (try
-      (binding [v2/*world* root]
+      (binding [spindel/*world* root]
         (let [prior (d/categorical {2.0 1.0})
               target (program/value-target #(d/logpdf prior %) #(d/draw prior) #(d/logpdf prior %))
               result (promise)]
@@ -27,4 +27,4 @@
               (is (nil? (:measure measure)) "the standard result is the measure itself")
               (is (= 4 (count (m/get-particles measure))))
               (is (= 2.0 (:mean (infer/query measure identity))))))))
-      (finally (v2/release-world! root)))))
+      (finally (spindel/release-world! root)))))

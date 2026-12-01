@@ -10,7 +10,7 @@
          '[org.replikativ.foerster.effects :refer [sample observe]]
          '[org.replikativ.foerster.measure :as m]
          '[org.replikativ.foerster.random :as random]
-         '[org.replikativ.spindel.v2.core :as v2 :refer [task]])
+         '[org.replikativ.spindel.core :as spindel :refer [task]])
 
 (def dir "experiments/comparison/")
 (def W (read-string (slurp (str dir "data/workloads.edn"))))
@@ -19,11 +19,11 @@
   complete within a minute. A failure of `f` is rethrown, with a failed
   release attached to it as suppressed."
   [f]
-  (let [world (v2/world)
-        release! #(do (v2/release-world! world)
-                      (when-not (v2/await-complete world 60000 false)
+  (let [world (spindel/world)
+        release! #(do (spindel/release-world! world)
+                      (when-not (spindel/await-complete world 60000 false)
                         (throw (ex-info "The world did not complete within a minute of its release" {}))))
-        r (try (binding [v2/*world* world] (f))
+        r (try (binding [spindel/*world* world] (f))
                (catch Throwable t
                  (try (release!) (catch Throwable e (.addSuppressed t e)))
                  (throw t)))]
@@ -32,10 +32,10 @@
 
 (defn timed-value
   "[v s]: the value `v` of the task `(make)` and the seconds from its
-  creation until `v2/value` returned."
+  creation until `spindel/value` returned."
   [make]
   (let [t0 (System/nanoTime)
-        v (v2/value (make))]
+        v (spindel/value (make))]
     [v (/ (- (System/nanoTime) t0) 1e9)]))
 
 (defn run*

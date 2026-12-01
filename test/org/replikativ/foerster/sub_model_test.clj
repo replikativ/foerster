@@ -7,7 +7,7 @@
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.async :refer [await-op]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- prior []
   (task (sample (dist/normal 0.0 1.0) :id :mu)))
@@ -19,9 +19,9 @@
      mu)))
 
 (defn- posterior-mean [run]
-  (let [world (v2/world)
-        result (binding [v2/*world* world]
-                 (v2/value (run) 60000 ::timed-out))]
+  (let [world (spindel/world)
+        result (binding [spindel/*world* world]
+                 (spindel/value (run) 60000 ::timed-out))]
     (is (not= ::timed-out result) "inference finished")
     (when-not (= ::timed-out result)
       (:mean (infer/query result identity)))))

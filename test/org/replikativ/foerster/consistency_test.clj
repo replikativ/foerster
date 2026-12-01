@@ -11,7 +11,7 @@
             [org.replikativ.foerster.inference.smc2 :as smc2]
             [org.replikativ.foerster.proposal :as proposal]
             [org.replikativ.foerster.runtime.trace :as itrace]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- line []
   (task (let [mu (sample (dist/normal 0.0 1.0) :id :mu)]

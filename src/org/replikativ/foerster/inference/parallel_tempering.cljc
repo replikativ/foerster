@@ -27,7 +27,7 @@
             [org.replikativ.foerster.population.theta :as pop]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.trace :as itrace]
-            [org.replikativ.spindel.v2.savepoint :as sp]))
+            [org.replikativ.spindel.savepoint :as sp]))
 
 (def ^:private target-acceptance 0.234)
 
@@ -161,7 +161,7 @@
                  (:replicas st) (:labels st)))))))
 
 (defn parallel-tempering
-  "Non-reversible parallel tempering of `model` (a spin) that is one block
+  "Non-reversible parallel tempering of `model` (a function creating a task) that is one block
   with a `:sample` and `:sample-log-density` (the reference). Options:
 
     :chains   N + 1, the number of temperatures (default 10; about twice the

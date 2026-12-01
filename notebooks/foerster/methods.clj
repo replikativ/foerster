@@ -28,7 +28,7 @@
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.inference.scmc :as scmc]
             [org.replikativ.foerster.proposal :as proposal]
-            [org.replikativ.spindel.v2.core :refer [task]]
+            [org.replikativ.spindel.core :refer [task]]
             [org.replikativ.foerster.runtime.async :refer [await-op]]
             [scicloj.kindly.v4.kind :as kind]))
 

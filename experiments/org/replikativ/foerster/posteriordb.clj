@@ -50,7 +50,7 @@
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [sample]]
             [org.replikativ.foerster.inference.optimize :as optimize]
-            [org.replikativ.spindel.v2.core :refer [task]]))
+            [org.replikativ.spindel.core :refer [task]]))
 
 (def commit "91027f9cdd13b7e76283fec3f2898f59d4b83ec4")
 (def mean-tolerance 0.2)

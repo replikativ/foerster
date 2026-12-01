@@ -4,7 +4,7 @@
   (:refer-clojure :exclude [await])
   (:require [is.simm.partial-cps.async :as pcps]
             [org.replikativ.foerster.runtime.lifetime :as lt]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]])
   #?(:cljs (:require-macros [is.simm.partial-cps.async :as pcps])))
 
@@ -36,7 +36,7 @@
     resource))
 
 (defn- release-resources [releases]
-  ;; Partial-CPS supplies a stack-safe trampoline without allocating a Spin
+  ;; Partial-CPS supplies a stack-safe trampoline without allocating a spindel
   ;; world for each resource. Downstream callback execution is not inside a
   ;; manual try/catch that could mistake stack overflow for a release failure.
   (pcps/async
@@ -81,7 +81,7 @@
           (and (= :closing (:phase after)) (zero? (:acquiring after))) (ready!))))))
 
 (defn run
-  "A host CPS operation executing (body scope), which returns a v2 handle or
+  "A host CPS operation executing (body scope), which returns a spindel handle or
   a CPS operation. This operation settles after releasing its resources,
   including when the body reports cancellation. A task waiting on it can
   publish cancellation while release is still in progress."

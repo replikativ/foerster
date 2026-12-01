@@ -31,14 +31,14 @@
             [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.tracked :as tracked]
-            [org.replikativ.spindel.v2.savepoint :as sp]
-            [org.replikativ.spindel.v2.core :as v2]
-            [org.replikativ.spindel.v2.trace :as trace]
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.core :as spindel]
+            [org.replikativ.spindel.trace :as trace]
             [replikativ.logging :as log]))
 
-(defn- weight-of [world] (or (v2/get-in-world world [:inference :log-weight]) 0.0))
-(defn- multiplicity [world] (or (v2/get-in-world world [:inference :multiplicity]) 1.0))
-(defn- stage-of [world] (or (v2/get-in-world world [:inference :barriers]) 0))
+(defn- weight-of [world] (or (spindel/get-in-world world [:inference :log-weight]) 0.0))
+(defn- multiplicity [world] (or (spindel/get-in-world world [:inference :multiplicity]) 1.0))
+(defn- stage-of [world] (or (spindel/get-in-world world [:inference :barriers]) 0))
 
 (defn- forks
   "Fork `sp` `k` times; resolves the children."
@@ -57,7 +57,7 @@
            (fn [e] (when (compare-and-set! failed? false true) (reject e)))))))))
 
 (defn cascade
-  "The particle cascade of `model` (a spin) with `n` initial particles.
+  "The particle cascade of `model` (a function creating a task) with `n` initial particles.
   Options:
 
     :cap      the most particles alive at once (default 4·n); copies beyond
@@ -182,12 +182,12 @@
                                                                (update :collapsed + (- extra forked))))))
                             forked (- (:alive after) (:alive before))
                             collapsed (- extra forked)]
-                        (v2/update-in-world! world [:inference :log-weight] (constantly log-weight))
+                        (spindel/update-in-world! world [:inference :log-weight] (constantly log-weight))
                         ((forks sp forked)
                          (fn [children]
                            ;; the particle carries the copies that found no room
                            (when (pos? collapsed)
-                             (v2/update-in-world! world [:inference :multiplicity] (constantly (* mult (inc collapsed)))))
+                             (spindel/update-in-world! world [:inference :multiplicity] (constantly (* mult (inc collapsed)))))
                            (enqueue! (mapv (fn [s] #(sp/resume s value)) (cons sp children)))
                            (stopped!))
                          fail!)))))
@@ -215,7 +215,7 @@
                    (fn [children]
                      (sp/abandon first-sp)
                      (doseq [child children]
-                       (v2/update-in-world! (:savepoint/world child) [:inference :particle?] (constantly true)))
+                       (spindel/update-in-world! (:savepoint/world child) [:inference :particle?] (constantly true)))
                      (enqueue! (mapv (fn [child] #(run-site! child)) children)))
                    fail!))]
           (try
@@ -223,15 +223,15 @@
              root
              {sp/any-site
               (fn [s]
-                (if (v2/get-in-world (:savepoint/world s) [:inference :particle?])
+                (if (spindel/get-in-world (:savepoint/world s) [:inference :particle?])
                   (run-site! s)
                   (spawn! s)))
               sp/result-site
               (fn [{world :savepoint/world result :savepoint/payload}]
-                (if (v2/get-in-world world [:inference :particle?])
+                (if (spindel/get-in-world world [:inference :particle?])
                   (let [w (+ (weight-of world) (Math/log (multiplicity world)))]
                     (swap! state update :done conj
-                           [(m/sample-particle result (itrace/legacy-trace (v2/get-in-world world [:savepoint/trace]))) w])
+                           [(m/sample-particle result (itrace/legacy-trace (spindel/get-in-world world [:savepoint/trace]))) w])
                     (sp/release-world! session world)
                     (ended!)
                     (stopped!))

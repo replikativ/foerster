@@ -11,7 +11,7 @@
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.inference.steer :as steer]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (def ^:private lambda 0.8)
 (def ^:private steps 5)
@@ -39,7 +39,7 @@
   (doseq [twisted? [true false]]
     (testing (if twisted? "twisted" "best-of-N")
       ;; the bounds are ~3 standard errors at 2000 particles; seed 41 of the
-      ;; old engine's streams fell 3.8σ out on engine v2's (ten other seeds:
+      ;; old engine's streams fell 3.8σ out on the world runtime's (ten other seeds:
       ;; mean error -0.02, none beyond 0.094)
       (let [measure (b/run-infer 46 #(smc/smc (fn [] (process twisted?)) 2000 {:resampling :stratified}))
             mean (b/w-mean identity (b/weighted-values measure))]

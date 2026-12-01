@@ -17,7 +17,7 @@
             [org.replikativ.foerster.moves.involutive :as involutive]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.trace :as itrace]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (def ^:private y 2.5)
 
@@ -51,12 +51,12 @@
 
 (deftest split-and-merge-reach-the-model-posterior
   (random/set-seed! 131)
-  (let [root (v2/world)
+  (let [root (spindel/world)
         exact (let [l1 (Math/exp (dist/logpdf (dist/normal 0.0 (Math/sqrt 2.0)) y))
                     l2 (Math/exp (dist/logpdf (dist/normal 0.0 (Math/sqrt 3.0)) y))]
                 (/ l2 (+ l1 l2)))]
     (try
-      (binding [v2/*world* root]
+      (binding [spindel/*world* root]
         (let [t0 (:trace (await* (gfi/generate (fn [] (model)) {:k 1 :mu 0.0})))
               n 6000 burn 500
               ks (loop [i 0 t t0 out [] jumps 0]
@@ -69,7 +69,7 @@
                               (if jumped? (inc jumps) jumps)))))
               p2 (/ (count (filter #(= 2 %) ks)) (double (count ks)))]
           (is (< (Math/abs (- p2 exact)) 0.04) (str "P(k = 2) " p2 " vs " exact))))
-      (finally (v2/release-world! root)))))
+      (finally (spindel/release-world! root)))))
 
 ;; A birth that installs nil: k ~ Bernoulli(½), and with k = 1 a site c over
 ;; {nil 0.8, :a 0.2}. The birth proposes c from {nil 0.3, :a 0.7}; a new
@@ -95,9 +95,9 @@
 
 (deftest a-birth-installs-a-nil-choice
   (random/set-seed! 17)
-  (let [root (v2/world)]
+  (let [root (spindel/world)]
     (try
-      (binding [v2/*world* root]
+      (binding [spindel/*world* root]
         (let [t0 (:trace (await* (gfi/generate (fn [] (nil-model)) {:k 0})))
               results (loop [i 0 t t0 out []]
                         (if (= i 8000)
@@ -108,4 +108,4 @@
               p-nil (/ (count (filter #(nil? (second %)) born)) (double (count born)))]
           (is (< (Math/abs (- (/ (count born) 8000.0) 0.5)) 0.04) (str "P(k = 1) " (/ (count born) 8000.0)))
           (is (< (Math/abs (- p-nil 0.8)) 0.04) (str "P(c = nil | k = 1) " p-nil))))
-      (finally (v2/release-world! root)))))
+      (finally (spindel/release-world! root)))))

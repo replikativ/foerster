@@ -1,7 +1,7 @@
 (ns foerster.notebook
   (:refer-clojure :exclude [run!])
   (:require [org.replikativ.foerster.runtime.async :as async]
-            [org.replikativ.spindel.v2.core :as sp]))
+            [org.replikativ.spindel.core :as sp]))
 
 (defn value! [handle]
   (let [result (sp/value handle 180000 ::timeout)]

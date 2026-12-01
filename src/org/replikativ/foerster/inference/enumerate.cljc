@@ -26,9 +26,9 @@
             [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.tracked :as tracked]
-            [org.replikativ.spindel.v2.savepoint :as sp]
-            [org.replikativ.spindel.v2.core :as v2]
-            [org.replikativ.spindel.v2.trace :as trace]))
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.core :as spindel]
+            [org.replikativ.spindel.trace :as trace]))
 
 (defn- forks
   "Fork `s` `k` times; resolves the children."
@@ -62,7 +62,7 @@
        (not (:observed? (:savepoint/payload s)))))
 
 (defn enumerate
-  "Exact enumeration of `model` (a spin), see the namespace. Options:
+  "Exact enumeration of `model` (a function creating a task), see the namespace. Options:
 
     :max-branches  bound on the branches made (default 100000)
     :policy        a `foerster.runtime.trace/policy`, the caller's: it decides every
@@ -127,7 +127,7 @@
           ;; it is dropped before it runs on (where it might build a law that
           ;; is only invalid where it is impossible)
           continue! (fn [s value]
-                      (if (= ##-Inf (or (v2/get-in-world (:savepoint/world s) [:inference :log-weight]) 0.0))
+                      (if (= ##-Inf (or (spindel/get-in-world (:savepoint/world s) [:inference :log-weight]) 0.0))
                         (do (sp/abandon s)
                             (sp/release-world! session (:savepoint/world s))
                             (ended!))
@@ -191,7 +191,7 @@
          {sp/any-site run-site!
           sp/result-site
           (fn [{world :savepoint/world result :savepoint/payload}]
-            (let [w (or (v2/get-in-world world [:inference :log-weight]) 0.0)]
+            (let [w (or (spindel/get-in-world world [:inference :log-weight]) 0.0)]
               (when (> w ##-Inf)
                 (swap! state update :done conj [(smc/sample-of world result) w]))
               (sp/release-world! session world)

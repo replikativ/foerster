@@ -17,7 +17,8 @@
   `Sample`s (result, trace, and a canonical particle's world descriptor).
   Errors keep this namespace's keywords wherever they are raised.
 
-  All functions return Spin<EmpiricalMeasure> for composability;
+  The `-op` functions return CPS operations resolving an EmpiricalMeasure,
+  the others tasks of one;
   post-processing is measure-centric (query, predict:
   `foerster.inference.posterior`)."
   (:refer-clojure :exclude [await])
@@ -39,7 +40,7 @@
             [org.replikativ.foerster.runtime.lifetime :as lt]
             #?(:clj [org.replikativ.foerster.analysis :as analysis])
             #?(:clj [org.replikativ.foerster.inference.compiled :as compiled])
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :as effects]))
 
@@ -87,7 +88,7 @@
                    wrote no world state (`foerster.runtime.trace/reexecute`)
     :world-opts    :systems/:rights/:snapshots forwarded to those forks
 
-  Returns: Spin<EmpiricalMeasure>, the chains' draws (`:samples :all`) or
+  Returns: a CPS operation resolving the EmpiricalMeasure, the chains' draws (`:samples :all`) or
   last states (`:samples :final`), as the kernel's output options say."
   [model-task kernel num-chains & [opts]]
   (when-not (k/markov-kernel? kernel)
@@ -107,7 +108,7 @@
 
 (defn smc-infer-op
   "Sequential Monte Carlo: `num-particles` particles run `model-task` (a
-  spin); at every observation the population is resampled when its
+  function creating a task); at every observation the population is resampled when its
   effective sample size falls below `:resample-threshold`·N. Runs on
   savepoints (`foerster.inference.smc/smc`); the measure holds `Sample`s, and its
   `m/log-marginal` estimates the evidence.
@@ -129,8 +130,8 @@
 
   Returns a CPS operation resolving the EmpiricalMeasure.
 
-    (sp/with-context world @(smc-infer-op (model) 1000))   ; at the REPL
-    (task (query (await-op (smc-infer-op (model) 1000)) identity))"
+    (binding [spindel/*world* world] (spindel/value (smc-infer model 1000)))   ; at the REPL
+    (task (query (await-op (smc-infer-op model 1000)) identity))"
   [model-task num-particles & [opts]]
   (check-options! opts (conj (into particle-options smc-options) :batch))
   (particles model-task num-particles opts))
@@ -339,8 +340,8 @@
                                         kernel) and :chains
     :pmmh                               :particles per SMC, :iterations,
                                         :params (and `smc2/pmmh` options)
-  The other options go to the method (see its function). Returns a spin
-  resolving the measure."
+  The other options go to the method (see its function). Returns a CPS
+  operation resolving the measure."
   [model {:keys [method particles iterations chains burn step-size kernel] :as opts}]
   (when-not (infer-methods method)
     (throw (ex-info (str "Unknown inference method " method)
@@ -382,12 +383,12 @@
 ;; =============================================================================
 
 (defn conditional
-  "Nested inference: a spin resolving the posterior of `model`'s value under
+  "Nested inference: a task resolving the posterior of `model`'s value under
   `opts` (as for `infer`) as a distribution — a categorical over the values
   the inner inference found, weighted (Anglican's `conditional`). The outer
   program samples from it, or observes against it:
 
-    (let [guess (await-op (infer/conditional (inner-model x) {:method :enumerate}))]
+    (let [guess (await-op (infer/conditional #(inner-model x) {:method :enumerate}))]
       (sample guess :id :their-guess))
 
   The inner inference runs in fresh worlds of its own. Under exact
@@ -414,8 +415,8 @@
 ;; Entry points: tasks
 ;; =============================================================================
 ;; The `-op` functions are the drivers, CPS operations that run as host code;
-;; these return v2 tasks in the current world (a body's, or the bound
-;; `v2/*world*`): `v2/value` one at the REPL, `await` one in a task.
+;; these return spindel tasks in the current world (a body's, or the bound
+;; `spindel/*world*`): `spindel/value` one at the REPL, `await` one in a task.
 
 (defn smc-infer "`smc-infer-op` as a task." [& args] (async/as-task (apply smc-infer-op args)))
 (defn tempered-infer "`tempered-infer-op` as a task." [& args] (async/as-task (apply tempered-infer-op args)))

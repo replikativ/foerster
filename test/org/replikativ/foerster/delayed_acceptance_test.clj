@@ -12,7 +12,7 @@
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.moves.kernel :as k]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 ;; y_i ~ N(a + b·x_i, σ = 0.5), (a, b) ~ N(0, I): a conjugate posterior
 (def ^:private xs [-1.0 -0.6 -0.2 0.1 0.4 0.7 1.0 1.3])

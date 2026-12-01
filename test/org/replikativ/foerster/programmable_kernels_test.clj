@@ -12,7 +12,7 @@
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.program :as ip]
             [org.replikativ.foerster.runtime.async :refer [await-op]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (def ^:private y 2.0)
 

@@ -8,14 +8,14 @@
   makes `sample`/`observe` effect breakpoints, installs these maps, decides
   the world policy and the limits, and owns the lifecycle of started jobs.
 
-    infer/  run inference (every `foerster.core/infer` method), as a spin or
+    infer/  run inference (every `foerster.core/infer` method), as a task or
             as a job; posterior accessors and summaries
     model/  numerical blocks: a log density over θ as one choice site
     opt/    MAP, Laplace, Pathfinder on a block site
     diag/   R-hat, ESS, MCSE and summaries of a posterior's chains
     lp/     log densities summed over data vectors, computed on the host
 
-  No result carries an execution context, a world handle or an executor:
+  No result carries a world, a task handle or an executor:
   `posterior` projects a measure to values, weights and its chain
   structure. Seeds are per run (`:seed`); the process generator is not
   exposed."
@@ -28,8 +28,8 @@
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.inference.optimize :as opt]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.v2.savepoint :as savepoint]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.savepoint :as savepoint]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
             [clojure.string :as str]
             [clojure.walk :as walk]))
@@ -239,10 +239,10 @@
         job (->Job s (atom nil) (promise))
         id (random-uuid)]
     (swap! jobs assoc id job)
-    (v2/observe! s (fn [v err?]
-                     (if err?
-                       (finish! job jobs id {:status :failed :error (ex-message v)})
-                       (finish! job jobs id {:status :done :value v}))))
+    (spindel/observe! s (fn [v err?]
+                          (if err?
+                            (finish! job jobs id {:status :failed :error (ex-message v)})
+                            (finish! job jobs id {:status :done :value v}))))
     (when on-start (on-start job))
     {:job/id id}))
 
@@ -269,7 +269,7 @@
   [job jobs id]
   (let [t (:task job)]
     (when (finish! job jobs id {:status :cancelled})
-      (v2/cancel-task! t)))
+      (spindel/cancel-task! t)))
   nil)
 
 (defn cancel-job!

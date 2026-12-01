@@ -11,7 +11,7 @@
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.model.process :as process]
             [org.replikativ.foerster.runtime.async :refer [await-op]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- seat-three [alpha]
   (task

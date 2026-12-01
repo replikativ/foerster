@@ -2,8 +2,8 @@
 
 Contributor notes for foerster. foerster runs on
 [spindel](https://github.com/replikativ/spindel); read spindel's CLAUDE.md
-first — its rules on `await`/`track` in spin bodies, effects in closures,
-protocol-only runtime access and `*in-trampoline*` apply here unchanged.
+first — its rules on `await`/`track` in task and spin bodies, effects in closures
+and `*in-trampoline*` apply here unchanged.
 
 ## Layout
 

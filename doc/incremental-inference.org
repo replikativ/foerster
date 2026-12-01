@@ -69,7 +69,7 @@ state that does not change during inference; and write no world state,
 atoms or signals. Captures are compared by identity (scalars by value), so a
 value rebuilt by the root on every run (a vector, a distribution) re-runs
 every item: build per-item values inside the item. Sites in a plain =spin=
-or task inside a region, =:stream= sites and barrier factors are refused.
+or =task= inside a region, =:stream= sites and barrier factors are refused.
 Name a latent site with an =:id= that includes its key.
 
 The root still re-runs when an item's result changes, re-adopting every
@@ -109,7 +109,7 @@ Selection, copy and move streams remain independently keyed.
 
 Incremental scoring includes rewritten, added and removed entries. The fallback
 for released Spindel versions scans old/new address sets so deaths inside nested
-spins are included. Observation/factor notes retain their untempered likelihoods;
+tasks are included. Observation/factor notes retain their untempered likelihoods;
 requested temperature scores also work on traces initially recorded at beta one.
 The policy-weight ledger replaces rewritten contributions rather than counting
 observations repeatedly. This bookkeeping does not certify a Markov state's
@@ -123,12 +123,11 @@ but trace/ownership bookkeeping can still scan the whole trace. No end-to-end
 constant-time scaling or new performance measurements are claimed here.
 
 =clojure -M:incremental 64 256= runs the original regression/mixture fixtures
-through flat and child-task shapes. The keyed shape (=for-keyed= item
-computations) is not run: engine v2 currently refuses a savepoint in a
-computation body, and whether that refusal is by design or a planned feature
-is an open engine decision. An =^:engine-v2-gap= test
-(=incremental-baseline-test=) runs it. It is an experiment harness; timings
-on a shared development machine are not publication evidence. Differential tests
+through flat, child-task and keyed shapes. The keyed shapes run as
+tracked models with =keyed= items (=:keyed=, and =:keyed-quiet=, whose items
+return nothing); =incremental-baseline-test= runs every shape at a tiny size,
+checking that each trace holds every point's sites. It is an experiment
+harness; timings on a shared development machine are not publication evidence. Differential tests
 compare values, densities and results against from-scratch execution; separate
 checks cover temperature, ledger replacement, nested deaths and public APIs.
 

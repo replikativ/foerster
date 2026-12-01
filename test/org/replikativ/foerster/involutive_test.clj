@@ -7,7 +7,7 @@
             [org.replikativ.foerster.moves.involutive :as inv]
             [org.replikativ.foerster.runtime.gfi :as gfi]
             [org.replikativ.foerster.effects :refer [sample observe]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.random :as random]))
 
@@ -19,7 +19,7 @@
         (throw (ex-info "CPS operation timed out" {})))
       (if (= :ok (first outcome)) (second outcome) (throw (second outcome))))))
 
-(def ^:private root (v2/world))
+(def ^:private root (spindel/world))
 
 (defn- chain
   "Run `n` moves from a simulated trace of `model`; the values of site `a`

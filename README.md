@@ -16,14 +16,14 @@ copies of that state without committing their speculative writes to the caller.
 Foerster follows [Anglican](https://github.com/probprog/anglican)'s tradition
 of interpreting `sample` and `observe` checkpoints. Spindel and Partial-CPS
 supply explicit suspension scopes, rather than a separate modeling language.
-Native Clojure control flow works inside a `spin`; effectful helpers return
-their own spins and callers explicitly await them. Fork isolation covers
+Native Clojure control flow works inside a `task`; effectful helpers return
+their own tasks and callers explicitly await them. Fork isolation covers
 managed runtime state and registered forkable systems, not arbitrary host
 mutation or external I/O.
 
 ## What it does
 
-A probabilistic program is a Spindel `spin` with `sample`, `observe` and
+A probabilistic program is a Spindel `task` with `sample`, `observe` and
 `factor` sites. Inference interprets these sites as savepoints: points where
 execution can be scored, resumed or forked. Numerical methods additionally
 require explicit block densities and, for gradient methods, gradients.
@@ -31,25 +31,29 @@ require explicit block densities and, for gradient methods, gradients.
 ```clojure
 (require '[org.replikativ.foerster.core :as infer :refer [sample observe factor]]
          '[org.replikativ.foerster.dist :as dist]
-         '[org.replikativ.spindel.core :as sp :refer [spin]])
-
-;; programs run in a spindel world (an execution context)
-(def world (sp/create-execution-context))
+         '[org.replikativ.spindel.core :as sp :refer [task]])
 
 (defn model []
-  (spin
+  (task
    (let [mu (sample (dist/normal 0.0 1.0) :id :mu)]
      (observe (dist/normal mu 1.0) 1.0 :id :y)
      mu)))
 
-;; inference returns a spin; at the REPL, deref it
-(def posterior (sp/with-context world @(infer/infer (model) {:method :smc :particles 1000})))
+;; programs run in a spindel world; the host owns it and joins its release
+(def world (sp/world))
+
+;; inference returns a task; at the REPL, read its value
+(def posterior
+  (binding [sp/*world* world]
+    (sp/value (infer/infer model {:method :smc :particles 1000}))))
 
 (:mean (infer/query posterior identity))   ; ≈ 0.5, the posterior is N(0.5, 0.707²)
+
+(sp/release-world! world)
+(sp/await-complete world 10000 false)
 ```
 
-Inside another spin, `await` it instead of dereferencing
-(`org.replikativ.spindel.effects.await`).
+Inside another task, `await` it instead (`org.replikativ.spindel.core/await`).
 
 ## Where to start
 
@@ -109,7 +113,7 @@ for posterior diagnostics and validation; a successful run alone is not a fit ch
   :particles 1000})`
 - **[programmable populations](doc/inference-programs.org)**: scoped initialization,
   target advancement, resampling, invariant moves and scored transport over traces or numerical
-  values, composed using ordinary `spin` control flow
+  values, composed using ordinary `task` control flow
 - **exact enumeration** of finite discrete models over forked worlds
 - **SMC** and streaming SMC, importance sampling, tempered SMC (also
   waste-free, and on numerical blocks), resample-move and SMCP3;

@@ -12,8 +12,8 @@
             [org.replikativ.foerster.runtime.trace :as it]
             [org.replikativ.foerster.moves.transition :as transition]
             [org.replikativ.foerster.moves.transition-context :as tc]
-            [org.replikativ.spindel.v2.trace :as trace]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.trace :as trace]
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- await-cps [op]
   (let [p (promise)]
@@ -27,7 +27,7 @@
                  :until :frontier :keep-old? true :shared-anchors? true}
         visits (atom [])
         current {:trace/world (atom {})}]
-    (with-redefs [v2/update-in-world! (fn [w path f & args] (apply swap! w update-in path f args))
+    (with-redefs [spindel/update-in-world! (fn [w path f & args] (apply swap! w update-in path f args))
                   it/mh-step (fn [t _] (fn [resolve _] (resolve {:trace t :accepted? false})))
                   nuts/within-gibbs (fn [_]
                                       (swap! made inc)
@@ -51,7 +51,7 @@
 (deftest nested-mixtures-preserve-component-counters-and-context
   (let [seen (atom []) current {:trace/world (atom {})}
         context {:temperature 1.0 :until :frontier :keep-old? true}]
-    (with-redefs [v2/update-in-world! (fn [w path f & args] (apply swap! w update-in path f args))
+    (with-redefs [spindel/update-in-world! (fn [w path f & args] (apply swap! w update-in path f args))
                   it/mh-step (fn [t _] (fn [resolve _] (resolve {:trace t :accepted? false})))
                   random/in-world-stream (fn [_ _ f] (f))
                   weights/sample-categorical (constantly 0)
@@ -70,7 +70,7 @@
 
 (deftest distinct-prepared-descriptors-share-the-worlds-rng-reservation
   (let [seen (atom []) current {:trace/world (atom {})}]
-    (with-redefs [v2/update-in-world! (fn [w path f & args] (apply swap! w update-in path f args))
+    (with-redefs [spindel/update-in-world! (fn [w path f & args] (apply swap! w update-in path f args))
                   it/mh-step (fn [t opts]
                                (when (identical? (:trace/world t) (:trace/world current))
                                  (swap! seen conj (:iteration opts)))
@@ -84,7 +84,7 @@
 
 (deftest chain-driver-reserves-composed-move-spans-once
   (let [seen (atom []) current {:trace/world (atom {})}]
-    (with-redefs [v2/update-in-world! (fn [w path f & args] (apply swap! w update-in path f args))
+    (with-redefs [spindel/update-in-world! (fn [w path f & args] (apply swap! w update-in path f args))
                   it/mh-step (fn [t opts]
                                ;; only this chain's moves: a chain running
                                ;; elsewhere in the JVM meanwhile also moves

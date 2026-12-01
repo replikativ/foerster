@@ -12,9 +12,9 @@
             [org.replikativ.foerster.moves.transition :as transition]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.effects :refer [sample observe]]
-            [org.replikativ.spindel.v2.savepoint :as sp]
-            [org.replikativ.spindel.v2.trace :as trace]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.trace :as trace]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.dist :as dist]))
 
 ;; --- reference blocks --------------------------------------------------------
@@ -156,7 +156,7 @@
   ;; target was incomplete.
   (let [b (gaussian-block 2 false)
         {:keys [ys] :as inputs} gauss-inputs
-        root (v2/world)
+        root (spindel/world)
         session (sp/open! root {:seed 11 :fork-opts {:systems :none}})
         flags (atom #{})
         samples (atom [])
@@ -189,7 +189,7 @@
               (is (< (Math/abs (- sd s)) 0.05) (str "sd " sd " vs " s))))))
       (finally
         (await-cps (sp/close! session))
-        (v2/release-world! root)))))
+        (spindel/release-world! root)))))
 
 ;; --- blocks under the particle methods ----------------------------------------
 
@@ -229,7 +229,7 @@
   ;; a block and one free latent: two moves a step, the free one (a prior
   ;; proposal with nothing observed) always accepted
   (let [b (gaussian-block 1 true)
-        root (v2/world)
+        root (spindel/world)
         session (sp/open! root {:seed 12 :fork-opts {:systems :none}})
         await-cps (fn [op] (let [p (promise)]
                              ((async/op-of op) #(deliver p [:ok %]) #(deliver p [:err %]))
@@ -244,7 +244,7 @@
         (is (< 20 accepted 41) (str accepted " of " moves)))
       (finally
         (await-cps (sp/close! session))
-        (v2/release-world! root)))))
+        (spindel/release-world! root)))))
 
 (deftest a-replay-that-adds-a-site-keeps-the-chain-exact
   ;; x ~ N(0, 1) as a block; a site w ~ N(0, 0.1) exists only when x > 0.

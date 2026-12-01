@@ -9,8 +9,8 @@
             [org.replikativ.foerster.effects :refer [sample observe factor]]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]])
-  #?(:cljs (:require-macros [org.replikativ.spindel.v2.core :as v2 :refer [task]])))
+            [org.replikativ.spindel.core :as spindel :refer [task]])
+  #?(:cljs (:require-macros [org.replikativ.spindel.core :as spindel :refer [task]])))
 
 (defn simulator []
   (task (let [z (sample (dist/normal 0 1) :id :z)
@@ -30,7 +30,7 @@
    :freeze identity :thaw (fn [_ data] data)})
 
 (defn run-case [factory check done]
-  (binding [v2/*world* (v2/world)]
+  (binding [spindel/*world* (spindel/world)]
     ((async/op-of (factory)) (fn [value] (check value) (done))
                              (fn [error] (is false (str error)) (done)))))
 

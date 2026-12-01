@@ -7,7 +7,7 @@
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.weights :as weights]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- sticky-hmm
   "x₁ ~ flip(½), x_t stays x_{t−1} with probability 0.8; y_t ~ flip(x_t ?

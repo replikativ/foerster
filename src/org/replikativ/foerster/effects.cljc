@@ -8,11 +8,11 @@
   (inference: `foerster.inference.smc`, `foerster.runtime.trace`); otherwise it is forward
   simulation. Inside a tracked region (`foerster.tracked`) a site is
   recorded instead of published."
-  (:require [org.replikativ.spindel.v2.core :as v2]
-            [org.replikativ.spindel.v2.savepoint :as sp]
+  (:require [org.replikativ.spindel.core :as spindel]
+            [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.foerster.dist :as dist])
-  ;; the spin macro knows sample/observe/factor only once this namespace has
+  ;; the task macro knows sample/observe/factor only once this namespace has
   ;; registered them on the JVM, where ClojureScript's macros expand
   #?(:cljs (:require-macros [org.replikativ.foerster.effects])))
 
@@ -23,7 +23,7 @@
 (defn choose
   "Unified primitive for probabilistic choice.
 
-  Must only be called inside a spin; outside, this throws.
+  Must only be called inside a task (or spin) body; outside, this throws.
 
   Examples:
     ;; Sample from prior
@@ -73,17 +73,17 @@
   observed site takes its value and scores it into the world's weight, and a
   latent site a fresh draw from its distribution."
   [source options address]
-  (let [w (v2/current-world)
+  (let [w (spindel/current-world)
         {:keys [observe]} options
-        interventions (v2/get-in-world w [:inference :interventions])]
+        interventions (spindel/get-in-world w [:inference :interventions])]
     (cond
       ;; Pearl's do-operator: the value is fixed, nothing is scored
       (contains? interventions address) [:value (get interventions address)]
 
       ;; observe can be boolean false, or nil (an outcome of a categorical)
       (contains? options :observe)
-      (do (v2/update-in-world! w [:inference :log-weight]
-                               (fn [lw] (+ (or lw 0.0) (dist/logpdf source observe))))
+      (do (spindel/update-in-world! w [:inference :log-weight]
+                                    (fn [lw] (+ (or lw 0.0) (dist/logpdf source observe))))
           [:value observe])
 
       :else [:value (dist/draw source)])))
@@ -91,12 +91,12 @@
 (defn- choose-op
   "A choose site is a savepoint when its world handles `:inference/choose`: it
   is published, and a trace policy decides and scores it (`foerster.runtime.trace`).
-  Otherwise it is forward simulation. `:site` (the call site, as v2 hashes
+  Otherwise it is forward simulation. `:site` (the call site, as spindel hashes
   it) matches it to its static site (`foerster.analysis`). In a tracked
   region (`foerster.tracked`) the site is decided and recorded there."
   [source options ctx]
   (let [address (sp/address (:id options) ctx)
-        w (v2/current-world)
+        w (spindel/current-world)
         payload {:dist source
                  :observed? (contains? options :observe)
                  :value (:observe options)
@@ -126,12 +126,12 @@
           w (sample (dist/normal 70 10) :id :weight)]
       (deterministic (/ w (* h h)) :id :bmi))
 
-  Must only be called inside a spin; outside, this throws."
+  Must only be called inside a task (or spin) body; outside, this throws."
   [& _]
   (throw (ex-info "deterministic called outside of a task body" {})))
 
 (defn- deterministic-op [value options ctx]
-  (let [w (v2/current-world)
+  (let [w (spindel/current-world)
         address (sp/address (:id options) ctx)]
     (case (tracked/site-mode w ctx)
       :tracked (tracked/tracked-op ctx :inference/deterministic address {:value value}
@@ -155,8 +155,8 @@
     (let [outcome (choose (normal treatment 1))]
       outcome)"
   [address value]
-  (v2/update-in-world! (v2/current-world) [:inference :interventions]
-                       (fn [int] (assoc (or int {}) address value)))
+  (spindel/update-in-world! (spindel/current-world) [:inference :interventions]
+                            (fn [int] (assoc (or int {}) address value)))
   nil)
 
 ;; =============================================================================
@@ -193,12 +193,12 @@
   program whose data is a score (a verifier's, a value estimate's; see
   `foerster.inference.steer`).
 
-  Must only be called inside a spin; outside, this throws."
+  Must only be called inside a task (or spin) body; outside, this throws."
   [& _]
   (throw (ex-info "factor called outside of a task body" {})))
 
 (defn- factor-op [log-weight barrier ctx]
-  (let [w (v2/current-world)]
+  (let [w (spindel/current-world)]
     (case (tracked/site-mode w ctx)
       :tracked (let [address (sp/address nil ctx)]
                  (when barrier (throw (tracked/barrier-ex address)))
@@ -209,11 +209,11 @@
         (sp/publish-op :inference/factor
                        (cond-> {:log-weight log-weight :site (:site ctx)} barrier (assoc :barrier true))
                        (sp/address nil ctx))
-        (do (v2/update-in-world! w [:inference :log-weight] (fn [lw] (+ (or lw 0.0) log-weight)))
+        (do (spindel/update-in-world! w [:inference :log-weight] (fn [lw] (+ (or lw 0.0) log-weight)))
             [:value nil])))))
 
 (def handlers
-  "The v2 effect handlers `(fn [args ctx] op)` of the probabilistic effects,
+  "The spindel effect handlers `(fn [args ctx] op)` of the probabilistic effects,
   by name; a namespace that re-exports an effect registers its own symbol
   with the same handler (`foerster.core`)."
   {'choose (fn [[source & opts] ctx] (choose-op source (site-options! opts) ctx))
@@ -226,12 +226,12 @@
 
 (defn register-probabilistic-effects!
   "Registers choose, sample, observe, factor and deterministic in namespace
-  `ns-name` (default this one) as v2 effects of task bodies
-  (`v2/register-effect!`). Bodies compiled before this do not see them."
+  `ns-name` (default this one) as spindel effects of task bodies
+  (`spindel/register-effect!`). Bodies compiled before this do not see them."
   ([] (register-probabilistic-effects! "org.replikativ.foerster.effects"))
   ([ns-name]
    (doseq [[n h] handlers]
-     (v2/register-effect! (symbol ns-name (name n)) h))))
+     (spindel/register-effect! (symbol ns-name (name n)) h))))
 
 ;; Auto-register on namespace load
 (register-probabilistic-effects!)

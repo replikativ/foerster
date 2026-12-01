@@ -9,7 +9,7 @@
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.causal.counterfactual :as cf]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn gaussian-simulator []
   (task
@@ -66,18 +66,18 @@
 (defn- value!
   "The value of `x`, a task or a CPS operation, run in the bound world."
   [x]
-  (v2/value (async/as-task x)))
+  (spindel/value (async/as-task x)))
 
 (defn- in-world
   "`(f)` with a new world bound. The world is then released and must
   complete within a minute. A failure of `f` is rethrown, with a failed
   release attached to it as suppressed."
   [f]
-  (let [world (v2/world)
-        release! #(do (v2/release-world! world)
-                      (when-not (v2/await-complete world 60000 false)
+  (let [world (spindel/world)
+        release! #(do (spindel/release-world! world)
+                      (when-not (spindel/await-complete world 60000 false)
                         (throw (ex-info "The world did not complete within a minute of its release" {}))))
-        r (try (binding [v2/*world* world] (f))
+        r (try (binding [spindel/*world* world] (f))
                (catch Throwable t
                  (try (release!) (catch Throwable e (.addSuppressed t e)))
                  (throw t)))]

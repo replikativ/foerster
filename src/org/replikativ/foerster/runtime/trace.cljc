@@ -30,9 +30,9 @@
             [org.replikativ.foerster.runtime.trace-owner :as owner]
             [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.foerster.tracked :as tracked]
-            [org.replikativ.spindel.v2.core :as v2]
-            [org.replikativ.spindel.v2.trace :as trace]
-            [org.replikativ.spindel.v2.savepoint :as sp]
+            [org.replikativ.spindel.core :as spindel]
+            [org.replikativ.spindel.trace :as trace]
+            [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.select :as sel]
             [org.replikativ.foerster.model.mechanism :as mech]
             [org.replikativ.foerster.weights :as weights]
@@ -56,7 +56,7 @@
   [world w]
   (if-let [sink tracked/*weight-sink*]
     (vswap! sink + w)
-    (v2/update-in-world! world [:inference :log-weight] (fn [x] (+ (or x 0.0) w)))))
+    (spindel/update-in-world! world [:inference :log-weight] (fn [x] (+ (or x 0.0) w)))))
 
 (defn- finite? [x]
   (and (number? x)
@@ -80,7 +80,7 @@
 (defn- intervention-for [opts sp]
   (let [world (:savepoint/world sp)
         pairs (::intervention-pairs opts)
-        interventions (v2/get-in-world world [:inference :interventions])]
+        interventions (spindel/get-in-world world [:inference :interventions])]
     (when (or (seq pairs) (seq interventions))
       (let [d (sel/describe sp)
             match (fn [[selects? transform]] (when (selects? d) transform))]
@@ -92,7 +92,7 @@
   [world]
   (into {} (keep (fn [[address entry]]
                    (when (= :inference/choose (:site entry)) [address (:value entry)])))
-        (:trace/entries (v2/get-in-world world [:savepoint/trace]))))
+        (:trace/entries (spindel/get-in-world world [:savepoint/trace]))))
 
 (declare decide-choose)
 
@@ -140,8 +140,8 @@
   [sp]
   (let [world (:savepoint/world sp)]
     (if (barrier-site? sp)
-      (get-in (v2/update-in-world! world [:inference :barriers] (fnil inc 0)) [:inference :barriers])
-      (or (v2/get-in-world world [:inference :barriers]) 0))))
+      (get-in (spindel/update-in-world! world [:inference :barriers] (fnil inc 0)) [:inference :barriers])
+      (or (spindel/get-in-world world [:inference :barriers]) 0))))
 
 (defn inherit-decision!
   "Gives `child`, a fork or copy of the decided savepoint `sp`, what the
@@ -152,8 +152,8 @@
   resampled at a barrier continues after it."
   [sp child]
   (let [from (:savepoint/world sp) to (:savepoint/world child)
-        state (v2/world-state from)]
-    (v2/swap-world! to merge (select-keys state [:inference :savepoint/trace :savepoint/handlers]))
+        state (spindel/world-state from)]
+    (spindel/swap-world! to merge (select-keys state [:inference :savepoint/trace :savepoint/handlers]))
     child))
 
 (defn policy-options
@@ -579,7 +579,7 @@
   "Whether `trace` runs in canonical worlds (`:world-policy :fork`): forks
   of a caller's world whose state the model may read and write."
   [trace]
-  (boolean (some-> (:trace/world trace) (v2/get-in-world [:inference :canonical?]))))
+  (boolean (some-> (:trace/world trace) (spindel/get-in-world [:inference :canonical?]))))
 
 (defn canonical-anchor?
   "`anchor?` for a run in canonical worlds: also the start site, so a move
@@ -592,7 +592,7 @@
   "Mark `world`, a fork of the caller's world in which a model is about to
   run (`:world-policy :fork`), as canonical."
   [world]
-  (v2/assoc-in-world! world [:inference :canonical?] true))
+  (spindel/assoc-in-world! world [:inference :canonical?] true))
 
 (defn- stopping-replay
   "`op` (a replay) rejecting when its trace ended in an error that means the
@@ -623,7 +623,7 @@
       (meta policy))))
 
 (defn replay-sound
-  "`trace/replay` of `trace` from `address`. On engine v2 a replay is an
+  "`trace/replay` of `trace` from `address`. On spindel a replay is an
   instance of the anchor (the world as it was at the site), so it adopts
   nothing from the replayed world and is sound whatever the run wrote;
   `reuse?` is accepted and ignored. A tracked region the replay rebuilds is
@@ -715,7 +715,7 @@
 (defn log-weight
   "The importance weight the world of `trace` accumulated."
   [trace]
-  (or (v2/get-in-world (:trace/world trace) [:inference :log-weight]) 0.0))
+  (or (spindel/get-in-world (:trace/world trace) [:inference :log-weight]) 0.0))
 
 ;; =============================================================================
 ;; Metropolis-Hastings: replay plus accept
@@ -876,7 +876,7 @@
      (throw (ex-info "Only complete successful traces can be copied"
                      {:type ::incomplete-copy})))
    (let [s (:trace/session t)
-         w (v2/fork! (:trace/world t) {:owner (:root s)})]
+         w (spindel/fork! (:trace/world t) {:owner (:root s)})]
      (swap! (:worlds s) conj w)
      (assoc t :trace/world w ::latent (latent-index t)))))
 
@@ -943,7 +943,7 @@
         w (:trace/world t)]
     (when (and w (seq targets) (not (::replay? opts))
                (every? #(contains? (get entries %) ::tracked/frame) targets))
-      (let [st (try (v2/world-state w)
+      (let [st (try (spindel/world-state w)
                     (catch #?(:clj Exception :cljs :default) e
                       ;; a released world has no state: nothing to move in place
                       (if (:spindel/released (ex-data e)) nil (throw e))))
@@ -987,8 +987,8 @@
           w' (volatile! nil)
           give-back! #(when-let [x @w'] (sp/release-world! s x))]
       (try
-        (let [l (v2/get-in-world w tracked/ledger-path)
-              child (v2/fork! w {:owner (:root s)})
+        (let [l (spindel/get-in-world w tracked/ledger-path)
+              child (spindel/fork! w {:owner (:root s)})
               _ (vreset! w' child)
               _ (swap! (:worlds s) conj child)
               seed (or (:seed opts)
@@ -1006,7 +1006,7 @@
                     ;; replay would make: the move is replayed instead
                     (let [cl (tracked/ledger child)
                           changed (:changed cl)
-                          es (v2/get-in-world child [:savepoint/trace :trace/entries])]
+                          es (spindel/get-in-world child [:savepoint/trace :trace/entries])]
                       (or (:aborted cl)
                           (and (not err?)
                                (or
@@ -1020,7 +1020,7 @@
                     (do (give-back!) (resolve ::aborted))
 
                     (and @tracked/check-repeat-safety
-                         (not (tracked/same-user-state? (:user l) (v2/world-state child))))
+                         (not (tracked/same-user-state? (:user l) (spindel/world-state child))))
                     (do (give-back!)
                         (reject (ex-info "Re-running the tracked region changed world state: its body is not repeat-safe"
                                          {:type ::tracked/not-repeat-safe})))
@@ -1028,7 +1028,7 @@
                     :else
                     (let [changed (when-not err? (tracked/apply-batch! child))
                           _ (when-not err? (tracked/settle! child))
-                          trace (or (v2/get-in-world child [:savepoint/trace]) {:trace/entries {} :trace/order []})
+                          trace (or (spindel/get-in-world child [:savepoint/trace]) {:trace/entries {} :trace/order []})
                           t' (assoc trace :trace/world child :trace/session s ::keyed-from entries)]
                       (resolve (if err?
                                  (assoc t' :trace/error v)
@@ -1038,17 +1038,17 @@
                     (if (stop? e)
                       (do (give-back!) (reject e))
                       ;; e.g. a duplicate address the move created
-                      (resolve (assoc (or (v2/get-in-world child [:savepoint/trace]) {})
+                      (resolve (assoc (or (spindel/get-in-world child [:savepoint/trace]) {})
                                       :trace/world child :trace/session s ::keyed-from entries
                                       :trace/error e))))))]
-          (v2/swap-world! child
-                          (fn [st]
-                            (cond-> (update-in st tracked/ledger-path tracked/begin-cheap move entries)
-                              seed (assoc :savepoint/seed seed))))
+          (spindel/swap-world! child
+                               (fn [st]
+                                 (cond-> (update-in st tracked/ledger-path tracked/begin-cheap move entries)
+                                   seed (assoc :savepoint/seed seed))))
           (doseq [f (distinct (map #(get-in entries [% ::tracked/frame]) targets))]
-            (v2/rerun! (v2/resolve-ref child (tracked/frame-ref l f))))
-          (v2/value-async (v2/resolve-ref child (:root l))
-                          (let [k (sp/off-world finish)] (fn [v err?] (k [v err?])))))
+            (spindel/rerun! (spindel/resolve-ref child (tracked/frame-ref l f))))
+          (spindel/value-async (spindel/resolve-ref child (:root l))
+                               (let [k (sp/off-world finish)] (fn [v err?] (k [v err?])))))
         (catch #?(:clj Throwable :cljs :default) e
           (give-back!)
           (reject e))))))
@@ -1261,7 +1261,7 @@
    (fn [resolve reject]
      (let [span (* n iteration-stride)
            first-iteration (or first-iteration
-                               (- (get-in (v2/update-in-world! (:trace/world trace) [:inference ::chain-moves] #(+ (or % 0) span)) [:inference ::chain-moves])
+                               (- (get-in (spindel/update-in-world! (:trace/world trace) [:inference ::chain-moves] #(+ (or % 0) span)) [:inference ::chain-moves])
                                   span))]
        (letfn [(step [current i moves accepted]
                  (if (= i n)
@@ -1311,16 +1311,16 @@
   appended, as in a forward run (the site kernels of `kernel-infer`); a
   replay that rewrites entries in place must use `legacy-trace`."
   [world]
-  (let [trace (v2/get-in-world world [:savepoint/trace])
+  (let [trace (spindel/get-in-world world [:savepoint/trace])
         order (vec (:trace/order trace))
-        {:keys [n last-address legacy]} (v2/get-in-world world [:inference ::legacy-cache])
+        {:keys [n last-address legacy]} (spindel/get-in-world world [:inference ::legacy-cache])
         extends? (and n (<= n (count order))
                       (or (zero? n) (= last-address (nth order (dec n)))))
         legacy (if extends?
                  (into legacy (legacy-entries trace) (subvec order n))
                  (legacy-trace trace))]
-    (v2/update-in-world! world [:inference ::legacy-cache]
-                         (constantly {:n (count order) :last-address (peek order) :legacy legacy}))
+    (spindel/update-in-world! world [:inference ::legacy-cache]
+                              (constantly {:n (count order) :last-address (peek order) :legacy legacy}))
     legacy))
 
 ;; A read-only map equal to `(legacy-trace trace)` that converts on demand: a

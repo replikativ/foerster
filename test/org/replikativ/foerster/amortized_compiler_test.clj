@@ -8,7 +8,7 @@
             [org.replikativ.foerster.effects :refer [sample observe]]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn ordinary-simulator []
   (task (let [z (sample (d/normal 0 1)) x (sample (d/normal z 1))]
@@ -16,7 +16,7 @@
 
 (defn- run [factory]
   (let [p (promise)]
-    (binding [v2/*world* (v2/world)]
+    (binding [spindel/*world* (spindel/world)]
       ((async/op-of (factory)) #(deliver p [:ok %]) #(deliver p [:error %])))
     (let [[k v] (deref p 30000 [:error (ex-info "timed out" {})])]
       (if (= :ok k) v (throw v)))))

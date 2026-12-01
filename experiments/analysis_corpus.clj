@@ -7,7 +7,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [org.replikativ.foerster.analysis :as a]
-            [org.replikativ.spindel.v2.core]))
+            [org.replikativ.spindel.core]))
 
 (defn- site-call? [ns x]
   (and (seq? x) (symbol? (first x))
@@ -17,7 +17,7 @@
 
 (def ^:private bodies
   "The body macros a model is written with: a task, or a spin."
-  #{#'org.replikativ.spindel.v2.core/task #'org.replikativ.spindel.v2.core/spin})
+  #{#'org.replikativ.spindel.core/task #'org.replikativ.spindel.core/spin})
 
 (defn- body? [ns x]
   (and (seq? x) (symbol? (first x))

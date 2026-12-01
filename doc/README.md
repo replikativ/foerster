@@ -36,7 +36,7 @@ Each runs as it renders, in CI on every pull request.
 | [Incremental Trace Inference](incremental-inference.org) | complete keyed traces, finite Gibbs, resumable SCMC and the proposed reactive boundary |
 | [Causal Queries and Identifiability](causal.md) | reusable abduction, nested worlds, ID/IDC, attribution, repairs and actual causality |
 | [Amortized Inference](amortized.md) | automatic RV schemas and masks, conditional sampling artifacts, causal reconstruction and intervention inference |
-| [Language](language.md) | sites and their options, addresses, selectors, the rules of the spin macro |
+| [Language](language.md) | sites and their options, addresses, selectors, the rules of the task macro |
 | [Algorithms](algorithms.md) | every inference entry point and its options; foerster in an interpreter sandbox |
 | [Posteriors](posteriors.md) | reading a measure: particles, traces, summaries, ESS, evidence, training data |
 | [Checking a Model and its Inference](workflow.md) | prior predictive simulation, several methods, R-hat/ESS/MCSE and SMC diagnostics, posterior predictive checks, model comparison, simulation-based calibration |

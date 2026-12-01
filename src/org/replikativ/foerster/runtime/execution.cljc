@@ -2,7 +2,7 @@
   "Shared execution of independent CPS operations. Fail-fast rejection does
   not cancel/join children; their owning inference scope supplies that lifetime."
   (:require [is.simm.partial-cps.runtime :as cps-runtime]
-            [org.replikativ.spindel.v2.host :as hs]))
+            [org.replikativ.spindel.host :as hs]))
 
 (defn synchronous-executor
   "An executor running each task at once on the calling thread (JVM): the
@@ -22,7 +22,7 @@
   "Runs `(f i)` for i below `n`, over the threads of `executor` (spindel's
   default executor when nil) on the JVM; one after another in ClojureScript.
   Each particle is a world of its own, so its resume runs on whichever thread
-  takes it (engine v2: one slice at a time per world, parallel across worlds)."
+  takes it (spindel: one slice at a time per world, parallel across worlds)."
   [executor n f]
   #?(:clj (let [^java.util.concurrent.Executor e (or executor (hs/executor))]
             (dotimes [i n] (.execute e ^Runnable (fn [] (f i)))))

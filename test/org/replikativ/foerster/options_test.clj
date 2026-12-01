@@ -4,9 +4,9 @@
   (:require [clojure.test :refer [deftest is]]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.moves.kernel :as k]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
-(def ^:private world (v2/world))
+(def ^:private world (spindel/world))
 
 (defn- model [] (task :done))
 

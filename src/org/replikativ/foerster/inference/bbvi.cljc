@@ -11,7 +11,7 @@
             [org.replikativ.foerster.inference.worlds :refer [check-options! particle-options particles]]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.runtime.canonical :refer [with-frozen-caller]]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
             [clojure.set :as set]))
 
@@ -112,8 +112,8 @@
            false: plain steps
            :executor
 
-   Returns: Spin<EmpiricalMeasure> — `num-particles` importance-weighted
-   samples from the final q (with 0 iterations: from the priors); the learned
+   Returns: a CPS operation resolving the EmpiricalMeasure — `num-particles`
+   importance-weighted samples from the final q (with 0 iterations: from the priors); the learned
    q is under `:variational-dists` (see `get-variational-dists`)."
   [model-task num-particles num-iterations & [opts]]
   (check-options! opts (-> particle-options

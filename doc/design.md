@@ -4,8 +4,8 @@ foerster is inference built from one primitive of
 [spindel](https://github.com/replikativ/spindel): the **savepoint**. This
 guide explains how, for readers who want to write an algorithm or understand
 the ones there are. The savepoint itself — its laws, sessions, worlds — is
-described in spindel's
-[savepoints design](https://github.com/replikativ/spindel/blob/main/docs/savepoints.md).
+specified in spindel's engine specification,
+[§8.2 Savepoints](https://github.com/replikativ/spindel/blob/main/docs/engine-spec.md#82-savepoints-r7-r17).
 
 ## Sites are savepoints
 
@@ -147,7 +147,7 @@ under a policy, and `trace/reexecute` re-runs a trace after a move.
 ## Programmable inference and settled results
 
 `foerster.program` composes initialization, target advancement, resampling,
-Markov moves and scored transport with ordinary `spin` / `await` and Clojure
+Markov moves and scored transport with ordinary `task` / `await-op` and Clojure
 control flow. Value populations and complete-trace populations share normalized
 selection weights and total-mass accounting. Markov transitions are compiled by
 `foerster.moves.transition`; proposals and weighted transport have separate contracts.

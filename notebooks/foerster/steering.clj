@@ -16,7 +16,7 @@
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.inference.steer :as steer]
-            [org.replikativ.spindel.v2.core :refer [task]]
+            [org.replikativ.spindel.core :refer [task]]
             [scicloj.kindly.v4.kind :as kind]))
 
 (defn run

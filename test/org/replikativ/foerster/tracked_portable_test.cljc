@@ -11,17 +11,17 @@
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
             [org.replikativ.foerster.tracked :as tracked]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]])
-  #?(:cljs (:require-macros [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]])
+  #?(:cljs (:require-macros [org.replikativ.spindel.core :as spindel :refer [task]]
                             [org.replikativ.foerster.runtime.async :refer [await-op]]
                             [org.replikativ.foerster.tracked :as tracked])))
 
 (defn- run-spin
   "Run `task-fn`'s task in a fresh world; `check` gets its result."
   [task-fn check done]
-  (let [context (v2/world)
+  (let [context (spindel/world)
         finish (fn [outcome] (check outcome) (done))]
-    (binding [v2/*world* context]
+    (binding [spindel/*world* context]
       ((async/op-of (task-fn)) finish finish))))
 
 (defn- model []

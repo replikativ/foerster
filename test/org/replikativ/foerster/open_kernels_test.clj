@@ -12,7 +12,7 @@
             [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.proposal :as proposal]
             [org.replikativ.foerster.runtime.trace :as itrace]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (def ^:private ys [1.4 0.6 1.1 0.9 1.7 1.2 0.8 1.3])
 

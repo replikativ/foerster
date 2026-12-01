@@ -13,12 +13,12 @@
             [org.replikativ.foerster.causal.counterfactual :as cf]
             [org.replikativ.foerster.runtime.gfi :as gfi]
             [org.replikativ.foerster.runtime.trace :as trace]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.runtime.async :as async :refer [await-op]]))
 
 (defmacro model
   "Write ordinary simulator code; this wrapper records source for analysis.
-  Like analysis/model, the body is already inside a spin. No mask declaration."
+  Like analysis/model, the body is already inside a task. No mask declaration."
   [args & body]
   `(analysis/model ~args ~@body))
 

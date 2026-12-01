@@ -1,23 +1,23 @@
 # Language
 
-A foerster model is a [spindel](https://github.com/replikativ/spindel) spin
+A foerster model is a [spindel](https://github.com/replikativ/spindel) task
 that calls three effects: `sample`, `observe` and `factor` (and, to record
 what it computes, `deterministic`). Everything else is ordinary Clojure.
 
 ```clojure
 (require '[org.replikativ.foerster.effects :refer [sample observe factor]]
          '[org.replikativ.foerster.dist :as dist]
-         '[org.replikativ.spindel.spin.cps :refer [spin]])
+         '[org.replikativ.spindel.core :refer [task]])
 
 (defn model []
-  (spin
+  (task
    (let [mu (sample (dist/normal 0.0 10.0) :id :mu)]
      (observe (dist/normal mu 1.0) 1.3)
      (factor (if (pos? mu) 0.0 -1.0))
      mu)))
 ```
 
-The value of the spin — here `mu` — is what the posterior is over.
+The value of the task — here `mu` — is what the posterior is over.
 
 ## Sites
 
@@ -60,7 +60,7 @@ move, a constraint, `:init` and a policy's `:draw` take precedence.
 To draw from the prior, run a model under `gfi/simulate` (see the
 [programmable inference notebook](https://replikativ.github.io/foerster/foerster.programmable.html))
 or importance sampling, which also record the trace. A model run with no
-inference at all — deref'd in a bare world — simulates forward too: every
+inference at all — its value read in a bare world — simulates forward too: every
 site draws afresh, observations add to the world's `[:inference :log-weight]`,
 and nothing is recorded.
 
@@ -76,21 +76,21 @@ a bare forward run alike.
 - A site with `:id` is addressed by it. A vector id is a hierarchical name:
   `:id [:step 3 :x]`.
 - Without `:id`, the address is **structural**: the site's source location,
-  how often it was reached in the current run of its spin, and the
+  how often it was reached in the current run of its task, and the
   surrounding scope. It does not depend on which *other* sites ran before, so
   a site keeps its address when control flow upstream changes — which MCMC
   over programs with branches needs.
-- `with-scope` (spindel `engine.addressing`) prefixes the names of the sites
-  inside it: in a loop, `(with-scope [:step i] (sample d :id :x))` addresses
+- `with-path` (`org.replikativ.spindel.core`) prefixes the names of the sites
+  inside it: in a loop, `(with-path [:step i] (sample d :id :x))` addresses
   `[:step 0 :x]`, `[:step 1 :x]`, … — Gen's `:step => i => :x`.
 
 An `:id` must be unique within a run: a site reached twice under one name
 is an error ("Duplicate site address"). In a loop, use a vector id that
-includes the loop index, `:id [:y i]`, or `with-scope`.
+includes the loop index, `:id [:y i]`, or `with-path`.
 
 Name the sites you will refer to — to constrain, intervene on or read from a
 trace. Naming matters for reproducibility too: an unnamed site's address
-includes the identity of its spin, and a spin created again in the same world
+includes the identity of its task, and a task created again in the same world
 gets a new one, so its random stream changes (see
 [reproducibility](distributions.md#reproducibility)).
 
@@ -101,8 +101,8 @@ it forks with the particle (Anglican's `mem` and Chinese restaurant
 process):
 
 ```clojure
-(let [mean-of (process/mem (fn [k] (spin (sample (dist/normal 0 10) :id [:mean k]))))]
-  (spin
+(let [mean-of (process/mem (fn [k] (task (sample (dist/normal 0 10) :id [:mean k]))))]
+  (task
    (let [k (await (process/crp-draw :clusters 1.0 :id [:z i]))   ; a table index
          mu (await (mean-of k))]                                ; drawn once per table
      (observe (dist/normal mu 1.0) y :id [:y i]))))
@@ -124,7 +124,7 @@ observes against — reasoning about another agent's reasoning, as Anglican's
 `conditional` did:
 
 ```clojure
-(let [their-belief (await (infer/conditional (inner-model evidence) {:method :enumerate}))
+(let [their-belief (await (infer/conditional #(inner-model evidence) {:method :enumerate}))
       x (sample their-belief :id :their-guess)]
   …)
 ```
@@ -141,59 +141,66 @@ interventions — take a set of addresses or a spindel **selector**
 `(select/prefix [:step])`, `(select/site :inference/choose)`, combined with
 `union`, `intersection` and `complement*`.
 
-## The rules of the spin macro
+## The rules of the task macro
 
-A spin body is transformed into continuation-passing style, so that an
+A task body is transformed into continuation-passing style, so that an
 inference algorithm can suspend it at a site, fork the world it runs in, and
 resume it — any number of times. The transformation only sees code that is
-lexically inside the `spin`:
+lexically inside the `task`:
 
-- **Keep effects inside an explicit `spin` scope.** Native `doseq` and
+- **Keep effects inside an explicit `task` scope.** Native `doseq` and
   `loop`/`recur` expand within that scope, including nested `doseq` bindings
   and modifiers:
 
   ```clojure
-  (spin (doseq [y ys] (observe (dist/normal mu 1.0) y)))
+  (task (doseq [y ys] (observe (dist/normal mu 1.0) y)))
   ```
 
   Ordinary `map`, `filter`, `reduce` and lazy `for` keep Clojure's function
   and realization boundaries. They do not acquire suspension semantics.
   Visible bare effects in unsupported closures are rejected during
   transformation; an opaque function call cannot be checked this way.
-  A callback that performs effects must return its own `spin`, and its
-  caller must explicitly await the returned spins. For sequential processing:
+  A callback that performs effects must return its own `task`, and its
+  caller must explicitly await the returned tasks. For sequential processing:
 
   ```clojure
-  (defn score [mu y] (spin (observe (dist/normal mu 1.0) y)))
-  (spin (doseq [y ys] (await (score mu y))))
+  (defn score [mu y] (task (observe (dist/normal mu 1.0) y)))
+  (task (doseq [y ys] (await (score mu y))))
   ```
 
   Use `loop`/`recur` when accumulating a result between effectful steps.
   Pure higher-order functions and lazy sequences retain their host semantics.
 
-- **Use `await` for other spins and `track` for signals, never `@`** inside a
-  spin body (spindel's rules apply unchanged).
+- **Use `await` for other tasks and `track` for signals, never `@`** inside a
+  task body (spindel's rules apply unchanged).
 - A model's randomness must come from its sites (or `foerster.random`), not
   from `rand`: only site draws are recorded, keyed and reproducible.
 
-A model can call functions that build spins — a sub-model is a function
-returning a `spin`, awaited from the parent:
+A model can call functions that build tasks — a sub-model is a function
+returning a `task`, awaited from the parent:
 
 ```clojure
-(defn noisy [mu] (spin (sample (dist/normal mu 1.0))))
-(spin (let [x (await (noisy 0.0))] …))
+(defn noisy [mu] (task (sample (dist/normal mu 1.0))))
+(task (let [x (await (noisy 0.0))] …))
 ```
 
-foerster's operations come in two shapes. `infer/infer`, `infer/predictive`
-and the models are **spins**; the trace operations (`gfi/simulate`,
-`gfi/update`, `involutive/step`, `smc/stream`, …) are **CPS operations**,
-functions of `resolve` and `reject`. `await` takes both, so inside a spin
-they compose the same way. At the REPL (JVM), deref a spin and wrap a CPS
-operation in one:
+foerster's operations come in two shapes. `infer/infer`, `infer/conditional`
+and the models are **tasks**; the `-op` drivers, `infer/predictive` and the
+trace operations (`gfi/simulate`, `gfi/update`, `involutive/step`,
+`smc/stream`, …) are **CPS operations**, functions of `resolve` and
+`reject` that run as host code. Inside a task, `await` a task and `await-op`
+(`org.replikativ.foerster.runtime.async`) a CPS operation. Only
+`gfi/run-policy*`, which hands back its session before the run ends, makes
+its world when called, so call it as host code (a driver), not in a task
+body. At the REPL (JVM), bind a world you own, read a task's value, and make
+a CPS operation a task first (`async/as-task`):
 
 ```clojure
-@(infer/infer (model) {:method :smc})
-(sp/with-context world @(spin (await (gfi/simulate (model)))))
+(def world (sp/world))
+(binding [sp/*world* world]
+  [(sp/value (infer/infer model {:method :smc :particles 1000}))
+   (sp/value (async/as-task (gfi/simulate model)))])
+(sp/release-world! world)
 ```
 
 ## Interventions from inside

@@ -4,7 +4,7 @@
   Every root world an inference creates (a session's root, a chain's world,
   the frozen fork of the caller's world) is created through `world` or
   `fork`, which register it here. Cancelling the lifetime releases them:
-  every world forked from a root goes with it (engine v2 F2), the model
+  every world forked from a root goes with it (spindel's F2), the model
   runs in them stop, and a driver waiting on one of them settles with
   `::released` (savepoint ends, `async/op-of`). A root created after the
   cancellation is released at once and refused, and `check!` throws, so a
@@ -18,8 +18,8 @@
 
   Roots are held weakly: a long inference creating many short-lived roots
   keeps none of them alive."
-  (:require [org.replikativ.spindel.v2.core :as v2]
-            [org.replikativ.spindel.v2.host :as hs]))
+  (:require [org.replikativ.spindel.core :as spindel]
+            [org.replikativ.spindel.host :as hs]))
 
 (defn create [] (atom {:state :running :roots [] :prune 8 :admitting 0}))
 
@@ -34,10 +34,10 @@
   (assoc opts ::lifetime l))
 
 (defn cancelled-ex []
-  (v2/cancelled-ex ::cancelled))
+  (spindel/cancelled-ex ::cancelled))
 
 (defn- stop? [e]
-  (and e (or (v2/cancelled? e) (:spindel/released (ex-data e)))))
+  (and e (or (spindel/cancelled? e) (:spindel/released (ex-data e)))))
 
 (defn stopping?
   "Whether error `e` (or one of its causes) means the inference was
@@ -75,20 +75,20 @@
                                            (assoc s :roots roots)))
                                        s)))]
       (when (= :cancelled (:state before))
-        (v2/release-world! w)
+        (spindel/release-world! w)
         (throw (cancelled-ex)))))
   w)
 
 (defn world
-  "A new root world (`v2/world` with `world-opts`), owned by the lifetime
+  "A new root world (`spindel/world` with `world-opts`), owned by the lifetime
   `opts` name."
   [opts world-opts]
-  (own! opts (if world-opts (v2/world world-opts) (v2/world))))
+  (own! opts (if world-opts (spindel/world world-opts) (spindel/world))))
 
 (defn fork
-  "A host fork of `source` (`v2/fork!`), owned by the lifetime `opts` name."
+  "A host fork of `source` (`spindel/fork!`), owned by the lifetime `opts` name."
   [opts source]
-  (own! opts (v2/fork! source)))
+  (own! opts (spindel/fork! source)))
 
 (defn- cancel-update! [l update-state]
   (let [[before after] (swap-vals! l (fn [s]
@@ -99,7 +99,7 @@
     (when (and (= :cancelled (:state after)) (zero? (:admitting after)))
       (doseq [r (:roots before)]
         (when-let [w (hs/deref-weak r)]
-          (try (v2/release-world! w) (catch #?(:clj Throwable :cljs :default) _ nil)))))))
+          (try (spindel/release-world! w) (catch #?(:clj Throwable :cljs :default) _ nil)))))))
 
 (defn with-admission
   "Run synchronous world setup while retaining the lifetime's roots. A

@@ -4,7 +4,7 @@
             [org.replikativ.foerster.dist :as d]
             [org.replikativ.foerster.inference.scmc :as scmc]
             [org.replikativ.spindel.incremental.interval :as iv]
-            [org.replikativ.spindel.v2.core :as v2 :refer [spin track]])
+            [org.replikativ.spindel.core :as spindel :refer [spin track]])
   (:import [java.util.concurrent LinkedBlockingQueue TimeUnit]))
 
 (def ^:dynamic *calls* nil)
@@ -267,7 +267,7 @@
   it delivers, `f` withdrawing the observation."
   [c]
   (let [q (LinkedBlockingQueue.)]
-    {:queue q :stop (v2/observe! c (fn [v err?] (.put q [v err?])))}))
+    {:queue q :stop (spindel/observe! c (fn [v err?] (.put q [v err?])))}))
 
 (defn- acknowledged
   "The receipt of publication `n`, once the observer has delivered the
@@ -287,8 +287,8 @@
 (defn- release!
   "Release world `w` and join its shutdown."
   [w]
-  (v2/release-world! w)
-  (when-not (v2/await-complete w acknowledgement-timeout-ms false)
+  (spindel/release-world! w)
+  (when-not (spindel/await-complete w acknowledgement-timeout-ms false)
     (throw (ex-info "A telemetry world did not complete after release" {}))))
 
 (defn- releasing
@@ -303,15 +303,15 @@
     r))
 
 (defn reactive-demo [opts]
-  (let [world (v2/world)
+  (let [world (spindel/world)
         publications (atom 0)]
     (releasing
      world
      (fn []
-       (binding [v2/*world* world]
+       (binding [spindel/*world* world]
          (let [rows (observations)
-               source (v2/signal {:revision 0 :base-revision 0 :rows [] :scorer scorer-id ::publication 0})
-               owner (v2/atom (owner-state opts))
+               source (spindel/signal {:revision 0 :base-revision 0 :rows [] :scorer scorer-id ::publication 0})
+               owner (spindel/atom (owner-state opts))
                c (consumer source owner)
                acks (observer c)
                _ (acknowledged acks 0)
@@ -320,17 +320,17 @@
                ;; update ran
                publish (fn [source acks snapshot]
                          (let [n (swap! publications inc)]
-                           (v2/write! source (assoc snapshot ::publication n))
+                           (spindel/write! source (assoc snapshot ::publication n))
                            (acknowledged acks n)))
                in-branch (fn [snapshot f]
-                           (let [branch (v2/fork! world)]
+                           (let [branch (spindel/fork! world)]
                              (releasing
                               branch
                               (fn []
-                                (binding [v2/*world* branch]
-                                  (let [branch-acks (observer (v2/in-world branch c))]
+                                (binding [spindel/*world* branch]
+                                  (let [branch-acks (observer (spindel/in-world branch c))]
                                     (try
-                                      (f (publish (v2/in-world branch source) branch-acks snapshot))
+                                      (f (publish (spindel/in-world branch source) branch-acks snapshot))
                                       (finally ((:stop branch-acks))))))))))
                snapshots [{:revision 1 :base-revision 0 :rows (subvec rows 0 60)}
                           {:revision 2 :base-revision 1 :rows (subvec rows 0 180)}
@@ -343,7 +343,7 @@
                          (publish source acks {:revision 5 :base-revision 4 :rows [(first rows) (first rows)] :scorer scorer-id})]
                stable? (= before (:engine @owner))
                duplicate (publish source acks (assoc (peek snapshots) :scorer scorer-id))
-               current #(:receipt (v2/value c acknowledgement-timeout-ms nil))
+               current #(:receipt (spindel/value c acknowledgement-timeout-ms nil))
                branch-result (in-branch {:revision 5 :base-revision 4 :scorer scorer-id
                                          :rows (conj (corrected rows) {:id 300 :load 1.0 :requests 8 :failures 8})}
                                         identity)

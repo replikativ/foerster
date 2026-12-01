@@ -1,13 +1,13 @@
 (ns org.replikativ.foerster.core-reexport-test
   "The modelling primitives work when required from foerster.core and task
-  from spindel's v2 core, the one-namespace-per-library form the docs show."
+  from spindel's core, the one-namespace-per-library form the docs show."
   (:require [clojure.test :refer [deftest is]]
             [org.replikativ.foerster.benchmark-test :as b]
             [org.replikativ.foerster.core :as infer :refer [sample observe factor]]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.weights :as weights]
-            [org.replikativ.spindel.v2.core :refer [task]]))
+            [org.replikativ.spindel.core :refer [task]]))
 
 (defn- dice
   "Two dice, a hard constraint (the sum is 7) and a soft one (a noisy reading

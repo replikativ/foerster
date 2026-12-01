@@ -7,7 +7,7 @@
             [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.inference.smc2 :as smc2]
             [org.replikativ.foerster.runtime.scope :as scope]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- run [operation]
   (let [result (promise)]
@@ -19,10 +19,10 @@
         (throw (ex-info "Filter operation timed out" {}))))))
 
 (defn- with-root [f]
-  (let [root (v2/world)]
+  (let [root (spindel/world)]
     (try
-      (binding [v2/*world* root] (f))
-      (finally (v2/release-world! root)))))
+      (binding [spindel/*world* root] (f))
+      (finally (spindel/release-world! root)))))
 
 (deftest smc2-rejects-a-parameter-prior-after-an-inner-latent
   (with-root
