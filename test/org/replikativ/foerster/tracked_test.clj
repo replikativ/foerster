@@ -101,9 +101,9 @@
 (defn- mixture []
   (tracked-model [w (sample (dist/beta 2.0 2.0) :id :w)]
                  (let [zs (tracked/keyed [i (range (count points)) :key identity]
-                                       (let [z (sample (dist/flip w) :id [:z i])]
-                                         (observe (dist/normal (if z 1.0 -1.0) 1.0) (nth points i) :id [:x i])
-                                         z))]
+                                         (let [z (sample (dist/flip w) :id [:z i])]
+                                           (observe (dist/normal (if z 1.0 -1.0) 1.0) (nth points i) :id [:x i])
+                                           z))]
                    [w (count (filter true? zs))])))
 
 (defn- mixture-flat []
@@ -120,22 +120,22 @@
   ;; each item samples one of two sites, by its indicator
   (tracked-model [mu (sample (dist/normal 0.0 1.0) :id :mu)]
                  (tracked/keyed [i (range 3) :key identity]
-                              (let [z (sample (dist/flip 0.5) :id [:z i])
-                                    v (if z
-                                        (sample (dist/normal mu 1.0) :id [:a i])
-                                        (sample (dist/normal 5.0 1.0) :id [:b i]))]
-                                (observe (dist/normal v 1.0) 0.5 :id [:y i])
-                                z))))
+                                (let [z (sample (dist/flip 0.5) :id [:z i])
+                                      v (if z
+                                          (sample (dist/normal mu 1.0) :id [:a i])
+                                          (sample (dist/normal 5.0 1.0) :id [:b i]))]
+                                  (observe (dist/normal v 1.0) 0.5 :id [:y i])
+                                  z))))
 
 (defn- impossible
   "Item 0 with z true observes 2.0 under Uniform(0,1): density zero."
   []
   (tracked-model []
                  (tracked/keyed [i (range 3) :key identity]
-                              (let [z (sample (dist/flip 0.5) :id [:z i])]
-                                (observe (dist/uniform 0.0 1.0) (if (and z (zero? i)) 2.0 0.5) :id [:y i])
-                                (observe (dist/normal (if z 1.0 0.0) 1.0) 0.3 :id [:o i])
-                                z))))
+                                (let [z (sample (dist/flip 0.5) :id [:z i])]
+                                  (observe (dist/uniform 0.0 1.0) (if (and z (zero? i)) 2.0 0.5) :id [:y i])
+                                  (observe (dist/normal (if z 1.0 0.0) 1.0) 0.3 :id [:o i])
+                                  z))))
 
 (defn- counted
   "The number of items is a choice in the root."
@@ -143,7 +143,7 @@
   (tracked-model []
                  (let [k (sample (dist/uniform-discrete 1 4) :id :k)]
                    (count (tracked/keyed [i (range k) :key identity]
-                                       (sample (dist/normal 0.0 1.0) :id [:v i]))))))
+                                         (sample (dist/normal 0.0 1.0) :id [:v i]))))))
 
 ;; -----------------------------------------------------------------------------
 ;; Cheap moves against replay, from-scratch and flat
@@ -284,7 +284,7 @@
   ;; the task changes the region's value: no cheap moves
   (task (let [w (sample (dist/beta 2.0 2.0) :id :w)
               n (tracked (count (filter true? (tracked/keyed [i (range 3) :key identity]
-                                                           (sample (dist/flip w) :id [:z i])))))]
+                                                             (sample (dist/flip w) :id [:z i])))))]
           (* 10 n))))
 
 (deftest a-region-whose-value-the-task-changes-replays
@@ -301,7 +301,7 @@
     (with-session [s]
       (let [t (run s (fn [] (tracked-model []
                                            (tracked/keyed [i (range 2) :key identity]
-                                                        (v2/await (v2/spin (sample (dist/normal 0.0 1.0) :id [:a i]))))))
+                                                          (v2/await (v2/spin (sample (dist/normal 0.0 1.0) :id [:a i]))))))
                    (itrace/policy))]
         (is (caused-by? ::tracked/site-under-tracked (:trace/error t))))))
   (testing "keyed outside a tracked region"
@@ -324,8 +324,8 @@
   (with-session [s]
     (let [t (run s (fn [] (tracked-model []
                                          (tracked/keyed [i (range 2) :key identity]
-                                                      (v2/swap-world! (v2/current-world) update :writes (fnil inc 0))
-                                                      (sample (dist/flip 0.5) :id [:z i]))))
+                                                        (v2/swap-world! (v2/current-world) update :writes (fnil inc 0))
+                                                        (sample (dist/flip 0.5) :id [:z i]))))
                  (itrace/policy))]
       (is (nil? (:trace/error t)))
       (is (caused-by? ::tracked/not-repeat-safe
@@ -350,9 +350,9 @@
   (tracked-model [j (sample (dist/discrete [1.0 1.0 1.0]) :id :j)]
                  (let [p (nth ps j)]
                    (tracked/keyed [i (range (count few)) :key identity]
-                                (let [z (sample (dist/flip p) :id [:z i])]
-                                  (observe (dist/normal (if z 1.0 -1.0) 1.0) (nth few i) :id [:x i])
-                                  z))
+                                  (let [z (sample (dist/flip p) :id [:z i])]
+                                    (observe (dist/normal (if z 1.0 -1.0) 1.0) (nth few i) :id [:x i])
+                                    z))
                    p)))
 
 (defn- discrete-flat []

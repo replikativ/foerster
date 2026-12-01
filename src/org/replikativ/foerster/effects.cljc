@@ -106,7 +106,7 @@
       ;; in a tracked region: recorded, not published
       :tracked (do (when (:stream options) (throw (tracked/barrier-ex address)))
                    (tracked/tracked-op ctx :inference/choose address payload
-                                     #(tracked/forward-choose w source options address)))
+                                       #(tracked/forward-choose w source options address)))
       (if (sp/handled? w :inference/choose)
         (sp/publish-op :inference/choose payload address)
         (forward-choose source options address)))))
@@ -135,7 +135,7 @@
         address (sp/address (:id options) ctx)]
     (case (tracked/site-mode w ctx)
       :tracked (tracked/tracked-op ctx :inference/deterministic address {:value value}
-                                 (fn [] [{:value value :note {:deterministic? true}} 0.0]))
+                                   (fn [] [{:value value :note {:deterministic? true}} 0.0]))
       (if (sp/handled? w :inference/deterministic)
         (sp/publish-op :inference/deterministic {:value value} address)
         [:value value]))))
@@ -203,8 +203,8 @@
       :tracked (let [address (sp/address nil ctx)]
                  (when barrier (throw (tracked/barrier-ex address)))
                  (tracked/tracked-op ctx :inference/factor address {:log-weight log-weight :site (:site ctx)}
-                                   (fn [] [{:value nil :note {:log-prob log-weight :log-lik log-weight :factor? true}}
-                                           log-weight])))
+                                     (fn [] [{:value nil :note {:log-prob log-weight :log-lik log-weight :factor? true}}
+                                             log-weight])))
       (if (sp/handled? w :inference/factor)
         (sp/publish-op :inference/factor
                        (cond-> {:log-weight log-weight :site (:site ctx)} barrier (assoc :barrier true))
