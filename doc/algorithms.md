@@ -750,8 +750,8 @@ their sizes do not bound their cost.
 
 ## Incremental trace moves
 
-Complete keyed regions use incremental re-execution through the same public MH
-and kernel paths. `(k/finite-gibbs-kernel iterations address opts)` composes
+Tracked regions (`tracked-model`, `keyed`) take incremental moves through the
+same public MH and kernel paths. `(k/finite-gibbs-kernel iterations address opts)` composes
 fixed-address finite-support Gibbs with other Markov descriptors. It requires
 fixed site structure and unchanged auxiliary choices. See the
 [incremental inference guide](incremental-inference.org) for prefix fallback,

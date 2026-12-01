@@ -45,7 +45,7 @@
   [session model policy anchor? resolve reject]
   (let [fail (fn [error]
                ((sp/close! session) (fn [_] (reject error)) (fn [_] (reject error))))]
-    ((trace/run session model policy {:anchor? anchor?})
+    ((itrace/run session model policy {:anchor? anchor?})
      (fn [t]
        ;; a program that threw is a failed run, not a trace
        (if-let [error (:trace/error t)]
@@ -284,9 +284,10 @@
                         (itrace/reexecute trace (let [existing (filter #(contains? old-by %) (keys constraints))]
                                                   (if (seq existing) (set existing) #{from}))
                                           (itrace/policy {:keep? true :constraints fixed :out-of-support :keep
-                                                          :draw (fn [sp _]
-                                                                  (when-let [[_ v] (find moved (:savepoint/address sp))]
-                                                                    {:value v :symmetric? true}))})
+                                                          :draw (itrace/targeted (keys moved)
+                                                                                 (fn [sp _]
+                                                                                   {:value (get moved (:savepoint/address sp))
+                                                                                    :symmetric? true}))})
                                           {:anchor? itrace/anchor?}))
                       constraints allow-unvisited?
                       (fn [t' done] (trace/release! t' trace) (done))
@@ -330,9 +331,7 @@
       (fn [resolve _] (resolve {:trace trace :weight 0.0}))
       (then (itrace/reexecute trace targets
                               (itrace/policy {:keep? true
-                                              :draw (fn [sp old-entry]
-                                                      (when (contains? targets (:savepoint/address sp))
-                                                        (itrace/prior-draw sp old-entry)))})
+                                              :draw (itrace/targeted targets itrace/prior-draw)})
                               {:anchor? itrace/anchor?})
             (fn [t'] {:trace t' :weight (itrace/mh-log-ratio trace t' (constantly 0.0))})))))
 

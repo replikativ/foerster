@@ -65,8 +65,8 @@
   [trace address q beta context]
   (fn [resolve reject]
     (let [context (cond-> context (some? beta) (assoc :temperature beta))
-          move (tc/policy context (fn [sp _] (when (= address (:savepoint/address sp))
-                                               {:value q :symmetric? true})))]
+          move (tc/policy context #{address} (fn [sp _] (when (= address (:savepoint/address sp))
+                                                          {:value q :symmetric? true})))]
       ((itrace/reexecute trace #{address} move (tc/replay-options context trace [::move address (:key context)]))
        (fn [proposed]
          (try
@@ -143,9 +143,9 @@
                                                          #(walk coarse q0 scales steps))]
         (if (zero? accepted)
           (resolve {:trace trace :accepted? false :screened true})
-          (let [move (tc/policy context (fn [s _]
-                                          (when (= address (:savepoint/address s))
-                                            {:value q :symmetric? true})))]
+          (let [move (tc/policy context #{address} (fn [s _]
+                                                     (when (= address (:savepoint/address s))
+                                                       {:value q :symmetric? true})))]
             ((itrace/reexecute trace #{address} move
                                (cond-> (tc/replay-options context)
                                  (sp/seed (:trace/world trace))

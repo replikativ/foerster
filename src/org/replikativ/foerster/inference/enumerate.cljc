@@ -25,6 +25,7 @@
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.runtime.trace :as itrace]
+            [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.spindel.v2.savepoint :as sp]
             [org.replikativ.spindel.v2.core :as v2]
             [org.replikativ.spindel.v2.trace :as trace]))
@@ -177,6 +178,10 @@
                           (if copy?
                             ((branches s 1 true) (fn [[child]] (sp/resume child nil)) fail!)
                             (sp/resume s nil))
+                          ;; a tracked region's sites are decided inside its
+                          ;; computations, never branched on here
+                          (= tracked/tracked-site (:savepoint/site s)) (fail! (tracked/no-controller-ex))
+
                           (latent-site? s) (latent! s)
                           :else (let [{:keys [value]} (decide! s policy)] (continue! s value)))
                         (catch #?(:clj Throwable :cljs :default) e (fail! e))))]

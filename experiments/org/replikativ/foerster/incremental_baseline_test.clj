@@ -1,10 +1,6 @@
 (ns org.replikativ.foerster.incremental-baseline-test
   "The incremental baseline's shapes measure every column at a tiny size.
-  Run explicitly with experiments and test on the classpath. The keyed
-  shape is an ^:engine-v2-gap test: engine v2 currently refuses a savepoint
-  in a computation body, and a `for-keyed` item is a computation whose
-  sample sites are savepoints; whether that refusal is by design or a
-  planned feature is an open engine decision."
+  Run explicitly with experiments and test on the classpath."
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.foerster.incremental-baseline :as baseline]))
 
@@ -19,12 +15,8 @@
     (is (= expected (set (keys row))))
     (is (every? #(and (number? %) (<= 0.0 %)) (vals (dissoc row :case :shape :n))))))
 
-(deftest flat-and-items-measure-every-column
+(deftest every-shape-measures-every-column
   (doseq [shape baseline/shapes]
     (testing (name shape)
       (measured? :regression shape columns)
-      (measured? :mixture shape (cond-> columns (= :items shape) (conj :gibbs))))))
-
-(deftest ^:engine-v2-gap the-keyed-shape-measures-like-flat-and-items
-  (measured? :regression :keyed columns)
-  (measured? :mixture :keyed (conj columns :gibbs)))
+      (measured? :mixture shape (cond-> columns (not= :flat shape) (conj :gibbs))))))

@@ -62,6 +62,9 @@
 
 (effects/register-probabilistic-effects! "org.replikativ.foerster.core")
 
+;; Tracked regions (`tracked-model`, `tracked`, `keyed`) are macros of
+;; `org.replikativ.foerster.tracked`, their one home in both runtimes.
+
 ;; =============================================================================
 ;; Markov chains
 ;; =============================================================================

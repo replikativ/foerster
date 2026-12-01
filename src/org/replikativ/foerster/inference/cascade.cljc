@@ -30,6 +30,7 @@
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.runtime.trace :as itrace]
+            [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.spindel.v2.savepoint :as sp]
             [org.replikativ.spindel.v2.core :as v2]
             [org.replikativ.spindel.v2.trace :as trace]
@@ -192,8 +193,15 @@
                          fail!)))))
                 (run-site! [sp]
                   (try
-                    (if (= smc/start-site (:savepoint/site sp))
+                    (cond
+                      (= smc/start-site (:savepoint/site sp))
                       (sp/resume sp nil)
+
+                      ;; a tracked region's sites are not branched on
+                      (= tracked/tracked-site (:savepoint/site sp))
+                      (fail! (tracked/no-controller-ex))
+
+                      :else
                       (let [{:keys [value]} (decide! sp)]
                         (if (itrace/barrier-site? sp)
                           (if (:stream (:options (:savepoint/payload sp)))
