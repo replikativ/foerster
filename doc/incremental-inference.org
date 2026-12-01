@@ -1,47 +1,66 @@
 #+title: Incremental trace inference
 
-* Supported execution path
+* Tracked regions
 
-Ordinary =:mh= and the shared Markov interpreter use one trace re-execution
-operation. A complete trace can update an independent keyed region by re-running
-its selected child computations. Otherwise the operation replays from a valid
-preceding anchor. =trace/update-step= delegates to the same MH implementation;
-it is not a second acceptance or ownership algorithm.
+A task's sample sites publish savepoints: particle methods resample the
+future from them, and a move replays from the latest one before its site,
+re-running everything after it. A *tracked region* records its sites instead
+of publishing them, so a move of one of them re-runs only the computations
+that hold it.
 
 #+begin_src clojure
-(spin
-  (await (keyed :points (range n)
-           (fn [i]
-             (spin
-               (let [z (sample (dist/flip 0.3) :id [:z i])]
-                 (observe (dist/normal (if z 1.0 -1.0) 1.0)
-                          (nth data i) :id [:y i])
-                 z))))))
+(require '[org.replikativ.foerster.core :refer [sample observe tracked-model keyed]])
+
+(defn mixture [points]
+  (tracked-model [w (sample (dist/beta 2.0 2.0) :id :w)]          ; task: savepoints
+    (let [zs (keyed [i (range (count points)) :key identity]       ; one computation per key
+               (let [z (sample (dist/flip w) :id [:z i])]         ; recorded, not published
+                 (observe (dist/normal (if z 1.0 -1.0) 1.0) (nth points i) :id [:x i])
+                 z))]
+      [w (count (filter true? zs))])))                             ; inside the region
 #+end_src
 
-Name each site's address with its key. The keyed combinator comes from
-=org.replikativ.spindel.spin.keyed=; normal Clojure loops retain their ordinary
-execution semantics. Keys are an explicit independence/re-execution contract:
-body effects must be valid when repeated. Forking a completed world does not
-retract earlier accumulating writes. Use ordinary replay-based models for such
-stateful code; keyed execution does not automatically prove effect safety.
-Only complete traces use the incremental path: streaming
-frontiers and SMC rejuvenation of partial keyed traces are not supported.
+=tracked-model= is a task whose bindings are ordinary task code and whose
+result is the region's. =tracked= alone opens a region inside any task body;
+=keyed= (inside a region) makes one computation per key, as Spindel's
+=for-keyed= does. The region's root and every item re-run from their start
+whenever they re-run, adopting what they created; each re-run records its
+sites again and retracts the ones it no longer reaches.
 
-Once execution enters a keyed region, new site anchors are suppressed, including
-in nested child spins. A checkpoint taken while other keyed children are active
-cannot safely resume the whole computation. Existing upstream anchors remain
-available for fallback. Complete population copies fork the settled end-world;
-they do not replay effects or require an anchor at the first latent site.
+A Metropolis-Hastings or Gibbs move on a site of a region (=mh-step=,
+=update-gibbs=, every kernel built on =reexecute=) forks the completed world,
+re-runs the item holding the site, lets the engine re-run what depends on its
+result, and compares only the entries that changed. Everything else replays,
+and is correct:
 
-The admitted incremental region is conservative. Probability effects in a resumed
-parent or another subsequent keyed collection require prefix replay. The released
-Spindel runtime cannot reliably retire sites skipped by a resumed parent's branch.
-When no valid preceding anchor exists, the operation reports
-=::trace/no-replay-origin= instead of returning a potentially stale trace.
-Nested keyed collection layouts can therefore require replay even when a more
-precise dependency analysis could prove them independent. Newly encountered
-nonlocal effects also trigger fallback or refusal.
+- a trace that is not complete (an SMC frontier);
+- a site of the task (a move on =w= replays from its savepoint and rebuilds
+  the region: every key re-runs, without publishing anything);
+- a model built with =tracked= whose task changes the region's value, or
+  that has more than one region;
+- a move under constraints or interventions on other sites;
+- a move that changes the key set of a =keyed= form;
+- every 64th cheap move in a row, which re-roots the world.
+
+Inside a region every site is decided by the inference's policy, exactly as
+a published site would be, from the same per-address random streams. A
+region is one SMC step: its observations are not barriers, so SMC and
+importance sampling weigh it as a whole. Exact enumeration and the cascade
+refuse it (=::keyed/no-controller=).
+
+The contract: a region's computations may run any number of times, and one
+that is not re-run keeps what it recorded. They must read only their
+captures, the computations they await, the signals they track, and world
+state that does not change during inference; and write no world state,
+atoms or signals. Captures are compared by identity (scalars by value), so a
+value rebuilt by the root on every run (a vector, a distribution) re-runs
+every item: build per-item values inside the item. Sites in a plain =spin=
+or task inside a region, =:stream= sites and barrier factors are refused.
+Name a latent site with an =:id= that includes its key.
+
+The root still re-runs when an item's result changes, re-adopting every
+item: a move costs one item plus that bookkeeping, linear in the number of
+keys with a small constant. Items whose results do not change cost one item.
 
 * Finite-support Gibbs
 

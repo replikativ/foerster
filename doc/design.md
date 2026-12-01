@@ -209,20 +209,16 @@ caller's world; SMC² runs in fresh worlds only.
 ## Incremental re-execution (Gen's combinators and argdiffs)
 
 Gen's `Map`, `Unfold` and argdiffs make incremental work explicit in its
-modeling interface. Foerster supports a narrower route through keyed child
-spins: on a complete trace, an admitted independent region can re-execute
-only selected keys. Ordinary MH and finite-support Gibbs use the shared
-trace re-execution operation; there is no separate incremental acceptance
-algorithm.
+modeling interface. Foerster's route is the tracked region
+(`foerster.runtime.keyed`): its sites are recorded in computations instead
+of published as savepoints, and a move on a complete trace re-runs only the
+computations that hold its targets (and what depends on their results), in
+a fork of the completed world. Ordinary MH and finite-support Gibbs use the
+shared trace re-execution operation; there is no separate incremental
+acceptance algorithm. Every other move replays from an anchor, correctly.
 
-Keys are an explicit independence and repeatability contract, not a proof
-that arbitrary application effects are safe to repeat. Partial streaming
-traces and SMC rejuvenation of partial keyed traces are not supported.
-Subsequent probability effects, unsupported control changes or nonlocal
-effects require prefix replay; without a valid preceding anchor the update
-fails rather than returning a stale trace. Trace and ownership bookkeeping
-can still scan the whole trace, so selected-key execution alone does not
-establish constant-time update cost.
+The region's computations must be repeatable: a contract, checked in tests,
+not a proof. A region is one SMC step.
 
 See [incremental trace inference](incremental-inference.org) for the admission
 rules, finite Gibbs contracts and validation fixtures. The same guide
