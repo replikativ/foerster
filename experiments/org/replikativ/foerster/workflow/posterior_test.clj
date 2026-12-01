@@ -16,7 +16,7 @@
             [muschel.fs :as fs]
             [org.replikativ.foerster.posteriordb :as pdb]
             [org.replikativ.foerster.workflow.posterior :as wp]
-            [org.replikativ.spindel.v2.core :as v2]))
+            [org.replikativ.spindel.core :as spindel]))
 
 (def ^:private posterior "eight_schools-eight_schools_noncentered")
 
@@ -106,10 +106,10 @@
                         (do (reset! seen (:message/content (last (filter #(= :tool-result (:message/role %)) messages))))
                             {:content "Wrote the draws." :tool-calls nil
                              :usage {:input-tokens 0 :output-tokens 0} :stop-reason :end-turn})))]
-        (let [result (binding [v2/*world* w]
-                       (v2/value (evaluation/evaluate room team :analyst (wp/definition posterior) (wp/evaluator posterior)
-                                                      {:world-setup (wp/world-setup posterior)})
-                                 120000 ::timeout))]
+        (let [result (binding [spindel/*world* w]
+                       (spindel/value (evaluation/evaluate room team :analyst (wp/definition posterior) (wp/evaluator posterior)
+                                                           {:world-setup (wp/world-setup posterior)})
+                                      120000 ::timeout))]
           {:outcome result
            :tool-result @seen
            :receipt (:attempt-receipt result)
