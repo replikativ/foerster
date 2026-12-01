@@ -49,8 +49,8 @@
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.tracked :refer [tracked-model keyed]]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.v2.core :as v2 :refer [task]]
-            [org.replikativ.spindel.v2.trace :as trace]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]
+            [org.replikativ.spindel.trace :as trace]))
 
 ;; --- robust regression (case study 1) ---------------------------------------
 
@@ -115,7 +115,7 @@
          b (sample (dist/normal 0.0 1.0) :id :b)]
      (loop [i 0]
        (when (< i (count xs))
-         (v2/await (v2/with-key i (regression-item m b (nth xs i) (nth ys i) i)))
+         (spindel/await (spindel/with-key i (regression-item m b (nth xs i) (nth ys i) i)))
          (recur (inc i))))
      [m b])))
 
@@ -182,7 +182,7 @@
          mu1 (sample (dist/mvn (prior-means 1) mean-cov) :id [:mu 1])]
      (loop [i 0]
        (when (< i (count points))
-         (v2/await (v2/with-key i (mixture-item w mu0 mu1 (nth points i) i)))
+         (spindel/await (spindel/with-key i (mixture-item w mu0 mu1 (nth points i) i)))
          (recur (inc i))))
      [w mu0 mu1])))
 
