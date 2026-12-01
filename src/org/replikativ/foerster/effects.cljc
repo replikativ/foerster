@@ -6,9 +6,11 @@
 
   A choose site is a savepoint when its world handles `:inference/choose`
   (inference: `foerster.inference.smc`, `foerster.runtime.trace`); otherwise it is forward
-  simulation."
+  simulation. Inside a tracked region (`foerster.runtime.keyed`) a site is
+  recorded instead of published."
   (:require [org.replikativ.spindel.v2.core :as v2]
             [org.replikativ.spindel.v2.savepoint :as sp]
+            [org.replikativ.foerster.runtime.keyed :as keyed]
             [org.replikativ.foerster.dist :as dist])
   ;; the spin macro knows sample/observe/factor only once this namespace has
   ;; registered them on the JVM, where ClojureScript's macros expand
@@ -90,18 +92,24 @@
   "A choose site is a savepoint when its world handles `:inference/choose`: it
   is published, and a trace policy decides and scores it (`foerster.runtime.trace`).
   Otherwise it is forward simulation. `:site` (the call site, as v2 hashes
-  it) matches it to its static site (`foerster.analysis`)."
+  it) matches it to its static site (`foerster.analysis`). In a tracked
+  region (`foerster.runtime.keyed`) the site is decided and recorded there."
   [source options ctx]
-  (let [address (sp/address (:id options) ctx)]
-    (if (sp/handled? (v2/current-world) :inference/choose)
-      (sp/publish-op :inference/choose
-                     {:dist source
-                      :observed? (contains? options :observe)
-                      :value (:observe options)
-                      :options (dissoc options :id :observe)
-                      :site (:site ctx)}
-                     address)
-      (forward-choose source options address))))
+  (let [address (sp/address (:id options) ctx)
+        w (v2/current-world)
+        payload {:dist source
+                 :observed? (contains? options :observe)
+                 :value (:observe options)
+                 :options (dissoc options :id :observe)
+                 :site (:site ctx)}]
+    (case (keyed/site-mode w ctx)
+      ;; in a tracked region: recorded, not published
+      :tracked (do (when (:stream options) (throw (keyed/barrier-ex address)))
+                   (keyed/tracked-op ctx :inference/choose address payload
+                                     #(keyed/forward-choose w source options address)))
+      (if (sp/handled? w :inference/choose)
+        (sp/publish-op :inference/choose payload address)
+        (forward-choose source options address)))))
 
 ;; =============================================================================
 ;; Deterministic sites
@@ -123,9 +131,14 @@
   (throw (ex-info "deterministic called outside of a task body" {})))
 
 (defn- deterministic-op [value options ctx]
-  (if (sp/handled? (v2/current-world) :inference/deterministic)
-    (sp/publish-op :inference/deterministic {:value value} (sp/address (:id options) ctx))
-    [:value value]))
+  (let [w (v2/current-world)
+        address (sp/address (:id options) ctx)]
+    (case (keyed/site-mode w ctx)
+      :tracked (keyed/tracked-op ctx :inference/deterministic address {:value value}
+                                 (fn [] [{:value value :note {:deterministic? true}} 0.0]))
+      (if (sp/handled? w :inference/deterministic)
+        (sp/publish-op :inference/deterministic {:value value} address)
+        [:value value]))))
 
 ;; =============================================================================
 ;; Interventions
@@ -186,12 +199,18 @@
 
 (defn- factor-op [log-weight barrier ctx]
   (let [w (v2/current-world)]
-    (if (sp/handled? w :inference/factor)
-      (sp/publish-op :inference/factor
-                     (cond-> {:log-weight log-weight :site (:site ctx)} barrier (assoc :barrier true))
-                     (sp/address nil ctx))
-      (do (v2/update-in-world! w [:inference :log-weight] (fn [lw] (+ (or lw 0.0) log-weight)))
-          [:value nil]))))
+    (case (keyed/site-mode w ctx)
+      :tracked (let [address (sp/address nil ctx)]
+                 (when barrier (throw (keyed/barrier-ex address)))
+                 (keyed/tracked-op ctx :inference/factor address {:log-weight log-weight :site (:site ctx)}
+                                   (fn [] [{:value nil :note {:log-prob log-weight :log-lik log-weight :factor? true}}
+                                           log-weight])))
+      (if (sp/handled? w :inference/factor)
+        (sp/publish-op :inference/factor
+                       (cond-> {:log-weight log-weight :site (:site ctx)} barrier (assoc :barrier true))
+                       (sp/address nil ctx))
+        (do (v2/update-in-world! w [:inference :log-weight] (fn [lw] (+ (or lw 0.0) log-weight)))
+            [:value nil])))))
 
 (def handlers
   "The v2 effect handlers `(fn [args ctx] op)` of the probabilistic effects,
