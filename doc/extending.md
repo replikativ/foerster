@@ -182,5 +182,5 @@ Every algorithm here is a handler of spindel savepoints: open a session on a
 world, install handlers for `:inference/choose` and `:inference/factor`, and
 resume, fork, copy or abandon the savepoints they receive.
 `foerster.inference.smc` is the reference; the [design](design.md) guide explains the
-structure and spindel's [savepoints](https://github.com/replikativ/spindel/blob/main/docs/savepoints.md)
-the primitive.
+structure and spindel's engine specification
+([§8.2 Savepoints](https://github.com/replikativ/spindel/blob/main/docs/engine-spec.md#82-savepoints-r7-r17)) the primitive.

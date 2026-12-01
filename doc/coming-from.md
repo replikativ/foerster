@@ -117,9 +117,9 @@ foerster implements Gen's generative function interface over its traces
 | `{:x => i => :y} ~ …` | `:id [:x i :y]`, or `with-path` ([addresses](language.md#addresses)) |
 | `{:sub} ~ g()` | `(await (g))` inside `with-path [:sub]` |
 | `choicemap((:x, 1.0))` | a map `{:x 1.0}` |
-| `simulate(f, args)` | `(gfi/simulate f)` |
-| `generate(f, args, constraints)` | `(gfi/generate f constraints)` → `{:trace :weight}` |
-| `assess(f, args, choices)` | `(gfi/assess f choices)` |
+| `simulate(f, args)` | `(gfi/simulate #(f args))` |
+| `generate(f, args, constraints)` | `(gfi/generate #(f args) constraints)` → `{:trace :weight}` |
+| `assess(f, args, choices)` | `(gfi/assess #(f args) choices)` |
 | `update(tr, args, argdiffs, constraints)` | `(gfi/update tr constraints)` → `{:trace :weight :discard}` |
 | `regenerate(tr, args, argdiffs, sel)` | `(gfi/regenerate tr selection)` |
 | `select(:x)` | `#{:x}`, or a spindel selector (`select/id`, `select/path`, `select/prefix`) |

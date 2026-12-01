@@ -17,7 +17,7 @@ An ordinary source-backed `defn` works:
          '[org.replikativ.foerster.amortized.compiler :as compiler]
          '[org.replikativ.foerster-raster.amortized :as gsdm]
          '[org.replikativ.foerster.runtime.async :refer [await-op]]
-         '[org.replikativ.spindel.core :refer [task]])
+         '[org.replikativ.spindel.core :as sp :refer [task]])
 
 (defn simulator []
   (task
@@ -33,14 +33,20 @@ An ordinary source-backed `defn` works:
 (:attention-edges sim-task)
 (:compilation sim-task)
 
-(task
- (let [fitted (await-op (amortized/train sim-task (gsdm/backend)
-                        {:simulations 4096 :seed 811
-                         :stages [{:updates 100000 :rate 0.0003}
-                                  {:updates 100000 :rate 0.00005}]}))
-       posterior (await-op (amortized/infer fitted {:x 1.0 :y 2.5} {:draws 512}))]
-   (await-op (amortized/worlds fitted posterior {:x 1.0 :y 2.5}
-               [[:z-zero {:z {:do 0.0}}]]))))
+;; tasks run in a world the host owns: bind it, read the value, then
+;; release and join it (`sp/release-world!`, `sp/await-complete`)
+(def world (sp/world))
+
+(binding [sp/*world* world]
+  (sp/value
+   (task
+    (let [fitted (await-op (amortized/train sim-task (gsdm/backend)
+                           {:simulations 4096 :seed 811
+                            :stages [{:updates 100000 :rate 0.0003}
+                                     {:updates 100000 :rate 0.00005}]}))
+          posterior (await-op (amortized/infer fitted {:x 1.0 :y 2.5} {:draws 512}))]
+      (await-op (amortized/worlds fitted posterior {:x 1.0 :y 2.5}
+                  [[:z-zero {:z {:do 0.0}}]]))))))
 ```
 
 The body is ordinary Foerster code. In a REPL, where source for a `defn` may
@@ -245,15 +251,17 @@ The backend receipt at `[:payload :training]` includes the validation history,
 losses by observation mask, selected optimizer step and elapsed time.
 
 ```clojure
-(task
- (let [fitted (await-op (amortized/train sim-task (gsdm/backend)
-                        {:simulations 4096 :validation-simulations 256
-                         :updates 100000 :validation-every 1000
-                         :validation-cases 128 :patience 10 :min-delta 0.001
-                         :max-seconds 120
-                         :on-progress #(prn (select-keys % [:status :updates :validation-loss]))}))]
-   {:outcome (:training-outcome fitted)
-    :deployment (:deployment-status fitted)}))
+(binding [sp/*world* world]
+  (sp/value
+   (task
+    (let [fitted (await-op (amortized/train sim-task (gsdm/backend)
+                           {:simulations 4096 :validation-simulations 256
+                            :updates 100000 :validation-every 1000
+                            :validation-cases 128 :patience 10 :min-delta 0.001
+                            :max-seconds 120
+                            :on-progress #(prn (select-keys % [:status :updates :validation-loss]))}))]
+      {:outcome (:training-outcome fitted)
+       :deployment (:deployment-status fitted)}))))
 ```
 
 The trainer stops with `:budget-exhausted`, `:time-limit`,

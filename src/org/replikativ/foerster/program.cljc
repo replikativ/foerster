@@ -46,9 +46,9 @@
 (defn- unnested
   "The CPS operation `op`, resolving only after its own call has returned:
   a resolution `op` delivers synchronously, from deep inside its own stack
-  (a trace copy's `spindel.trace/update` does, from inside its fork), is
-  handed back to the caller's frame and delivered there, where the awaiting
-  task's trampoline does not nest the next step in it. A resample of about
+  (a trace copy's `foerster.runtime.trace/copy-complete` does, from inside
+  its fork), is handed back to the caller's frame and delivered there, where
+  the awaiting task's trampoline does not nest the next step in it. A resample of about
   130 trace particles overflowed the stack without it, and the error, raised
   in a callback, was lost."
   [op]
