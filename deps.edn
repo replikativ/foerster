@@ -23,10 +23,10 @@
         ;; (0.1.201 retired a world mid-drain: do not use it.)
         ;; The single world runtime under its final namespaces
         ;; (org.replikativ.spindel.core, savepoint, trace, host).
-        ;; fix/release-settles-waiters: a release reaches a session's end
-        ;; however close to it it lands, and an observe refused in its
-        ;; caller's own turn reaches the caller (a cancelled inference joins).
-        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "3ba326d12fe2f3af7842eb8c6447316245712ed4"}
+        ;; spindel#402: a release reaches a session's end however close to
+        ;; it it lands, and an observe refused in its caller's own turn
+        ;; reaches the caller (a cancelled inference joins).
+        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "ee62914b748ffb8112d0526e7ca6c1e60bbf624a"}
         ;; seeds: generator states from content hashes (`foerster.random`)
         org.replikativ/hasch {:mvn/version "0.4.104"}
         org.replikativ/logging {:mvn/version "0.1.3"}}
