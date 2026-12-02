@@ -135,13 +135,16 @@
                   (aset out i score)
                   (when (zero? (swap! remaining dec)) (resolve (vec out))))
           fail! (fn [e] (when (compare-and-set! failed? false true) (reject e)))
+          ;; the score is read first: abandoning an unactivated fork (one
+          ;; impossible as soon as its constraint is decided) gives its
+          ;; world back at once
           end! (fn [i x]
-                 (let [w (:savepoint/world x)]
+                 (let [w (:savepoint/world x)
+                       score (weight-of w)]
                    (when (:savepoint/address x)
                      (try (sp/abandon x) (catch #?(:clj Throwable :cljs :default) _ nil)))
-                   (let [score (weight-of w)]
-                     (sp/release-world! session w)
-                     (done! i score))))
+                   (sp/release-world! session w)
+                   (done! i score)))
           table (fn [i]
                   {sp/any-site
                    (fn [x]
