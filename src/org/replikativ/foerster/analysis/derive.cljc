@@ -30,6 +30,7 @@
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.random :as random]
+            [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.core :as spindel]
@@ -134,13 +135,16 @@
                   (aset out i score)
                   (when (zero? (swap! remaining dec)) (resolve (vec out))))
           fail! (fn [e] (when (compare-and-set! failed? false true) (reject e)))
+          ;; the score is read first: abandoning an unactivated fork (one
+          ;; impossible as soon as its constraint is decided) gives its
+          ;; world back at once
           end! (fn [i x]
-                 (let [w (:savepoint/world x)]
+                 (let [w (:savepoint/world x)
+                       score (weight-of w)]
                    (when (:savepoint/address x)
                      (try (sp/abandon x) (catch #?(:clj Throwable :cljs :default) _ nil)))
-                   (let [score (weight-of w)]
-                     (sp/release-world! session w)
-                     (done! i score))))
+                   (sp/release-world! session w)
+                   (done! i score)))
           table (fn [i]
                   {sp/any-site
                    (fn [x]
@@ -165,7 +169,10 @@
                        (sp/release-world! session w)
                        (done! i score)))
                    sp/error-site (fn [{error :savepoint/payload}] (fail! error))
-                   sp/abandoned-site (fn [_] nil)})]
+                   ;; a fork this function abandons itself (`end!`) ends
+                   ;; quietly; one released by its owner (the inference
+                   ;; cancelled) stops the enumeration
+                   sp/abandoned-site (fn [e] (when (lt/released-end? e) (fail! (:savepoint/payload e))))})]
       (dotimes [i k]
         ((async/now sp/fork s {:handlers (table i)})
          (fn [child]

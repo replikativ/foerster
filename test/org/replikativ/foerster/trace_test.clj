@@ -1,6 +1,7 @@
 (ns org.replikativ.foerster.trace-test
   "The inference layer over savepoint traces, through its own API."
-  (:require [org.replikativ.foerster.runtime.async :as async]
+  (:require [is.simm.partial-cps.async :as pcps]
+            [org.replikativ.foerster.runtime.async :as async]
             [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.foerster.random :as random]
@@ -125,3 +126,40 @@
           (Thread/sleep 20)
           (recur (inc tries))))
       (is (<= (handles) (+ sites 2)) (str (handles) " worlds for " sites " sites")))))
+
+(deftest a-run-ending-as-it-starts-settles-its-driver
+  ;; the session's root is released after the run's task was created and
+  ;; before its end is watched: the end is delivered as `sp/start!` watches
+  ;; it, synchronously, inside the driver's trampoline, at a site that
+  ;; returns nothing to it. The driver, a partial-cps block, must still
+  ;; continue (a cancelled tempered SMC never joined while the savepoint
+  ;; layer dropped that continuation; spindel#403). The program publishes
+  ;; no savepoint, so no handler on another thread settles the run first.
+  (let [root (spindel/world)
+        session (sp/open! root {:seed 1})
+        observe! spindel/observe!
+        armed (atom true)
+        result (promise)
+        driver (pcps/async
+                (let [outcome (try [:ok (pcps/await (itrace/run session #(task :done) (itrace/policy {})))]
+                                   (catch Throwable e [:error e]))]
+                  ;; the driver goes on into an operation of its own with
+                  ;; a loop (as a scope's release does): its `recur` is a
+                  ;; Thunk for the trampoline running it
+                  (pcps/await (pcps/async
+                               (loop [i 0]
+                                 (when (< i 2)
+                                   (pcps/await (fn [resolve _] (resolve nil)))
+                                   (recur (inc i))))))
+                  outcome))]
+    (with-redefs-fn {#'spindel/observe! (fn [h cb]
+                                          (when (compare-and-set! armed true false)
+                                            (spindel/release-world! root)
+                                            (loop [n 0] (when (and (not (spindel/released? root)) (< n 400))
+                                                          (Thread/sleep 5) (recur (inc n)))))
+                                          (observe! h cb))}
+      #(driver (fn [v] (deliver result v)) (fn [e] (deliver result [:rejected e]))))
+    (is (false? @armed) "the release was injected")
+    (let [[k e] (deref result 5000 [::timeout])]
+      (is (= :error k))
+      (is (:spindel/released (ex-data e))))))

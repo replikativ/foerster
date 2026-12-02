@@ -22,13 +22,22 @@
 (deftest the-cascade-follows-the-hmm-on-a-thread-pool
   (let [exec (executor/thread-pool-executor {:threads 4})]
     (try
-      (doseq [[label n opts] [["room to branch" 400 {}] ["a little room" 300 {:cap 400}]]]
+      ;; The seed fixes every draw, but the running means depend on the
+      ;; order particles arrive in on the pool, which no seed fixes
+      ;; (`foerster.inference.cascade`), so the error is a random variable
+      ;; of that order. Measured over 100 runs each on this pool beside
+      ;; eight busy threads: with 300 particles and a cap of 400 the RMS
+      ;; error had mean 0.066, sd 0.018 and a heavy tail (max 0.155, 6 runs
+      ;; above 0.1: collapses into multiplicities under a skewed arrival
+      ;; order); with 600 and a cap of 800 (the same cap ratio) mean 0.045,
+      ;; sd 0.010, max 0.080; with room to branch (400) over 40 runs mean
+      ;; 0.053, sd 0.013, max 0.083. Each bound is about five standard
+      ;; deviations above its mean.
+      (doseq [[label n opts bound] [["room to branch" 400 {} 0.12] ["a little room" 600 {:cap 800} 0.1]]]
         (testing label
           (let [measure (b/run-infer 72 #(cascade/cascade (fn [] (apply b/hmm-model b/hmm-args)) n
                                                           (assoc opts :executor exec)))]
-            ;; arrival order on the pool is not seeded: over 20 runs per
-            ;; setting the error stayed below 0.1
-            (is (< (b/hmm-error (b/weighted-values measure)) 0.12))
+            (is (< (b/hmm-error (b/weighted-values measure)) bound))
             (is (<= (:peak (:cascade measure)) (or (:cap opts) 1600))))))
       (finally (.close ^java.lang.AutoCloseable exec)))))
 
