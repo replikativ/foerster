@@ -3,11 +3,15 @@
   inference created is released, no model run starts once the driver has
   noticed, and the driver settles (`foerster.runtime.lifetime`)."
   (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.foerster.analysis :as a]
+            [org.replikativ.foerster.analysis.derive :as derive]
             [org.replikativ.foerster.core :as inference]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.moves.kernel :as kernel]
+            [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.runtime.async :refer [await-op]]
+            [org.replikativ.foerster.runtime.canonical :as canonical]
             [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.spindel.savepoint :as sp]))
 
@@ -114,27 +118,46 @@
       (finally (spindel/release-world! caller)))))
 
 (defn- cancel-between-end-and-delivery
-  "Starts `run` and cancels its task at the first end of a model run that
-  the savepoint layer is about to deliver, then lets the delivery go on
-  once that run's world is released: the cancellation lands after the run
-  returned and before its handler read its world. Returns whether the task
-  joined: its driver settled (the task itself is cancelled at once)."
-  [run policy]
+  "Starts the operation `(start opts)` and cancels its task at the first
+  end of a model run of this inference that the savepoint layer is about to
+  deliver (a session whose root world it created), then lets the delivery
+  go on once that run's world is released: the cancellation lands after the
+  run returned and before its handler read its world. Returns {:forced?
+  :joined?}: whether that world was released before the delivery went on
+  (the interleaving happened) and whether the task joined, its driver
+  settled (the task itself is cancelled at once)."
+  [start policy]
   (let [caller (spindel/world)
         t (promise)
         cancelled? (atom false)
-        dispatch @#'sp/dispatch-terminal!]
+        forced? (promise)
+        dispatch @#'sp/dispatch-terminal!
+        mine (java.util.Collections/newSetFromMap (java.util.WeakHashMap.))
+        world spindel/world
+        fork spindel/fork!]
     (try
-      (with-redefs-fn {#'sp/dispatch-terminal!
+      (with-redefs-fn {#'spindel/world (fn [& args] (let [w (apply world args)] (locking mine (.add mine w)) w))
+                       #'spindel/fork! (fn [& args] (let [w (apply fork args)] (locking mine (.add mine w)) w))
+                       #'sp/dispatch-terminal!
                        (fn [s w hs site payload]
-                         (when (compare-and-set! cancelled? false true)
+                         (when (and (locking mine (.contains mine (:root s)))
+                                    (compare-and-set! cancelled? false true))
                            (spindel/cancel-task! @t)
-                           (wait-until 5000 #(spindel/released? w)))
+                           (deliver forced? (wait-until 5000 #(spindel/released? w))))
                          (dispatch s w hs site payload))}
         #(do (deliver t (binding [spindel/*world* caller]
-                          (task (await-op (run (model (atom 0)) {:world-policy policy})))))
-             (spindel/await-joined @t 10000 ::not-joined)))
+                          (task (await-op (start {:world-policy policy})))))
+             (let [joined? (true? (spindel/await-joined @t 10000 ::not-joined))]
+               {:joined? joined? :forced? (deref forced? 6000 nil)})))
       (finally (spindel/release-world! caller)))))
+
+(def ^:private enumerated
+  ;; z is summed out (`:enumerate`): each value is scored in a fork of the
+  ;; particle, which runs to the model's end
+  (a/model []
+           (let [z (sample (dist/flip 0.3) :id :z)]
+             (observe (dist/normal (if z 1.0 -1.0) 1.0) 0.5 :id :y)
+             z)))
 
 (deftest a-cancellation-between-a-run-end-and-its-delivery-settles
   ;; the lifetime releases the run's world after its model returned and
@@ -144,4 +167,17 @@
                                            :mh-one-chain #(inference/kernel-infer %1 (kernel/single-site-mh-kernel 100000 {:samples :final}) 1 %2)))
           policy [:fresh :fork]]
     (testing (str method " " policy)
-      (is (true? (cancel-between-end-and-delivery run policy))))))
+      (is (= {:forced? true :joined? true}
+             (cancel-between-end-and-delivery #(run (model (atom 0)) %) policy)))))
+  ;; SMC with `:enumerate` (`foerster.inference.smc/smc` under the lifetime
+  ;; of `with-frozen-caller`; the public entries do not take it): the first
+  ;; end is a scoring fork's, whose world the cancellation releases. The
+  ;; particle's own end settles the driver here; that the enumeration
+  ;; settles too is derive-test/scoring-settles-when-its-forks-are-released
+  (testing "smc :enumerate"
+    (let [plan (derive/plan (a/graph-of enumerated))]
+      (is (= {:forced? true :joined? true}
+             (cancel-between-end-and-delivery
+              (fn [opts] (canonical/with-frozen-caller
+                           opts #(smc/smc (fn [] (enumerated)) 50 (assoc (dissoc % :world-policy) :enumerate plan))))
+              :fresh))))))
