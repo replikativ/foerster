@@ -130,11 +130,11 @@
 (deftest a-run-ending-as-it-starts-settles-its-driver
   ;; the session's root is released after the run's task was created and
   ;; before its end is watched: the end is delivered as `sp/start!` watches
-  ;; it, synchronously, inside the driver's trampoline, and the savepoint
-  ;; layer drops what that delivery returns. The driver, a partial-cps
-  ;; block, must still continue (a cancelled tempered SMC never joined).
-  ;; The program publishes no savepoint, so no handler on another thread
-  ;; settles the run first.
+  ;; it, synchronously, inside the driver's trampoline, at a site that
+  ;; returns nothing to it. The driver, a partial-cps block, must still
+  ;; continue (a cancelled tempered SMC never joined while the savepoint
+  ;; layer dropped that continuation; spindel#403). The program publishes
+  ;; no savepoint, so no handler on another thread settles the run first.
   (let [root (spindel/world)
         session (sp/open! root {:seed 1})
         observe! spindel/observe!

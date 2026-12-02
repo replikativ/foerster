@@ -25,8 +25,11 @@
         ;; (org.replikativ.spindel.core, savepoint, trace, host).
         ;; spindel#402: a release reaches a session's end however close to
         ;; it it lands, and an observe refused in its caller's own turn
-        ;; reaches the caller (a cancelled inference joins).
-        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "ee62914b748ffb8112d0526e7ca6c1e60bbf624a"}
+        ;; reaches the caller (a cancelled inference joins). spindel#403: an
+        ;; end refused after the session gave its world back is silent, and
+        ;; a synchronous completion never drops what its continuation
+        ;; returned (a cancelled tempered SMC joins).
+        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "5f641ce8704172eb2627fe8534d0573dfede6168"}
         ;; seeds: generator states from content hashes (`foerster.random`)
         org.replikativ/hasch {:mvn/version "0.4.104"}
         org.replikativ/logging {:mvn/version "0.1.3"}}
@@ -101,6 +104,12 @@
   ;; `clojure -M:cancel-stress [attempts [join-timeout-ms]]`
   :cancel-stress {:extra-paths ["experiments"]
                   :main-opts ["-m" "org.replikativ.foerster.cancel-stress"]}
+
+  ;; Every method cancelled 0-5 ms after it starts must join (under load).
+  ;; `clojure -M:early-cancel [rounds [join-timeout-ms]]`
+  :early-cancel {:extra-paths ["experiments" "test"]
+                 :jvm-opts ["-Dspindel.missing-state=throw"]
+                 :main-opts ["-m" "org.replikativ.foerster.early-cancel"]}
 
   :repl {:extra-deps {nrepl/nrepl {:mvn/version "1.1.2"}
                       cider/cider-nrepl {:mvn/version "0.49.3"}}}

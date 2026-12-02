@@ -594,20 +594,6 @@
   [world]
   (spindel/assoc-in-world! world [:inference :canonical?] true))
 
-(defn- host-op
-  "`op`, a `spindel.trace` operation, completing its continuations as host
-  code: each runs in a trampoline of its own. A trace operation can complete
-  synchronously, on the thread that starts it (a run whose root world is
-  already released ends as `sp/start!` watches its end), and some of the
-  savepoint layer's calls on that path drop what the continuation returns:
-  under an enclosing trampoline that is the Thunk the rest of the driver
-  continues in, and the driver would wait forever. Forced here, nothing is
-  left to drop."
-  [op]
-  (letfn [(host [k] (fn [x] (binding [pcps/*in-trampoline* false]
-                              (pcps/invoke-continuation k x))))]
-    (fn [resolve reject] (op (host resolve) (host reject)))))
-
 (defn- stopping-replay
   "`op` (a replay) rejecting when its trace ended in an error that means the
   inference was cancelled: a move must not take that for a rejected
@@ -643,7 +629,7 @@
   `reuse?` is accepted and ignored. A tracked region the replay rebuilds is
   decided by `policy`, keeping from `trace`'s entries."
   ([trace address policy opts]
-   (let [op (stopping-replay (host-op (trace/replay trace address (controlling policy trace) opts)))]
+   (let [op (stopping-replay (trace/replay trace address (controlling policy trace) opts))]
      (fn [resolve reject] (op (comp resolve with-latent) reject))))
   ([trace address policy opts _reuse?] (replay-sound trace address policy opts)))
 
@@ -654,7 +640,7 @@
   trace carries its latent index."
   ([session f policy] (run session f policy nil))
   ([session f policy opts]
-   (let [op (host-op (trace/run session f (controlling policy nil) opts))]
+   (let [op (trace/run session f (controlling policy nil) opts)]
      (fn [resolve reject] (op (comp resolve with-latent) reject)))))
 
 (defn latent?
@@ -906,10 +892,9 @@
                        {:type ::no-replay-origin :targets (vec targets)})))
      (assoc (with-latent
               (pcps/await (stopping-replay
-                           (host-op
-                            (trace/replay t from (controlling move t)
-                                          (assoc opts :anchor? (or (:anchor? opts)
-                                                                   (if canonical canonical-anchor? anchor?))))))))
+                           (trace/replay t from (controlling move t)
+                                         (assoc opts :anchor? (or (:anchor? opts)
+                                                                  (if canonical canonical-anchor? anchor?)))))))
             ::restart from))))
 
 ;; -----------------------------------------------------------------------------
