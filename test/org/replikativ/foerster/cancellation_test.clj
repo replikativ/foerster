@@ -9,6 +9,7 @@
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.moves.kernel :as kernel]
+            [org.replikativ.foerster.inference.cascade :as cascade]
             [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.runtime.async :refer [await-op]]
             [org.replikativ.foerster.runtime.canonical :as canonical]
@@ -180,4 +181,78 @@
              (cancel-between-end-and-delivery
               (fn [opts] (canonical/with-frozen-caller
                            opts #(smc/smc (fn [] (enumerated)) 50 (assoc (dissoc % :world-policy) :enumerate plan))))
+              :fresh))))))
+
+(defn- cancel-while-parked
+  "Starts the operation `(start opts)` and cancels its task at the first
+  resume, in place, of a savepoint of this inference (a session whose root
+  world it created): the resume goes on only once that savepoint's world
+  is released. Spindel's T21 wind-down cancels the run parked there: its
+  publication ends (no longer pending) and the resume does nothing, so
+  only the end the release delivers can settle the driver. Returns
+  {:forced? :joined?}: whether the parked run's publication had ended
+  when the resume went on, and whether the task joined, its driver
+  settled."
+  [start policy]
+  (let [caller (spindel/world)
+        t (promise)
+        cancelled? (atom false)
+        forced? (promise)
+        resume sp/resume
+        mine (java.util.Collections/newSetFromMap (java.util.WeakHashMap.))
+        world spindel/world
+        fork spindel/fork!]
+    (try
+      (with-redefs-fn {#'spindel/world (fn [& args] (let [w (apply world args)] (locking mine (.add mine w)) w))
+                       #'spindel/fork! (fn [& args] (let [w (apply fork args)] (locking mine (.add mine w)) w))
+                       #'sp/resume
+                       (fn [s v]
+                         (when (and (nil? (::sp/instance s))
+                                    (locking mine (.contains mine (:root (::sp/session s))))
+                                    (compare-and-set! cancelled? false true))
+                           (spindel/cancel-task! @t)
+                           (deliver forced? (and (wait-until 5000 #(spindel/released? (:savepoint/world s)))
+                                                 (not (sp/pending? s)))))
+                         (resume s v))}
+        #(do (deliver t (binding [spindel/*world* caller]
+                          (task (await-op (start {:world-policy policy})))))
+             (let [joined? (true? (spindel/await-joined @t 10000 ::not-joined))]
+               {:joined? joined? :forced? (deref forced? 6000 nil)})))
+      (finally (spindel/release-world! caller)))))
+
+(def ^:private finite
+  (a/model []
+           (let [z (sample (dist/flip 0.3) :id :z)
+                 u (sample (dist/flip 0.6) :id :u)]
+             (observe (dist/normal (if z 1.0 -1.0) 1.0) 0.5 :id :y)
+             (observe (dist/normal (if u 1.0 -1.0) 1.0) 0.2 :id :v)
+             [z u])))
+
+(deftest a-cancellation-while-a-run-is-parked-settles
+  ;; spindel#405: releasing a world cancels the runs parked at its
+  ;; savepoints, and a resume after that does nothing. The release reaches
+  ;; each driver's abandoned handler as ::released (T21 revokes the end's
+  ;; observer before its wind-down cancels the run), which fails the
+  ;; inference: a driver waiting for that run's next site or end settles.
+  (doseq [[method run] (sort-by key particle-methods)
+          policy [:fresh :fork]]
+    (testing (str method " " policy)
+      (is (= {:forced? true :joined? true}
+             (cancel-while-parked #(run (model (atom 0)) %) policy)))))
+  (doseq [policy [:fresh :fork]]
+    (testing (str "enumerate " policy)
+      (is (= {:forced? true :joined? true}
+             (cancel-while-parked #(inference/infer finite (assoc % :method :enumerate)) policy)))))
+  (testing "cascade"
+    (is (= {:forced? true :joined? true}
+           (cancel-while-parked
+            (fn [opts] (canonical/with-frozen-caller
+                         opts #(cascade/cascade (fn [] (finite)) 20 (dissoc % :world-policy))))
+            :fresh))))
+  (testing "smc :enumerate"
+    (let [plan (derive/plan (a/graph-of finite))]
+      (is (= {:forced? true :joined? true}
+             (cancel-while-parked
+              (fn [opts] (canonical/with-frozen-caller
+                           opts #(smc/smc (fn [] (finite)) 20 (assoc (dissoc % :world-policy) :enumerate plan))))
               :fresh))))))
