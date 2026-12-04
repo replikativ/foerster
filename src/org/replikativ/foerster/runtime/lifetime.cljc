@@ -18,7 +18,8 @@
 
   Roots are held weakly: a long inference creating many short-lived roots
   keeps none of them alive."
-  (:require [org.replikativ.spindel.core :as spindel]
+  (:require [is.simm.partial-cps.async :as pcps]
+            [org.replikativ.spindel.core :as spindel]
             [org.replikativ.spindel.host :as hs]))
 
 (defn create [] (atom {:state :running :roots [] :prune 8 :admitting 0}))
@@ -70,7 +71,12 @@
         done! (fn []
                 (let [[before _] (swap-vals! l assoc :drained? true :error @error :waiters [])]
                   (doseq [[resolve reject] (:waiters before)]
-                    (if-let [e @error] (reject e) (resolve nil)))))]
+                    ;; A W2 listener discards callback return values. Drive every
+                    ;; continuation even when an inline executor nests trampolines.
+                    (binding [pcps/*in-trampoline* false]
+                      (if-let [e @error]
+                        (pcps/invoke-continuation reject e)
+                        (pcps/invoke-continuation resolve nil))))))]
     (if (empty? worlds)
       (done!)
       (doseq [w worlds]

@@ -3,6 +3,8 @@
   inference created is released, no model run starts once the driver has
   noticed, and the driver settles (`foerster.runtime.lifetime`)."
   (:require [clojure.test :refer [deftest is testing]]
+            [is.simm.partial-cps.async :as pcps]
+            [is.simm.partial-cps.runtime :as cps-runtime]
             [org.replikativ.foerster.analysis :as a]
             [org.replikativ.foerster.analysis.derive :as derive]
             [org.replikativ.foerster.core :as inference]
@@ -13,6 +15,7 @@
             [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.runtime.async :refer [await-op]]
             [org.replikativ.foerster.runtime.canonical :as canonical]
+            [org.replikativ.foerster.runtime.lifetime :as lifetime]
             [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.spindel.savepoint :as sp]))
 
@@ -291,3 +294,17 @@
         (finally
           (spindel/release-world! caller)
           (is (true? (spindel/await-complete caller 10000 false))))))))
+
+(deftest last-admission-drives-a-queued-join-continuation
+  (let [life (lifetime/create)
+        opts (lifetime/with {} life)
+        joined (atom false)]
+    (pcps/with-trampoline
+      (lifetime/with-admission opts
+        (fn []
+          (lifetime/cancel! life)
+          ((lifetime/finish-op life)
+           (fn [_] (cps-runtime/->thunk #(reset! joined true)))
+           (fn [error] (throw error)))
+          (is (false? @joined)))))
+    (is (true? @joined))))
