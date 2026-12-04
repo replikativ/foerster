@@ -61,45 +61,37 @@
 (defn- prune [roots]
   (filterv hs/deref-weak roots))
 
-(defn own!
-  "Registers root world `w` with the lifetime `opts` name; once it is
-  cancelled, releases `w` and throws instead. Returns `w`."
-  [opts w]
-  (when-let [l (of opts)]
-    (let [[before _] (swap-vals! l (fn [{:keys [state roots] :as s}]
-                                     (if (= :running state)
-                                       (let [roots (conj roots (hs/weak w))]
-                                         (if (> (count roots) (:prune s))
-                                           (let [roots (prune roots)]
-                                             (assoc s :roots roots :prune (max 8 (* 2 (count roots)))))
-                                           (assoc s :roots roots)))
-                                       s)))]
-      (when (= :cancelled (:state before))
-        (spindel/release-world! w)
-        (throw (cancelled-ex)))))
-  w)
-
-(defn world
-  "A new root world (`spindel/world` with `world-opts`), owned by the lifetime
-  `opts` name."
-  [opts world-opts]
-  (own! opts (if world-opts (spindel/world world-opts) (spindel/world))))
-
-(defn fork
-  "A host fork of `source` (`spindel/fork!`), owned by the lifetime `opts` name."
-  [opts source]
-  (own! opts (spindel/fork! source)))
+(defn- release-roots! [l refs]
+  ;; Cancellation owns the roots it found, including any whose release was
+  ;; requested earlier. W2 acknowledges all their runs and owned descendants.
+  (let [worlds (into [] (keep hs/deref-weak) refs)
+        remaining (atom (count worlds))
+        error (atom nil)
+        done! (fn []
+                (let [[before _] (swap-vals! l assoc :drained? true :error @error :waiters [])]
+                  (doseq [[resolve reject] (:waiters before)]
+                    (if-let [e @error] (reject e) (resolve nil)))))]
+    (if (empty? worlds)
+      (done!)
+      (doseq [w worlds]
+        (let [ended! #(when (zero? (swap! remaining dec)) (done!))]
+          (try
+            (spindel/release-world! w)
+            (spindel/on-complete w ended!)
+            (catch #?(:clj Throwable :cljs :default) e
+              (compare-and-set! error nil e)
+              (ended!))))))))
 
 (defn- cancel-update! [l update-state]
-  (let [[before after] (swap-vals! l (fn [s]
-                                       (let [s (update-state s)]
-                                         (if (and (= :cancelled (:state s)) (zero? (:admitting s)))
-                                           (assoc s :roots [])
-                                           s))))]
-    (when (and (= :cancelled (:state after)) (zero? (:admitting after)))
-      (doseq [r (:roots before)]
-        (when-let [w (hs/deref-weak r)]
-          (try (spindel/release-world! w) (catch #?(:clj Throwable :cljs :default) _ nil)))))))
+  (let [[before after]
+        (swap-vals! l (fn [s]
+                        (let [s (update-state s)]
+                          (if (and (= :cancelled (:state s)) (zero? (:admitting s))
+                                   (not (:releasing? s)))
+                            (assoc s :releasing? true :roots [])
+                            s))))]
+    (when (and (:releasing? after) (not (:releasing? before)))
+      (release-roots! l (:roots before)))))
 
 (defn with-admission
   "Run synchronous world setup while retaining the lifetime's roots. A
@@ -115,6 +107,39 @@
            (finally (cancel-update! l #(update % :admitting dec)))))
     (f)))
 
+(defn own!
+  "Registers a root with the lifetime. A cancelled lifetime refuses the
+  root and requests its release. Roots allocated by world and fork register
+  inside an admission, so cancellation also waits for their completion."
+  [opts w]
+  (when-let [l (of opts)]
+    (let [[before _]
+          (swap-vals! l (fn [{:keys [state roots releasing?] :as s}]
+                          (if (or (= :finished state) releasing?)
+                            s
+                            (let [roots (conj roots (hs/weak w))]
+                              (if (> (count roots) (:prune s))
+                                (let [roots (prune roots)]
+                                  (assoc s :roots roots :prune (max 8 (* 2 (count roots)))))
+                                (assoc s :roots roots))))))]
+      (when (= :cancelled (:state before))
+        (when (:releasing? before) (spindel/release-world! w))
+        (throw (cancelled-ex)))))
+  w)
+
+(defn- make-owned [opts allocate]
+  (with-admission opts #(own! opts (allocate))))
+
+(defn world
+  "Creates a root world inside the lifetime's admission."
+  [opts world-opts]
+  (make-owned opts #(if world-opts (spindel/world world-opts) (spindel/world))))
+
+(defn fork
+  "Creates a host fork inside the lifetime's admission."
+  [opts source]
+  (make-owned opts #(spindel/fork! source)))
+
 (defn cancel!
   "Cancels lifetime `l`: releases every root it holds. Once only; does
   nothing after the inference finished. Admitted world setup finishes before
@@ -124,11 +149,22 @@
   nil)
 
 (defn finish!
-  "The inference that created `l` ended: later cancellation does nothing,
-  and the roots it made are the driver's (or its result's) to give back."
+  "Finish the lifetime without subscribing to cancelled roots."
   [l]
   (swap! l (fn [s] (if (= :running (:state s)) (assoc s :state :finished :roots []) s)))
   nil)
+
+(defn finish-op
+  "The top-level driver's terminal operation. On normal completion its roots
+  pass to the driver or result. On cancellation wait for their W2 acknowledgements."
+  [l]
+  (fn [resolve reject]
+    (finish! l)
+    (if (cancelled? l)
+      (let [[before _] (swap-vals! l #(if (:drained? %) % (update % :waiters (fnil conj []) [resolve reject])))]
+        (when (:drained? before)
+          (if-let [error (:error before)] (reject error) (resolve nil))))
+      (resolve nil))))
 
 (defn released-end?
   "Whether a savepoint layer's terminal `event` is the end of a world its

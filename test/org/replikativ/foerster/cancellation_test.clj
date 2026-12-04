@@ -256,3 +256,38 @@
               (fn [opts] (canonical/with-frozen-caller
                            opts #(smc/smc (fn [] (finite)) 20 (assoc (dissoc % :world-policy) :enumerate plan))))
               :fresh))))))
+
+(deftest cancelled-inference-joins-after-the-particle-exits
+  (doseq [policy [:fresh :fork]]
+    (let [caller (spindel/world)
+          parked (promise)
+          cancelling (promise)
+          joined (promise)
+          handle (binding [spindel/*world* caller]
+                   (task
+                    (await-op
+                     (inference/smc-infer
+                      (fn []
+                        (task
+                         (let [world (spindel/current-world)]
+                           (spindel/external
+                            (fn [ack]
+                              (deliver parked [world ack])
+                              #(deliver cancelling true))))))
+                      1 {:world-policy policy}))))]
+      (try
+        (let [[particle acknowledge] (deref parked 10000 nil)]
+          (is (some? particle))
+          (when acknowledge
+            (try
+              (spindel/on-joined handle #(deliver joined (spindel/complete? particle)))
+              (spindel/cancel-task! handle)
+              (is (= true (deref cancelling 10000 ::timeout)))
+              (is (false? (spindel/complete? particle)))
+              (is (= ::pending (spindel/await-joined handle 200 ::pending)))
+              (finally (acknowledge nil)))
+            (is (= true (deref joined 10000 ::timeout)))
+            (is (false? (spindel/released? caller)))))
+        (finally
+          (spindel/release-world! caller)
+          (is (true? (spindel/await-complete caller 10000 false))))))))
