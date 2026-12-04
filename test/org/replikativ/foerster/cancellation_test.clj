@@ -151,8 +151,11 @@
                          (dispatch s w hs site payload))}
         #(do (deliver t (binding [spindel/*world* caller]
                           (task (await-op (start {:world-policy policy})))))
-             (let [joined? (true? (spindel/await-joined @t 10000 ::not-joined))]
-               {:joined? joined? :forced? (deref forced? 6000 nil)})))
+             ;; The first result can follow thousands of model runs. Start the
+             ;; join deadline after cancellation has reached the target world.
+             (let [forced (deref forced? 30000 ::not-forced)
+                   joined? (true? (spindel/await-joined @t 10000 ::not-joined))]
+               {:joined? joined? :forced? forced})))
       (finally (spindel/release-world! caller)))))
 
 (def ^:private enumerated
