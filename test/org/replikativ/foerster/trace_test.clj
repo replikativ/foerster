@@ -119,7 +119,7 @@
                                         (itrace/policy)))
           sites (count (:trace/order initial))
           {:keys [accepted]} (await-cps (itrace/mh-chain initial 150 nil))
-          handles #(count @(:worlds session))]
+          handles #(sp/live-world-count session)]
       (is (< 10 accepted 140) "both outcomes happened")
       (loop [tries 0]
         (when (and (< tries 100) (> (handles) (+ sites 2)))
