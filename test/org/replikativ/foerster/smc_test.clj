@@ -8,6 +8,7 @@
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.runtime.execution :as ex]
+            [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (deftest every-resampling-scheme-estimates-the-evidence
@@ -35,6 +36,19 @@
       (let [final (weights/log-mean-exp (m/get-log-weights measure))
             factors (reduce + (keep :log-mean-weight history))]
         (is (< (Math/abs (- (m/log-marginal measure) (+ factors final))) 1e-9))))))
+
+(deftest synchronous-driver-allows-an-asynchronous-world-handoff
+  (let [driver (ex/synchronous-executor)
+        w (lt/world {} {:executor driver :inline? false})
+        caller (Thread/currentThread)]
+    (try
+      (let [ran-on (atom nil)]
+        (.execute ^java.util.concurrent.Executor driver #(reset! ran-on (Thread/currentThread)))
+        (is (identical? caller @ran-on))
+        (is (not (identical? caller (spindel/host-call! w #(Thread/currentThread))))))
+      (finally
+        (spindel/release-world! w)
+        (is (true? (spindel/await-complete w 5000 false)))))))
 
 (deftest a-long-filter-on-the-synchronous-executor-completes
   ;; on an inline executor a thread losing a particle world's gate used to

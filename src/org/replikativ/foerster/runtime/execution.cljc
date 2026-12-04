@@ -4,13 +4,22 @@
   (:require [is.simm.partial-cps.runtime :as cps-runtime]
             [org.replikativ.spindel.host :as hs]))
 
-(defn synchronous-executor
-  "An executor running each task at once on the calling thread (JVM): the
-  worlds and particles on it run one after another, repeatably."
-  []
+(def ^:private inline-executor
   #?(:clj (reify java.util.concurrent.Executor
             (execute [_ r] (.run ^Runnable r)))
      :cljs nil))
+
+(defn synchronous-executor
+  "Runs each submitted inference operation on the calling thread on the JVM.
+  World drainers that need to hand off run on Spindel's host executor."
+  []
+  inline-executor)
+
+(defn world-executor
+  "The asynchronous executor for handoffs between world turns (Spindel H2).
+  An inference driver can run its own submissions inline."
+  [executor]
+  (if (identical? executor inline-executor) (hs/executor) executor))
 
 (defn thread-pool-executor
   "A fixed pool of `:threads` threads (JVM)."
