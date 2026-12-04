@@ -638,7 +638,9 @@
   "`iterations` MH moves (`itrace/mh-chain`, uniform site selection, prior
   proposals) on `model` from a seeded run: the results after `burn` moves,
   and how many accepted moves were cheap (`keyed-update`)."
-  [model seed iterations burn]
+  [case model seed iterations burn]
+  (println "tracked chain" case "seed" seed "starting" iterations "moves")
+  (flush)
   (random/set-seed! seed)
   (with-session [s]
     (let [t (run s model (itrace/policy))
@@ -650,8 +652,12 @@
                                      {:first-iteration 0
                                       :on-step (fn [{t :trace accepted? :accepted?}]
                                                  (when (and accepted? (cheap? t)) (vswap! cheap inc))
-                                                 (when (>= (vswap! step inc) burn)
-                                                   (vswap! results conj! (:trace/result t))))}))
+                                                 (let [completed (vswap! step inc)]
+                                                   (when (zero? (mod completed 10000))
+                                                     (println "tracked chain" case "seed" seed "completed" completed "of" iterations)
+                                                     (flush))
+                                                   (when (>= completed burn)
+                                                     (vswap! results conj! (:trace/result t)))))}))
        #(deliver p [:ok %]) #(deliver p [:error %]))
       (let [[k v] (deref p 1200000 [:error (ex-info "chain timed out" {})])]
         (when (= :error k) (throw v)))
@@ -667,15 +673,16 @@
   (into {}
         (for [[case keyed-model flat-model] chain-cases]
           (let [exact (b/run-infer 50 #(infer/infer flat-model {:method :enumerate}))
-                chains [(chain keyed-model 51 iterations 1000) (chain keyed-model 52 iterations 1000)]
+                chains [(chain case keyed-model 51 iterations 1000)
+                        (chain case keyed-model 52 iterations 1000)]
                 results (into [] (mapcat :results) chains)]
             [case {:cheap (mapv :cheap chains)
                    :marginals (into {} (for [[label f] (marginals case)]
                                          [label [(mean-of f results) (:mean (d/summary exact f))]]))}]))))
 
 (deftest ^:slow mh-chains-recover-every-latent-marginal
-  ;; ^:slow: about four minutes; the default run (and CI) includes it,
-  ;; `-e :slow` leaves it out locally
+  ;; The default run (including CI) executes all six long chains;
+  ;; `-e :slow` leaves this test out locally.
   (doseq [[case {:keys [cheap marginals]}] (chain-vs-exact 120000)]
     (println "tracked chains" case "accepted cheap moves per chain" cheap)
     (testing (name case)

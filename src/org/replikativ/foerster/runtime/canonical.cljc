@@ -73,14 +73,18 @@
        (let [l (lt/create)
              _ (async/on-cancel! #(lt/cancel! l))
              opts (lt/with opts l)
-             source (when fork? (lt/fork opts caller))]
-         (when source (itrace/mark-canonical! source))
-         (try
-           (pcps/await (async/op-of (body (cond-> opts
-                                            source (assoc :org.replikativ.foerster.core/source source)))))
-           (finally
-             (lt/finish! l)
-             (when source (spindel/release-world! source)))))))))
+             [status value]
+             (try
+               (let [source (when fork? (lt/fork opts caller))]
+                 (try
+                   (when source (itrace/mark-canonical! source))
+                   [:ok (pcps/await (async/op-of (body (cond-> opts
+                                                         source (assoc :org.replikativ.foerster.core/source source)))))]
+                   (finally
+                     (when source (spindel/release-world! source)))))
+               (catch #?(:clj Throwable :cljs :default) error [:error error]))]
+         (pcps/await (lt/finish-op l))
+         (if (= :error status) (throw value) value))))))
 
 (defn run-options
   "`opts` for a driver whose runs are `foerster.runtime.gfi` runs: inside
