@@ -876,8 +876,7 @@
      (throw (ex-info "Only complete successful traces can be copied"
                      {:type ::incomplete-copy})))
    (let [s (:trace/session t)
-         w (spindel/fork! (:trace/world t) {:owner (:root s)})]
-     (swap! (:worlds s) conj w)
+         w (sp/fork-world! s (:trace/world t))]
      (assoc t :trace/world w ::latent (latent-index t)))))
 
 (defn- replay-move
@@ -988,9 +987,8 @@
           give-back! #(when-let [x @w'] (sp/release-world! s x))]
       (try
         (let [l (spindel/get-in-world w tracked/ledger-path)
-              child (spindel/fork! w {:owner (:root s)})
+              child (sp/fork-world! s w)
               _ (vreset! w' child)
-              _ (swap! (:worlds s) conj child)
               seed (or (:seed opts)
                        (when-let [base (sp/seed w)]
                          (let [k [w ::keyed-update]]
@@ -1083,7 +1081,7 @@
   [loser keeper]
   (if (or (cheap-of? loser keeper) (cheap-of? keeper loser))
     (let [s (:trace/session loser) w (:trace/world loser)]
-      (when (and s w (not (identical? w (:trace/world keeper))) (contains? @(:worlds s) w))
+      (when (and s w (not (identical? w (:trace/world keeper))))
         (sp/release-world! s w))
       nil)
     (trace/release! loser keeper)))

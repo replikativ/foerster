@@ -35,7 +35,8 @@
         ;; instantiates the basis). spindel#409: a savepoint's controller
         ;; holds its publication weakly, so a dropped publication's basis is
         ;; freed again.
-        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "6d1210d32ba84697e675e3364d32bf3356516caf"}
+        ;; spindel#423 admits trace world forks through their owning session.
+        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "1ebd54d68cfbbacf861cc656d955f598a1faee2c"}
         ;; seeds: generator states from content hashes (`foerster.random`)
         org.replikativ/hasch {:mvn/version "0.4.104"}
         org.replikativ/logging {:mvn/version "0.1.3"}}
