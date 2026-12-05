@@ -19,6 +19,6 @@
   [make]
   (let [world (sp/world)]
     (try
-      (binding [sp/*world* world]
+      (sp/with-world world
         (value! (async/as-task (make))))
       (finally (release! world)))))

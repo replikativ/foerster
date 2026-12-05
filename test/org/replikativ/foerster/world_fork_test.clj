@@ -44,7 +44,7 @@
   [& body]
   `(let [root# (spindel/world)]
      (try
-       (binding [spindel/*world* root#] ~@body)
+       (spindel/with-world root# ~@body)
        (finally (spindel/release-world! root#)))))
 
 (defn- infer!
@@ -191,14 +191,14 @@
   ;; since every run forks the inference's one frozen fork of the caller
   (doseq [[method run] sweep-methods]
     (in-root
-     (let [caller spindel/*world*
+     (let [caller (spindel/current-world)
            state (spindel/atom :before)
            log (spindel/atom [:root])
            runs (atom 0)
            smc (var-get #'smc/smc)]
        (with-redefs [smc/smc (fn [& args]
                                (when (= 2 (swap! runs inc))
-                                 (binding [spindel/*world* caller] (reset! state :changed)))
+                                 (spindel/with-world caller (reset! state :changed)))
                                (apply smc args))]
          (let [posterior (infer! #(run (fn [] (task (let [x (sample (dist/normal 0.0 1.0) :id :x)]
                                                       (observe (dist/normal x 1.0) 0.5 :id :y)

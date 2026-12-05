@@ -27,7 +27,7 @@
   lands `delay-ms` after it started."
   [delay-ms timeout-ms]
   (let [w (spindel/world)
-        t (binding [spindel/*world* w]
+        t (spindel/with-world w
             (async/as-task (fc/infer-op model {:method :mh :iterations 100000 :chains 2})))
         joined (promise)]
     (spindel/on-joined t #(deliver joined true))

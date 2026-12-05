@@ -13,7 +13,7 @@
             [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- run [make]
-  (binding [spindel/*world* (spindel/world)]
+  (spindel/with-world (spindel/world)
     (let [p (promise)]
       ((async/op-of (make)) #(deliver p [:ok %]) #(deliver p [:error %]))
       (let [[status result :as outcome] (deref p 30000 [::timeout nil])]

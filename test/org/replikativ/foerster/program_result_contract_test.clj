@@ -11,7 +11,7 @@
 (deftest a-custom-program-returns-a-queryable-measure-directly
   (let [root (spindel/world)]
     (try
-      (binding [spindel/*world* root]
+      (spindel/with-world root
         (let [prior (d/categorical {2.0 1.0})
               target (program/value-target #(d/logpdf prior %) #(d/draw prior) #(d/logpdf prior %))
               result (promise)]

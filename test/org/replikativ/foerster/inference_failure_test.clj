@@ -13,7 +13,7 @@
             [org.replikativ.spindel.savepoint :as sp]))
 
 (defn clean-context-fixture [f]
-  (binding [spindel/*world* nil]
+  (spindel/with-world nil
     (f)))
 
 (use-fixtures :each clean-context-fixture)
@@ -25,7 +25,7 @@
             never arrive."
     (let [context (spindel/world)]
       (try
-        (binding [spindel/*world* context]
+        (spindel/with-world context
           (let [;; A model whose spin body throws — every particle fails
             ;; identically. This mirrors the production failure mode
             ;; (a broken model where `sample` runs outside spin context
@@ -96,7 +96,7 @@
                       (fn [resolve reject]
                         (reset! closed? true)
                         ((close! session) resolve reject)))]
-        (let [t (binding [spindel/*world* caller]
+        (let [t (spindel/with-world caller
                   (infer/smc-infer
                    (fn [] (task (infer/sample (dist/flip 0.5) :id :first-choice)
                                 (throw error)))
@@ -142,7 +142,7 @@
                               (deliver updated e)
                               (throw e))))
                         (apply update! world path f args)))]
-        (let [t (binding [spindel/*world* caller]
+        (let [t (spindel/with-world caller
                   (infer/smc-infer
                    (fn [] (task (infer/sample (dist/flip 0.5) :id :first-choice)
                                 (spindel/await (spindel/deferred))))

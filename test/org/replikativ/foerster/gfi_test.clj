@@ -159,7 +159,7 @@
   (with-root [root]
     (let [model (fn [] (hierarchical root))
           host (outcomes model await-cps)
-          body (binding [spindel/*world* root]
+          body (spindel/with-world root
                  (spindel/value
                   (task (let [t (await-op (gfi/simulate model {:seed [1 2]}))
                               g (await-op (gfi/generate model {:x 0.25} {:seed [3 4]}))

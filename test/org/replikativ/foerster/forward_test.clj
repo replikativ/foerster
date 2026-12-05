@@ -7,7 +7,7 @@
             [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- in-world [world make]
-  (binding [spindel/*world* world]
+  (spindel/with-world world
     (spindel/value (make) 10000 ::timed-out)))
 
 (deftest a-named-site-draws-afresh-each-time-it-is-reached

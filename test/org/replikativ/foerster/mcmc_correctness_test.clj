@@ -171,7 +171,7 @@
       (random/set-seed! 5)
       (let [root (spindel/world)]
         (try
-          (binding [spindel/*world* root]
+          (spindel/with-world root
             (let [meas @(task (await-op (infer/kernel-infer (fn [] (interleaved-model)) kernel 60 {})))
                   finals (map (comp measure/get-value first) (measure/get-particles meas))
                   x (stats (map first finals))]

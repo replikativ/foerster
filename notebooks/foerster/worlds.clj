@@ -21,13 +21,13 @@
 
 (let [parent (sp/world)]
   (try
-    (let [notes (binding [sp/*world* parent] (sp/atom #{:known-fact}))
+    (let [notes (sp/with-world parent (sp/atom #{:known-fact}))
           child (sp/fork! parent)]
       (try
-        (let [before (binding [sp/*world* child] @notes)
-              child-notes (binding [sp/*world* child]
+        (let [before (sp/with-world child @notes)
+              child-notes (sp/with-world child
                             (notebook/value! (task (swap! notes conj :hypothesis))))
-              parent-notes (binding [sp/*world* parent] @notes)]
+              parent-notes (sp/with-world parent @notes)]
           (assert (= #{:known-fact} before parent-notes))
           (assert (= #{:known-fact :hypothesis} child-notes))
           {:child-before before :child-after child-notes :parent-after parent-notes})

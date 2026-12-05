@@ -34,7 +34,7 @@
   (random/set-seed! seed)
   (let [root (spindel/world)]
     (try
-      (binding [spindel/*world* root]
+      (spindel/with-world root
         (let [t0 (:trace (await* (gfi/generate (fn [] (model)) {:x 0.0 :y 0.0})))]
           (loop [i 0 t t0 out [] acc 0]
             (if (= i n)
@@ -75,7 +75,7 @@
   (random/set-seed! 5)
   (let [root (spindel/world)]
     (try
-      (binding [spindel/*world* root]
+      (spindel/with-world root
         (let [t0 (:trace (await* (gfi/generate (fn [] (dimension-model)) {:k 1 :z 3})))
               ks (loop [i 0 t t0 out []]
                    (if (= i 4000)

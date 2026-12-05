@@ -37,4 +37,4 @@
 
 (deftest a-forward-run-returns-the-value
   (let [world (spindel/world)]
-    (is (number? (binding [spindel/*world* world] (spindel/value (model) 10000 nil))))))
+    (is (number? (spindel/with-world world (spindel/value (model) 10000 nil))))))

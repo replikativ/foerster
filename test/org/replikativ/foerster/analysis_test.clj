@@ -179,7 +179,7 @@
   (testing "a model makes a spindel task, whose value a bound world gives"
     (let [w (spindel/world)]
       (try
-        (binding [spindel/*world* w]
+        (spindel/with-world w
           (let [h (chain 2 [0.1 0.9])]
             (is (spindel/handle? h))
             (is (nil? (spindel/value h 10000 ::timeout)))))

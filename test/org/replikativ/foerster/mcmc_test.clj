@@ -22,7 +22,7 @@
   [model-fn iterations step-size seed]
   (random/set-seed! (long seed))
   (let [root (spindel/world)]
-    (try (binding [spindel/*world* root]
+    (try (spindel/with-world root
            (let [meas @(task (await-op (infer/kernel-infer (fn [] (model-fn))
                                                            (k/random-walk-mh-kernel iterations {:step-size step-size})
                                                            1 {})))
@@ -108,7 +108,7 @@
   (let [run1 (fn [seed]
                (random/set-seed! (long seed))
                (let [root (spindel/world)]
-                 (try (binding [spindel/*world* root]
+                 (try (spindel/with-world root
                         (let [meas @(task (await-op (infer/kernel-infer (fn [] (conjugate-model))
                                                                         (k/single-site-mh-kernel 80)
                                                                         1 {})))]

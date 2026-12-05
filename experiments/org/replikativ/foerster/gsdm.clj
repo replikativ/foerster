@@ -277,7 +277,7 @@
   (let [p (promise)
         world (spindel/world)]
     (let [[status population] (try
-                                (binding [spindel/*world* world]
+                                (spindel/with-world world
                                   ((causal-query experiment evidence n seed) #(deliver p [:ok %]) #(deliver p [:error %])))
                                 (deref p 60000 [:timeout nil])
                                 (finally (spindel/release-world! world)))]

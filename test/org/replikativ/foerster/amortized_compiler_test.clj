@@ -16,7 +16,7 @@
 
 (defn- run [factory]
   (let [p (promise)]
-    (binding [spindel/*world* (spindel/world)]
+    (spindel/with-world (spindel/world)
       ((async/op-of (factory)) #(deliver p [:ok %]) #(deliver p [:error %])))
     (let [[k v] (deref p 30000 [:error (ex-info "timed out" {})])]
       (if (= :ok k) v (throw v)))))

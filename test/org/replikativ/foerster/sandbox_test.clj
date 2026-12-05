@@ -18,7 +18,7 @@
 
 (defn- in-context [thunk]
   (let [root (spindel/world)]
-    (try (binding [spindel/*world* root] (thunk))
+    (try (spindel/with-world root (thunk))
          (finally (spindel/release-world! root)))))
 
 (defn- run!

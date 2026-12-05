@@ -130,7 +130,7 @@
 
   Returns a CPS operation resolving the EmpiricalMeasure.
 
-    (binding [spindel/*world* world] (spindel/value (smc-infer model 1000)))   ; at the REPL
+    (spindel/with-world world (spindel/value (smc-infer model 1000)))   ; at the REPL
     (task (query (await-op (smc-infer-op model 1000)) identity))"
   [model-task num-particles & [opts]]
   (check-options! opts (conj (into particle-options smc-options) :batch))
@@ -415,8 +415,8 @@
 ;; Entry points: tasks
 ;; =============================================================================
 ;; The `-op` functions are the drivers, CPS operations that run as host code;
-;; these return spindel tasks in the current world (a body's, or the bound
-;; `spindel/*world*`): `spindel/value` one at the REPL, `await` one in a task.
+;; these return spindel tasks in the current world (a body's, or the one selected with
+;; `spindel/with-world`): `spindel/value` one at the REPL, `await` one in a task.
 
 (defn smc-infer "`smc-infer-op` as a task." [& args] (async/as-task (apply smc-infer-op args)))
 (defn tempered-infer "`tempered-infer-op` as a task." [& args] (async/as-task (apply tempered-infer-op args)))

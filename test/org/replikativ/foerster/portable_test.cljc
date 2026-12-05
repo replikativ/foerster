@@ -21,7 +21,7 @@
   [task-fn check done]
   (let [context (spindel/world)
         finish (fn [outcome] (check outcome) (done))]
-    (binding [spindel/*world* context]
+    (spindel/with-world context
       ((async/op-of (task-fn)) finish finish))))
 
 (defn- conjugate-model []

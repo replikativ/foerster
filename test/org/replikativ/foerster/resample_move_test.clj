@@ -108,7 +108,7 @@
         close! sp/close!]
     ;; the worlds the session still holds when inference ends and closes it
     (with-redefs [sp/close! (fn [s] (deliver live (sp/live-world-count s)) (close! s))]
-      (binding [spindel/*world* root]
+      (spindel/with-world root
         (let [done (promise)]
           ((smc/smc (fn [] (hmm)) n {:root root :resample-threshold 1.0
                                      :anchors {:lag 2} :rejuvenate {:moves 3}})

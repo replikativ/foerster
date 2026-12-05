@@ -57,7 +57,8 @@
     org.replikativ.foerster.core/factor :factor})
 
 (def ^:private spin-macros
-  '#{org.replikativ.spindel.core/task org.replikativ.spindel.core/spin})
+  '#{org.replikativ.spindel.core/task org.replikativ.spindel.core/spin
+     org.replikativ.spindel.impl.engine/task org.replikativ.spindel.impl.engine/spin})
 
 (def ^:private dist-ns "org.replikativ.foerster.dist")
 
@@ -508,9 +509,9 @@
   (let [probe (volatile! nil)
         w (org.replikativ.spindel.core/world)]
     (try
-      (binding [org.replikativ.spindel.core/*world* w
-                *probe* probe]
-        (thunk))
+      (org.replikativ.spindel.core/with-world w
+        (binding [*probe* probe]
+          (thunk)))
       (finally (org.replikativ.spindel.core/release-world! w)))
     @probe))
 

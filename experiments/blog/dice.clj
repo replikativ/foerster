@@ -15,7 +15,7 @@
     (throw (ex-info "The world did not complete within a minute of its release" {}))))
 (defn posterior [make]
   (let [world (spindel/world)
-        ms (try (binding [spindel/*world* world] (spindel/value (infer/infer make {:method :enumerate})))
+        ms (try (spindel/with-world world (spindel/value (infer/infer make {:method :enumerate})))
                 (catch Throwable t
                   (try (release! world) (catch Throwable e (.addSuppressed t e)))
                   (throw t)))

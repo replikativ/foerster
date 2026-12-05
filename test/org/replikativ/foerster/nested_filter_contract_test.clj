@@ -21,7 +21,7 @@
 (defn- with-root [f]
   (let [root (spindel/world)]
     (try
-      (binding [spindel/*world* root] (f))
+      (spindel/with-world root (f))
       (finally (spindel/release-world! root)))))
 
 (deftest smc2-rejects-a-parameter-prior-after-an-inner-latent

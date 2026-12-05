@@ -77,7 +77,7 @@
         release! #(do (spindel/release-world! world)
                       (when-not (spindel/await-complete world 60000 false)
                         (throw (ex-info "The world did not complete within a minute of its release" {}))))
-        r (try (binding [spindel/*world* world] (f))
+        r (try (spindel/with-world world (f))
                (catch Throwable t
                  (try (release!) (catch Throwable e (.addSuppressed t e)))
                  (throw t)))]

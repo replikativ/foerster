@@ -17,6 +17,7 @@
             [org.replikativ.foerster.runtime.canonical :as canonical]
             [org.replikativ.foerster.runtime.lifetime :as lifetime]
             [org.replikativ.spindel.core :as spindel :refer [task]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.savepoint :as sp]))
 
 (defn- released? [w]
@@ -35,8 +36,11 @@
          world# spindel/world
          fork# spindel/fork!
          keep# (fn [w#] (swap! ~worlds conj (java.lang.ref.WeakReference. w#)) w#)]
+     ;; the facade's vars for foerster's calls, the engine's for spindel's own
      (with-redefs [spindel/world (fn [& args#] (keep# (apply world# args#)))
-                   spindel/fork! (fn [& args#] (keep# (apply fork# args#)))]
+                   spindel/fork! (fn [& args#] (keep# (apply fork# args#)))
+                   engine/world (fn [& args#] (keep# (apply world# args#)))
+                   engine/fork! (fn [& args#] (keep# (apply fork# args#)))]
        ~@body)))
 
 (defn- live [refs] (keep #(.get ^java.lang.ref.WeakReference %) refs))
@@ -76,7 +80,7 @@
         starts (atom 0)]
     (try
       (capturing-worlds [worlds]
-                        (let [t (binding [spindel/*world* caller] (task (await-op (run (model starts) {:world-policy policy}))))
+                        (let [t (spindel/with-world caller (task (await-op (run (model starts) {:world-policy policy}))))
                               started? (wait-until 20000 #(>= @starts 50))]
                           (spindel/cancel-task! t)
                           (let [outcome (try (spindel/value t 5000 ::timed-out) (catch Exception e (if (spindel/cancelled? e) ::cancelled e)))
@@ -109,7 +113,7 @@
   (let [caller (spindel/world)
         inner-starts (atom 0)]
     (try
-      (let [t (binding [spindel/*world* caller]
+      (let [t (spindel/with-world caller
                 (task (await-op (inference/smc-infer
                                  (fn [] (task (await-op (inference/smc-infer (model inner-starts) 20))))
                                  2))))]
@@ -142,6 +146,8 @@
     (try
       (with-redefs-fn {#'spindel/world (fn [& args] (let [w (apply world args)] (locking mine (.add mine w)) w))
                        #'spindel/fork! (fn [& args] (let [w (apply fork args)] (locking mine (.add mine w)) w))
+                       #'engine/world (fn [& args] (let [w (apply world args)] (locking mine (.add mine w)) w))
+                       #'engine/fork! (fn [& args] (let [w (apply fork args)] (locking mine (.add mine w)) w))
                        #'sp/dispatch-terminal!
                        (fn [s w hs site payload]
                          (when (and (locking mine (.contains mine (:root s)))
@@ -149,7 +155,7 @@
                            (spindel/cancel-task! @t)
                            (deliver forced? (wait-until 5000 #(spindel/released? w))))
                          (dispatch s w hs site payload))}
-        #(do (deliver t (binding [spindel/*world* caller]
+        #(do (deliver t (spindel/with-world caller
                           (task (await-op (start {:world-policy policy})))))
              ;; The first result can follow thousands of model runs. Start the
              ;; join deadline after cancellation has reached the target world.
@@ -211,6 +217,8 @@
     (try
       (with-redefs-fn {#'spindel/world (fn [& args] (let [w (apply world args)] (locking mine (.add mine w)) w))
                        #'spindel/fork! (fn [& args] (let [w (apply fork args)] (locking mine (.add mine w)) w))
+                       #'engine/world (fn [& args] (let [w (apply world args)] (locking mine (.add mine w)) w))
+                       #'engine/fork! (fn [& args] (let [w (apply fork args)] (locking mine (.add mine w)) w))
                        #'sp/resume
                        (fn [s v]
                          (when (and (nil? (::sp/instance s))
@@ -220,7 +228,7 @@
                            (deliver forced? (and (wait-until 5000 #(spindel/released? (:savepoint/world s)))
                                                  (not (sp/pending? s)))))
                          (resume s v))}
-        #(do (deliver t (binding [spindel/*world* caller]
+        #(do (deliver t (spindel/with-world caller
                           (task (await-op (start {:world-policy policy})))))
              (let [joined? (true? (spindel/await-joined @t 10000 ::not-joined))]
                {:joined? joined? :forced? (deref forced? 6000 nil)})))
@@ -269,7 +277,7 @@
           parked (promise)
           cancelling (promise)
           joined (promise)
-          handle (binding [spindel/*world* caller]
+          handle (spindel/with-world caller
                    (task
                     (await-op
                      (inference/smc-infer

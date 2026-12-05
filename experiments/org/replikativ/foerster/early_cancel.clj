@@ -21,7 +21,7 @@
   [method policy delay-ms timeout-ms]
   (let [caller (spindel/world)
         run (get @#'ct/particle-methods method)
-        t (binding [spindel/*world* caller]
+        t (spindel/with-world caller
             (task (await-op (run (@#'ct/model (atom 0)) {:world-policy policy}))))]
     (when (pos? delay-ms) (Thread/sleep (long delay-ms)))
     (spindel/cancel-task! t)

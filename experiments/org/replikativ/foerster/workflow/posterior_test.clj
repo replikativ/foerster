@@ -106,7 +106,7 @@
                         (do (reset! seen (:message/content (last (filter #(= :tool-result (:message/role %)) messages))))
                             {:content "Wrote the draws." :tool-calls nil
                              :usage {:input-tokens 0 :output-tokens 0} :stop-reason :end-turn})))]
-        (let [result (binding [spindel/*world* w]
+        (let [result (spindel/with-world w
                        (spindel/value (evaluation/evaluate room team :analyst (wp/definition posterior) (wp/evaluator posterior)
                                                            {:world-setup (wp/world-setup posterior)})
                                       120000 ::timeout))]
