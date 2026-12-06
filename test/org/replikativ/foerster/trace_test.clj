@@ -9,6 +9,7 @@
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.effects :refer [sample observe factor]]
             [org.replikativ.spindel.core :as spindel :refer [task]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.foerster.dist :as dist]))
 
 (defn- await-cps [operation]
@@ -152,12 +153,13 @@
                                    (pcps/await (fn [resolve _] (resolve nil)))
                                    (recur (inc i))))))
                   outcome))]
-    (with-redefs-fn {#'spindel/observe! (fn [h cb]
-                                          (when (compare-and-set! armed true false)
-                                            (spindel/release-world! root)
-                                            (loop [n 0] (when (and (not (spindel/released? root)) (< n 400))
-                                                          (Thread/sleep 5) (recur (inc n)))))
-                                          (observe! h cb))}
+    ;; the trace driver is spindel's own code: it calls the engine's observe!
+    (with-redefs-fn {#'engine/observe! (fn [h cb]
+                                         (when (compare-and-set! armed true false)
+                                           (spindel/release-world! root)
+                                           (loop [n 0] (when (and (not (spindel/released? root)) (< n 400))
+                                                         (Thread/sleep 5) (recur (inc n)))))
+                                         (observe! h cb))}
       #(driver (fn [v] (deliver result v)) (fn [e] (deliver result [:rejected e]))))
     (is (false? @armed) "the release was injected")
     (let [[k e] (deref result 5000 [::timeout])]

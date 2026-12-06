@@ -44,7 +44,7 @@ require explicit block densities and, for gradient methods, gradients.
 
 ;; inference returns a task; at the REPL, read its value
 (def posterior
-  (binding [sp/*world* world]
+  (sp/with-world world
     (sp/value (infer/infer model {:method :smc :particles 1000}))))
 
 (:mean (infer/query posterior identity))   ; ≈ 0.5, the posterior is N(0.5, 0.707²)

@@ -39,7 +39,7 @@
       (is (identical? error (second @(completion (scope/close! s))))))))
 
 (deftest inference-failure-remains-the-cause-if-cleanup-fails
-  (binding [spindel/*world* (spindel/world)]
+  (spindel/with-world (spindel/world)
     (let [original (ex-info "model failure" {}) cleanup (ex-info "cleanup failure" {})
           [_ error] @(completion
                       (scope/run (fn [s]
@@ -60,7 +60,7 @@
         entered (promise)
         finalized (promise)]
     (try
-      (binding [spindel/*world* child]
+      (spindel/with-world child
         (task
          (spindel/await-op
           (fn [resolve reject]
@@ -82,7 +82,7 @@
                         nil)))))))
       (let [operation (deref cleanup 5000 nil)]
         (when (is (some? operation))
-          (binding [spindel/*world* root]
+          (spindel/with-world root
             (let [t (task (try
                             (deliver entered true)
                             (spindel/await (spindel/deferred))

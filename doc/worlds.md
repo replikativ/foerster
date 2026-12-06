@@ -23,7 +23,7 @@ world where it should run. For example, with `queue-model` from the
 
 (let [world (sp/world)]
   (try
-    (binding [sp/*world* world]
+    (sp/with-world world
       (let [queue (sp/atom initial-state)]
         (sp/value (infer/smc-infer (fn [] (queue-model queue readings))
                                   500 {:world-policy :fork :seed 17})

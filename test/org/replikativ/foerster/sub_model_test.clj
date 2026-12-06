@@ -20,7 +20,7 @@
 
 (defn- posterior-mean [run]
   (let [world (spindel/world)
-        result (binding [spindel/*world* world]
+        result (spindel/with-world world
                  (spindel/value (run) 60000 ::timed-out))]
     (is (not= ::timed-out result) "inference finished")
     (when-not (= ::timed-out result)

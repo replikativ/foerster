@@ -333,7 +333,7 @@
 (deftest outside-inference-a-tracked-model-simulates
   (let [w (spindel/world)]
     (try
-      (let [[p n] (binding [spindel/*world* w] (spindel/value (mixture) 20000 ::timeout))]
+      (let [[p n] (spindel/with-world w (spindel/value (mixture) 20000 ::timeout))]
         (is (< 0.0 p 1.0))
         (is (<= 0 n (count points))))
       (finally (spindel/release-world! w)))))

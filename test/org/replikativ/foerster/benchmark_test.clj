@@ -44,7 +44,7 @@
         release! #(do (spindel/release-world! root)
                       (when-not (spindel/await-complete root 60000 false)
                         (throw (ex-info "the inference world did not complete within a minute of its release" {}))))
-        r (try (binding [spindel/*world* root]
+        r (try (spindel/with-world root
                  (let [op (make-inference)
                        r (if (spindel/handle? op)
                            (spindel/value op 120000 ::timeout)

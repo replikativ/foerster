@@ -101,7 +101,7 @@
 (defn check-queue [seed]
   (let [world (sp/world)]
     (try
-      (binding [sp/*world* world]
+      (sp/with-world world
         (let [queue (sp/atom initial-state)
               posterior (notebook/value!
                          (infer/smc-infer (fn [] (queue-model queue readings)) 1000

@@ -56,7 +56,7 @@
                     l2 (Math/exp (dist/logpdf (dist/normal 0.0 (Math/sqrt 3.0)) y))]
                 (/ l2 (+ l1 l2)))]
     (try
-      (binding [spindel/*world* root]
+      (spindel/with-world root
         (let [t0 (:trace (await* (gfi/generate (fn [] (model)) {:k 1 :mu 0.0})))
               n 6000 burn 500
               ks (loop [i 0 t t0 out [] jumps 0]
@@ -97,7 +97,7 @@
   (random/set-seed! 17)
   (let [root (spindel/world)]
     (try
-      (binding [spindel/*world* root]
+      (spindel/with-world root
         (let [t0 (:trace (await* (gfi/generate (fn [] (nil-model)) {:k 0})))
               results (loop [i 0 t t0 out []]
                         (if (= i 8000)

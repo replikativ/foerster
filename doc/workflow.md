@@ -27,7 +27,7 @@ mean and scale:
 (def world (sp/world))
 
 (defn value-in [make]
-  (binding [sp/*world* world] (sp/value (async/as-task (make)))))
+  (sp/with-world world (sp/value (async/as-task (make)))))
 
 (defn model [ys]
   (task

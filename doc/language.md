@@ -197,7 +197,7 @@ a CPS operation a task first (`async/as-task`):
 
 ```clojure
 (def world (sp/world))
-(binding [sp/*world* world]
+(sp/with-world world
   [(sp/value (infer/infer model {:method :smc :particles 1000}))
    (sp/value (async/as-task (gfi/simulate model)))])
 (sp/release-world! world)

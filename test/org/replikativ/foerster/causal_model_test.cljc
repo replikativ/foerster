@@ -135,7 +135,7 @@
                   (is (= :set-x-zero (:candidate (first repairs))))
                   (is (= 1.0 (:success-probability (first repairs))))))
         task (fn [resolve reject]
-               (binding [spindel/*world* context]
+               (spindel/with-world context
                  (let [m (cm/model fitted)]
                    ((cf/worlds m a [[:repaired {:x {:do 0.0}}]])
                     (fn [worlds]

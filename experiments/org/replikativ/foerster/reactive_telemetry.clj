@@ -308,7 +308,7 @@
     (releasing
      world
      (fn []
-       (binding [spindel/*world* world]
+       (spindel/with-world world
          (let [rows (observations)
                source (spindel/signal {:revision 0 :base-revision 0 :rows [] :scorer scorer-id ::publication 0})
                owner (spindel/atom (owner-state opts))
@@ -327,7 +327,7 @@
                              (releasing
                               branch
                               (fn []
-                                (binding [spindel/*world* branch]
+                                (spindel/with-world branch
                                   (let [branch-acks (observer (spindel/in-world branch c))]
                                     (try
                                       (f (publish (spindel/in-world branch source) branch-acks snapshot))

@@ -36,7 +36,8 @@
         ;; holds its publication weakly, so a dropped publication's basis is
         ;; freed again.
         ;; spindel#423 admits trace world forks through their owning session.
-        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "4707272059dada7d773bca389954a098c8b83d83"}
+        ;; feat/sp-facade: the `sp` facade (with-world, current-world).
+        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "1a41ce5acc805bd42e0f248d3226160e01db178f"}
         ;; seeds: generator states from content hashes (`foerster.random`)
         org.replikativ/hasch {:mvn/version "0.4.104"}
         org.replikativ/logging {:mvn/version "0.1.3"}}

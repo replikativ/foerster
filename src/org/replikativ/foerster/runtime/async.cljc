@@ -60,7 +60,7 @@
 (defn external-of
   "The `spindel/external` operation completing with CPS operation `op`, started
   on the host executor: never inside the world whose body awaits it. That
-  world is bound (`spindel/*world*`) while `op` starts, so a driver may take it
+  world is selected (`spindel/with-world`) while `op` starts, so a driver may take it
   as its caller's world (`with-world`). Cancelling the awaiting task runs
   what `op` registered with `on-cancel!`; the operation still completes
   (its value dropped), so the task's resource joins when the driver has
@@ -77,21 +77,22 @@
                      (let [[before _] (swap-vals! cell #(if (:cancelled? %) % (update % :hooks conj f)))]
                        (when (:cancelled? before) (run! [f]))))]
       (hs/execute! (hs/executor)
-                   (fn [] (binding [spindel/*world* w *on-cancel* register]
-                            (try (op complete! (fn [e] (complete! e true)))
-                                 (catch #?(:clj Throwable :cljs :default) e (complete! e true))))))
+                   (fn [] (spindel/with-world w
+                            (binding [*on-cancel* register]
+                              (try (op complete! (fn [e] (complete! e true)))
+                                   (catch #?(:clj Throwable :cljs :default) e (complete! e true)))))))
       (fn cancel []
         (let [[before _] (swap-vals! cell assoc :cancelled? true :hooks [])]
           (when-not (:cancelled? before) (run! (:hooks before))))
         nil))))
 
 (defn with-world
-  "`(f)` with `spindel/*world*` bound to `w`: a driver calls a user function that
+  "`(f)` under `spindel/with-world` of `w`: a driver calls a user function that
   may create tasks (a backend, a validator) in its caller's world `w`,
   taken where the driver started, also after it awaited (as host code no
   world is bound)."
   [w f]
-  (binding [spindel/*world* w] (f)))
+  (spindel/with-world w (f)))
 
 #?(:clj
    (defmacro await-op
@@ -103,7 +104,7 @@
           (spindel/external (external-of x#))))))
 
 (defn as-task
-  "A task (in the current world: a body's, or the bound `spindel/*world*`)
+  "A task (in the current world: a body's, or the one `spindel/with-world` selects)
   resolving the CPS operation `op`, which runs as host code."
   [op]
   ;; `await-op` spelled out: ClojureScript cannot expand this namespace's own

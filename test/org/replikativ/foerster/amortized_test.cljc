@@ -30,7 +30,7 @@
    :freeze identity :thaw (fn [_ data] data)})
 
 (defn run-case [factory check done]
-  (binding [spindel/*world* (spindel/world)]
+  (spindel/with-world (spindel/world)
     ((async/op-of (factory)) (fn [value] (check value) (done))
                              (fn [error] (is false (str error)) (done)))))
 
