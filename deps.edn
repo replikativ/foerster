@@ -37,7 +37,7 @@
         ;; freed again.
         ;; spindel#423 admits trace world forks through their owning session.
         ;; feat/sp-facade: the `sp` facade (with-world, current-world).
-        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "6216a6caaa8467ade2de9bf3030e269304d37ee9"}
+        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "9c458a8f94c26477b37884331f65d85305197f68"}
         ;; seeds: generator states from content hashes (`foerster.random`)
         org.replikativ/hasch {:mvn/version "0.4.104"}
         org.replikativ/logging {:mvn/version "0.1.3"}}

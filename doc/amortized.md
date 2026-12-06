@@ -37,7 +37,7 @@ An ordinary source-backed `defn` works:
 ;; release and join it (`sp/release-world!`, `sp/await-complete`)
 (def world (sp/world))
 
-(binding [sp/*world* world]
+(sp/with-world world
   (sp/value
    (task
     (let [fitted (await-op (amortized/train sim-task (gsdm/backend)
@@ -251,7 +251,7 @@ The backend receipt at `[:payload :training]` includes the validation history,
 losses by observation mask, selected optimizer step and elapsed time.
 
 ```clojure
-(binding [sp/*world* world]
+(sp/with-world world
   (sp/value
    (task
     (let [fitted (await-op (amortized/train sim-task (gsdm/backend)
