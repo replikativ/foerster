@@ -146,12 +146,14 @@
   (with-admission opts #(own! opts (allocate))))
 
 (defn world
-  "Creates a root world inside the lifetime's admission."
+  "Creates a root world inside the lifetime's admission. An `:executor` is
+  the JVM's: JS schedules a world's work itself, so it is dropped there."
   [opts world-opts]
-  (make-owned opts #(if world-opts
-                      (spindel/world (cond-> world-opts
-                                       (:executor world-opts) (update :executor execution/world-executor)))
-                      (spindel/world))))
+  (let [world-opts #?(:clj world-opts :cljs (not-empty (dissoc world-opts :executor)))]
+    (make-owned opts #(if world-opts
+                        (spindel/world (cond-> world-opts
+                                         (:executor world-opts) (update :executor execution/world-executor)))
+                        (spindel/world)))))
 
 (defn fork
   "Creates a host fork inside the lifetime's admission."

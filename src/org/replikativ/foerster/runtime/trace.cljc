@@ -993,9 +993,11 @@
           give-back! #(when-let [x @w'] (sp/release-world! s x))]
       (try
         (let [l (spindel/get-in-world w tracked/ledger-path)
+              ;; reserved before the fork: a session that starts closing
+              ;; between the two refuses the fork, not the seed
+              seed (or (:seed opts) (sp/next-seed! s w ::keyed-update))
               child (sp/fork-world! s w)
               _ (vreset! w' child)
-              seed (or (:seed opts) (sp/next-seed! s w ::keyed-update))
               finish
               (fn [[v err?]]
                 (try

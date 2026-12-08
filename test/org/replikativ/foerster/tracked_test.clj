@@ -18,6 +18,8 @@
             [org.replikativ.foerster.tracked :as tracked :refer [tracked tracked-model]]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.spindel.core :as spindel :refer [task]]
+            [org.replikativ.spindel.incremental.deltaable :as deltaable]
+            [org.replikativ.spindel.incremental.interval :as iv]
             [org.replikativ.spindel.savepoint :as sp]))
 
 (use-fixtures :once (fn [f]
@@ -113,6 +115,15 @@
            (observe (dist/normal (if z 1.0 -1.0) 1.0) (nth points i) :id [:x i])
            (recur (inc i) (if z (inc n) n)))
          [w n])))))
+
+(deftest keyed-iterates-the-value-of-what-it-is-given
+  ;; a collection, an interval's current value, a deltaable collection's value
+  (is (= [0 1 2] (tracked/items (range 3))))
+  (is (= [] (tracked/items nil)))
+  (is (= [1 2] (tracked/items (iv/interval [0] [1 2] nil))))
+  (is (= [1 2] (tracked/items (deltaable/deltaable-vector [1 2]))))
+  (is (= #{1 2} (set (tracked/items (deltaable/deltaable-set #{1 2})))))
+  (is (= {:a 1} (into {} (tracked/items (deltaable/deltaable-map {:a 1}))))))
 
 (defn- branching []
   ;; each item samples one of two sites, by its indicator
