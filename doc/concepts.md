@@ -32,7 +32,8 @@ and population programs plug into each other.
 - **Use numerical inference:** [Blocks and HMC](../notebooks/foerster/blocks.clj),
   then [From the PyMC Gallery](../notebooks/foerster/pymc_gallery.clj).
   [foerster-raster](https://github.com/replikativ/foerster-raster) supplies
-  compiled block functions and automatic differentiation.
+  compiled block functions and automatic differentiation. Its published
+  adapter 0.1.14 and linked HMC example use the Foerster 0.1 API.
 
 [Causal inference](causal.md), [amortized inference](amortized.md) and
 [incremental trace inference](incremental-inference.org) each have additional

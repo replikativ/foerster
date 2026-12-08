@@ -55,10 +55,10 @@
 
 (defn posterior
   "The plain-data projection of `measure`: program values, log weights and
-  normalized weights, ESS, log marginal, canonical world descriptors, and —
-  for Markov chains — the chain lengths, in draw order. Refuses a measure
-  whose particles all have zero weight, and program values that are not
-  plain data (`data?`): nothing else crosses into the sandbox."
+  normalized weights, ESS, log marginal, and chain lengths for Markov chains.
+  `:posterior/worlds` collects any stored descriptors and is normally empty
+  for built-in inference. Refuses a measure whose particles all have zero
+  weight, and program values that are not plain data (`data?`)."
   [measure]
   (let [log-weights (vec (m/get-log-weights measure))]
     (when (every? #(= ##-Inf %) log-weights)

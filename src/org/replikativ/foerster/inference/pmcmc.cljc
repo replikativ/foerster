@@ -35,10 +35,11 @@
 
   Args:
     model-task, num-particles (per sweep), num-iterations
-    opts: the particle methods' options (`:seed`, `:executor`,
-          `:resample-threshold`, `:policy`, `:world-policy`, `:world-opts`,
-          `:authority`, `:grant`) and SMC's (`:resampling`, `:genealogy?`,
-          and in fresh worlds `:anchors`, `:rejuvenate`, `:smcp3`)
+    opts: `:seed`, `:executor` (fresh JVM roots), `:resample-threshold`,
+          `:policy`, `:proposal`, `:world-policy`, `:resampling`, and in
+          fresh worlds `:anchors`, `:rejuvenate` and `:smcp3`.
+          `:genealogy?` collects genealogy within each sweep. The pooled
+          measure returns normalized samples.
 
   Returns: a CPS operation resolving the EmpiricalMeasure"
   [model-task num-particles num-iterations & [opts]]

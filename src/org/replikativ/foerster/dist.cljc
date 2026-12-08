@@ -1048,7 +1048,7 @@
   (check! (and (finite? mu) (positive? b)) :laplace {:mu mu :b b})
   (->Laplace (double mu) (double b)))
 
-(defn inverse-gamma "1/X for X ~ Gamma: shape α > 0 and scale β > 0 (mean β/(α − 1))." [alpha beta]
+(defn inverse-gamma "1/X for X ~ Gamma: shape α > 0 and scale β > 0 (mean β/(α − 1) for α > 1, infinite otherwise)." [alpha beta]
   (check! (and (positive? alpha) (positive? beta)) :inverse-gamma {:alpha alpha :beta beta})
   (->InverseGamma (double alpha) (double beta)))
 

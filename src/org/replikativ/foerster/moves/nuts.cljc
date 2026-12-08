@@ -285,7 +285,7 @@
   "The diagonal inverse metric minimizing the Fisher divergence between the
   target and its Gaussian approximation, from positions `qs` and the log
   density's gradients `gs` there: √(Var q_j / Var g_j) per coordinate
-  (Seyboldt, Carlson & Carpenter 2024, nutpie). Exact with a Gaussian
+  (Seyboldt, Carlson & Carpenter 2026, nutpie). Exact with a Gaussian
   target's draws; a coordinate whose gradient does not vary keeps its
   position variance."
   [qs gs]

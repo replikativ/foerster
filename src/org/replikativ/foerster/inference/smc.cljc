@@ -52,7 +52,7 @@
 
 (defn sample-of
   "The measure's particle for a world that returned `result`. A particle of a
-  canonical world names it (`:world-id`), for its descriptor. A particle
+  canonical world also carries `:world-id`. A particle
   still waiting at a barrier (`waiting?`) carries a view of its trace that
   converts on demand: a stream's step measure is built at every push, and
   converting each particle's whole history there made a push cost grow with
@@ -192,8 +192,8 @@
 
 (defn- all-copied
   "Copy each distinct savepoint of `sps` (a vector) as many times as it
-  occurs (`effects.savepoint/copy`, splitting its world's budget); resolves
-  the copies in `sps`' order. Copying is synchronous."
+  occurs with `org.replikativ.spindel.savepoint/copy!`. Resolves the copies
+  in `sps`' order. Copying is synchronous."
   [sps]
   (fn [resolve reject]
     (try
@@ -1240,10 +1240,10 @@
   at every barrier, as conditional SMC does), `:policy` (an `foerster.runtime.trace/policy`,
   default the prior with no options), `:executor` for the root world,
   `:root` a world to run in instead of a fresh one, `:copy? true` to make
-  particles by copying worlds (`effects.savepoint/copy`: a world holding a
-  system that may not be copied is refused, each copy gets an even share of
-  its world's budget; the root must be a world of the session's `:scope`),
-  and session options (`effects.savepoint/open!`).
+  particles with `org.replikativ.spindel.savepoint/copy!`. A live publication
+  must be armed and its run must hold no other resource. The session opens
+  on the owner world with `org.replikativ.spindel.savepoint/open!` and the
+  session options `:seed` and `:handlers`.
 
   `:retained` {address value} makes it CONDITIONAL SMC (particle Gibbs):
   particle 0 follows those choices, every barrier resamples, and particle 0
@@ -1298,7 +1298,7 @@
   `:batch`.
 
   `:resampling` is `:systematic` (default), `:stratified`, `:residual` or
-  `:multinomial` (`measure/resample`). The measure's `:history` has a map per
+  `:multinomial` (`foerster.weights/resample`). The measure's `:history` has a map per
   barrier: `:ess` before resampling, `:resampled?`, `:log-mean-weight` (the
   barrier's factor of the evidence) and, with `:genealogy? true`, the
   `:ancestors` each slot was resampled from.

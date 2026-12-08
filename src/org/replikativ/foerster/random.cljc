@@ -11,8 +11,8 @@
     stream(world, key) = generator seeded by hash(seed(world), key)
 
   World seeds are derived per fork from the parent's seed, the site address
-  and the fork index (`savepoint/fork`), so a replay's fresh proposal draws
-  from a fresh stream and the same run draws the same numbers. A draw a world
+  and the fork index (`org.replikativ.spindel.savepoint/fork!`). A replay's
+  fresh proposal draws from a fresh stream. A draw a world
   makes outside any keyed stream — the model's own randomness, a step whose
   proposal is the process itself (`foerster.inference.steer`), a simulator's noise —
   comes from that world's free stream, seeded by its seed, so it too is

@@ -18,7 +18,8 @@ Implement `dist/Distribution` — see
 A group of latents with a log density and its gradient, for HMC — see the
 [blocks notebook](https://replikativ.github.io/foerster/foerster.blocks.html)
 and, for compiled densities,
-[foerster-raster](https://github.com/replikativ/foerster-raster).
+[foerster-raster](https://github.com/replikativ/foerster-raster), whose
+published adapter 0.1.14 and linked HMC example use the Foerster 0.1 API.
 
 ## A policy
 
@@ -178,9 +179,11 @@ itself is outside foerster.
 
 ## An algorithm
 
-Every algorithm here is a handler of spindel savepoints: open a session on a
-world, install handlers for `:inference/choose` and `:inference/factor`, and
-resume, fork, copy or abandon the savepoints they receive.
+World-backed trace algorithms handle Spindel savepoints. In
+`org.replikativ.spindel.savepoint`, use `open!` with the owner world and
+session options such as `:seed` and `:handlers` for `:inference/choose` and
+`:inference/factor`. Handlers can call `resume!`, `fork!`, `copy!` or
+`abandon!`. Numeric SCMC, block optimizers and compiled RMH run directly.
 `foerster.inference.smc` is the reference; the [design](design.md) guide explains the
 structure and spindel's engine specification
 ([§8.2 Savepoints](https://github.com/replikativ/spindel/blob/main/docs/engine-spec.md#82-savepoints-r7-r17)) the primitive.

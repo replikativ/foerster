@@ -28,7 +28,7 @@ Two more choices apply to every run: the **world policy** (`:fresh`, or
 | Piece | Takes it |
 |---|---|
 | Proposal | the particle methods' `:proposal` (SMC, importance sampling, PIMH, particle Gibbs, PGAS, iPMCMC); `mh-step`'s and resample-move's `:propose`; a policy's `:draw`; PMMH's `:propose` (θ as the old value) |
-| Kernel | chains (`kernel-infer`, `infer :mh :rmh :nuts :kernel`); SMC's resample-move (`:rejuvenate {:kernel k}`); tempered SMC (`:kernel`); population programs (`program/move`); other kernels (`cycle`, `mixture`) |
+| Kernel | chains (`kernel-infer`, `infer :mh :rmh :nuts :kernel`); SMC's resample-move (`:rejuvenate {:kernel k}`); `(infer/tempered-infer model n {:kernel k})`; population programs (`program/move`); other kernels (`cycle`, `mixture`) |
 | Pair | SMCP3 (`:smcp3`); population transport (`program/transport-kernel`); an involutive move is one (`pair/from-involution`) and is also a kernel (`involutive-kernel`) |
 | Inference | a model, as a distribution (`infer/conditional`, carrying the inner contract); PMMH's filter |
 

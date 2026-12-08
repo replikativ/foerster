@@ -64,9 +64,9 @@ distribution instead of scoring the data — a policy option of
 ```
 
 The data passed in are ignored under `:simulate-observed?`; only their
-count matters here. `gfi/simulate` runs the model with the prior for the
-latents but scores the observations, so it gives prior draws of the
-parameters, not of the data. Look at the simulated data in the units of
+count matters here. This example has no site guides. For a guided model,
+use a guide-free version for prior predictive draws, since the policy
+otherwise uses each site's `:proposal`. `gfi/simulate` scores observed data. Look at the simulated data in the units of
 the problem: if the prior puts much of its mass on data you know to be
 impossible, change the prior before fitting.
 
@@ -193,9 +193,8 @@ observed data — the minimum, the maximum, the spread, a count of outliers:
 ;; the posterior predictive p-value of the maximum
 ```
 
-A value near 0 or 1 says the model cannot reproduce that feature of the
-data. Choose statistics the model does not fit directly (a normal model
-always reproduces the mean).
+A value near 0 or 1 suggests that the feature is unusual under the fitted
+model. Check features the likelihood may miss, such as tail behavior.
 
 ## 5. Compare models
 

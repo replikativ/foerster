@@ -162,9 +162,8 @@ estimation need separate contracts and retained inner state.
   GFI, tempering and nested SMC² filters register their resources with scopes.
 - =runtime/trace_owner.cljc= reclaims trace worlds and anchors unreachable from all live
   populations. =runtime/cursor.cljc= guards streaming SMC and SMC² step versions and
-  controller-wide close. Canonical worlds retain their specialized grade,
-  budget and world-scope authority; conditional filters retain their stronger
-  prefix and retained-trajectory contracts.
+  controller-wide close. Canonical worlds follow Spindel's snapshot and savepoint ownership rules.
+  Conditional filters retain their prefix and retained-trajectory contracts.
 
 * Random streams
 

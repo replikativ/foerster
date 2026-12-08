@@ -199,9 +199,9 @@
     (spindel/get-in-world context [:inference :result])))
 
 (defn world-descriptors
-  "The world descriptors of `measure`'s particles that ran in canonical worlds
-  (`:world-policy :fork`), in particle order. Particles of pure inference ran
-  in no such world, and contribute none."
+  "Collect any stored world descriptors in particle order. Built-in inference
+  leaves descriptors unpopulated in this release, so its measures normally
+  return an empty vector."
   [measure]
   (into [] (keep #(if (instance? Sample %)
                     (:world-descriptor %)
