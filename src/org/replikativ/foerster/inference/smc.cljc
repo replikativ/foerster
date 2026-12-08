@@ -166,7 +166,7 @@
   (let [pairs (vec pairs)]
     (when (seq pairs)
       (execution/spread! nil (count pairs)
-                         (fn [i] (try (let [[sp value] (nth pairs i)] (sp/resume sp value))
+                         (fn [i] (try (let [[sp value] (nth pairs i)] (sp/resume! sp value))
                                       (catch #?(:clj Throwable :cljs :default) e (fail! e))))))))
 
 (defn- all-forked
@@ -183,7 +183,7 @@
       (if (zero? n)
         (resolve [])
         (dotimes [i n]
-          ((async/now sp/fork (nth sps i))
+          ((async/now sp/fork! (nth sps i))
            (fn [child]
              (aset children i (itrace/inherit-decision! (nth sps i) child))
              (when (zero? (swap! remaining dec))
@@ -201,7 +201,7 @@
             copies (into {}
                          (map (fn [[id group]]
                                 (let [out (volatile! nil)]
-                                  ((async/now sp/copy (first group) (count group))
+                                  ((async/now sp/copy! (first group) (count group))
                                    #(vreset! out [:ok %]) #(vreset! out [:error %]))
                                   (case (first @out)
                                     :ok [id (mapv #(itrace/inherit-decision! (first group) %) (second @out))]
@@ -330,11 +330,8 @@
         with-run (fn [path k use]
                    (fn [resolve reject]
                      (let [session (sp/open! (lt/world opts (when executor {:executor executor}))
-                                             {:purpose :smc-retained
-                                              :seed (sp/derive-seed seed ::retained (or k 0))
-                                              :fork-opts {:systems :none}
-                                              :retain-released? false})
-                           closing (fn [f] (fn [x] ((sp/close! session) (fn [_] (f x)) (fn [_] (f x)))))
+                                             {:seed (sp/derive-seed seed ::retained (or k 0))})
+                           closing (fn [f] (fn [x] ((sp/close-op session) (fn [_] (f x)) (fn [_] (f x)))))
                            ok (closing resolve)
                            fail (closing reject)]
                        ((itrace/run session model (retained-policy path policy)
@@ -557,17 +554,12 @@
         ;; last one to finish closes it
         leases (or (:leases adopt) (atom 1))
         forks (atom 0)
-        allocate-session #(sp/open! root (merge {:purpose :smc
-                                                 :seed seed
-                                                 :fork-opts {:systems :none}
-                                                 :retain-released? false}
-                                                (dissoc opts :resample-threshold :policy :executor :retained :enumerate
-                                                        :resampling :genealogy? :smcp3 :batch :retain
-                                                        :ancestor-sampling? :root :copy? :anchors :rejuvenate :adopt
-                                                        :inference-scope ::retained-paths)))
+        ;; the session reads `:seed` and `:handlers`; the run's options may
+        ;; carry its own `:seed`
+        allocate-session #(sp/open! root (select-keys (merge {:seed seed} opts) [:handlers :seed]))
         session (or (:session adopt)
                     (if-let [resources (:inference-scope opts)]
-                      (scope/acquire! resources allocate-session sp/close!)
+                      (scope/acquire! resources allocate-session sp/close-op)
                       (allocate-session)))
         ;; {:parked {slot {:sp sp :value v}}  at an observe (or a supplied stream
         ;;                                    site), resumed with v after the barrier
@@ -585,7 +577,7 @@
                   (if-not (compare-and-set! closed? false true)
                     (then)
                     (if (zero? (swap! leases dec))
-                      ((sp/close! session)
+                      ((sp/close-op session)
                        (fn [_] (then))
                        (fn [e] (log/warn :smc/close-failed {:error e}) (then)))
                       ;; a sibling still runs in the session: give back only
@@ -593,7 +585,7 @@
                       (let [{:keys [parked streaming]} @state]
                         (doseq [sp (concat (map :sp (vals parked)) (vals streaming))
                                 :when (sp/pending? sp)]
-                          (sp/abandon sp))
+                          (sp/abandon! sp))
                         (then))))))
         ;; the outcome is delivered after the session closed, so a caller
         ;; that stops its executor on it stops no cleanup half-way — unless
@@ -692,7 +684,7 @@
               (try
                 (let [{:keys [value]} (decide! (or policy (policy-of slot)) sp anchor)]
                   (cond
-                    (not (itrace/barrier-site? sp)) (sp/resume sp value)
+                    (not (itrace/barrier-site? sp)) (sp/resume! sp value)
                     batch (join-batch! sp slot value)
                     :else (do (swap! state assoc-in [:parked slot] {:sp sp :value value})
                               (arrived!))))
@@ -760,7 +752,7 @@
                          (spindel/update-in-world! w [:inference :slot] (constantly slot))
                          (spindel/update-in-world! w [:inference :log-weight] (constantly mean)))
                        (doseq [{:keys [sp]} entries :when (sp/pending? sp)]
-                         (sp/abandon sp))
+                         (sp/abandon! sp))
                        (resume-all! (map (fn [child a] [child (:value (nth entries a))]) children ancestors) fail!))
                      fail!)))))
 
@@ -787,13 +779,13 @@
                         (let [sources (vec (repeat n first-sp))]
                           ((if copy? (all-copied sources) (all-forked sources))
                            (fn [children]
-                             (when-not copy? (sp/abandon first-sp))
+                             (when-not copy? (sp/abandon! first-sp))
                              (doseq [[slot child] (map-indexed vector children)
                                      :while (not (:finished? @state))]
                                (lt/check! opts)
                                (spindel/update-in-world! (:savepoint/world child) [:inference :slot] (constantly slot))
                                (if (= start-site (:savepoint/site child))
-                                 (sp/resume child nil)
+                                 (sp/resume! child nil)
                                  (run-site! child))))
                            fail!))))
                     (catch #?(:clj Throwable :cljs :default) e (fail! e))
@@ -881,7 +873,7 @@
                                (sp/install-handlers! w1 @handler-table)
                                (swap! registry merge (anchors-of t1 k lag))
                                ;; the particle continues in t1's world
-                               (when (sp/pending? sp) (sp/abandon sp))
+                               (when (sp/pending? sp) (sp/abandon! sp))
                                (sp/release-world! session world0)
                                (done {:sp (:trace/pending t1) :value (:trace/pending-value t1)})))
                            (catch #?(:clj Throwable :cljs :default) e (fail! e))))
@@ -926,22 +918,22 @@
                                 (resolve (vec scores))))]
                   (dotimes [i k]
                     (let [{:keys [sp value]} (nth entries i)]
-                      ((async/now sp/fork sp {:handlers
-                                              {sp/any-site (fn [s] (sp/resume s (:value (decide! scoring s))))
-                                               sp/result-site (fn [{w :savepoint/world}]
-                                                                (let [score (weight-of w)]
-                                                                  (sp/release-world! session w)
-                                                                  (done! i score)))
-                                               sp/error-site (fn [{w :savepoint/world}]
-                                                               (sp/release-world! session w)
-                                                               (done! i ##-Inf))
+                      ((async/now sp/fork! sp {:handlers
+                                               {sp/any-site (fn [s] (sp/resume! s (:value (decide! scoring s))))
+                                                sp/result-site (fn [{w :savepoint/world}]
+                                                                 (let [score (weight-of w)]
+                                                                   (sp/release-world! session w)
+                                                                   (done! i score)))
+                                                sp/error-site (fn [{w :savepoint/world}]
+                                                                (sp/release-world! session w)
+                                                                (done! i ##-Inf))
                                      ;; given back by its owner: the inference stops
-                                               sp/abandoned-site (fn [e] (when (lt/released-end? e)
-                                                                           (when (compare-and-set! failed? false true)
-                                                                             (reject (:savepoint/payload e)))))}})
+                                                sp/abandoned-site (fn [e] (when (lt/released-end? e)
+                                                                            (when (compare-and-set! failed? false true)
+                                                                              (reject (:savepoint/payload e)))))}})
                        (fn [child]
                          (spindel/update-in-world! (:savepoint/world child) [:inference :log-weight] (constantly 0.0))
-                         (sp/resume child value))
+                         (sp/resume! child value))
                        (fn [e] (when (compare-and-set! failed? false true) (reject e)))))))))
 
             (resample-with! [k retained-ancestor]
@@ -1006,7 +998,7 @@
                          ;; a copied source continues in its copies; the
                          ;; others end here
                          (doseq [sp (concat (map :sp (vals parked)) (vals streaming))]
-                           (when (sp/pending? sp) (sp/abandon sp))
+                           (when (sp/pending? sp) (sp/abandon! sp))
                            ;; the worlds go back at once; anchors in them keep
                            ;; only their basis
                            (sp/release-world! session (:savepoint/world sp)))
@@ -1038,7 +1030,7 @@
                 ;; frees its basis
                 (doseq [[id a] @registry
                         :when (not (contains? live id))]
-                  (sp/dispose a))
+                  (sp/dispose! a))
                 (reset! registry live)
                 (swap! state update-in [:rejuvenation :max-anchors] (fnil max 0) (count live))))
 
@@ -1086,7 +1078,7 @@
                              (spindel/update-in-world! w1 [:inference :log-weight] (constantly w0))
                              (sp/install-handlers! w1 @handler-table)
                              (swap! registry merge (anchors-of t1 k lag))
-                             (when (sp/pending? sp) (sp/abandon sp))
+                             (when (sp/pending? sp) (sp/abandon! sp))
                              (sp/release-world! session world0)
                              (done {:sp (:trace/pending t1) :value (:trace/pending-value t1)})))
                          (catch #?(:clj Throwable :cljs :default) e (fail! e))))
@@ -1116,7 +1108,7 @@
                                    ;; and does not keep the displaced world
                                    ;; alive as the source of reused tasks
                                    (sp/install-handlers! w @handler-table)
-                                   (when (sp/pending? sp) (sp/abandon sp))
+                                   (when (sp/pending? sp) (sp/abandon! sp))
                                    (sp/release-world! session world0)
                                    (done {:sp (:trace/pending t) :value (:trace/pending-value t)}))))]
                   (letfn [(step [j t]

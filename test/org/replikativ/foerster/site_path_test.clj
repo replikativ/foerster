@@ -26,10 +26,10 @@
   ([make] (run make {}))
   ([make constraints]
    (let [root (spindel/world)
-         session (sp/open! root {:fork-opts {:systems :none} :retain-released? false})
+         session (sp/open! root)
          t (await-cps (trace/run session make
                                  (itrace/policy {:constraints constraints})))]
-     (await-cps (sp/close! session))
+     (await-cps (sp/close-op session))
      t)))
 
 (defn- steps []

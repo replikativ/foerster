@@ -35,11 +35,19 @@
   [opts l]
   (assoc opts ::lifetime l))
 
-(defn cancelled-ex []
-  (spindel/cancelled-ex ::cancelled))
+(defn cancelled-ex
+  "The error a cancelled inference's drivers stop with: a cancellation
+  (`spindel/cancelled?`) whose `:reason` is the lifetime's."
+  []
+  (ex-info "cancelled" {:type ::spindel/cancelled :reason ::cancelled}))
+
+(defn released?
+  "Whether `e` is spindel's error for a released world or handle."
+  [e]
+  (= ::spindel/released (:type (ex-data e))))
 
 (defn- stop? [e]
-  (and e (or (spindel/cancelled? e) (:spindel/released (ex-data e)))))
+  (and e (or (spindel/cancelled? e) (released? e))))
 
 (defn stopping?
   "Whether error `e` (or one of its causes) means the inference was
@@ -138,12 +146,14 @@
   (with-admission opts #(own! opts (allocate))))
 
 (defn world
-  "Creates a root world inside the lifetime's admission."
+  "Creates a root world inside the lifetime's admission. An `:executor` is
+  the JVM's: JS schedules a world's work itself, so it is dropped there."
   [opts world-opts]
-  (make-owned opts #(if world-opts
-                      (spindel/world (cond-> world-opts
-                                       (:executor world-opts) (update :executor execution/world-executor)))
-                      (spindel/world))))
+  (let [world-opts #?(:clj world-opts :cljs (not-empty (dissoc world-opts :executor)))]
+    (make-owned opts #(if world-opts
+                        (spindel/world (cond-> world-opts
+                                         (:executor world-opts) (update :executor execution/world-executor)))
+                        (spindel/world)))))
 
 (defn fork
   "Creates a host fork inside the lifetime's admission."
@@ -181,7 +191,7 @@
   owner released (`::released` at the abandoned site): the inference was
   cancelled, unlike a particle its own driver abandoned."
   [event]
-  (boolean (:spindel/released (ex-data (:savepoint/payload event)))))
+  (released? (:savepoint/payload event)))
 
 (defn carry
   "`to` (options a driver builds for a method it runs) naming the lifetime

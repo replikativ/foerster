@@ -82,6 +82,6 @@
     (:keep-old? context) nil
     (:shared-anchors? context)
     (do (when-let [pending (:trace/pending old)]
-          (when (sp/pending? pending) (sp/abandon pending)))
+          (when (sp/pending? pending) (sp/abandon! pending)))
         (sp/release-world! (:trace/session old) (:trace/world old)))
     :else (trace/release! old candidate)))

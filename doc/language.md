@@ -136,8 +136,8 @@ weighted atoms. Wrap it in `process/mem` when the same question recurs.
 ## Selectors
 
 Operations that act on a set of sites — `gfi/regenerate`, `gfi/mh`,
-interventions — take a set of addresses or a spindel **selector**
-(`org.replikativ.spindel.select`): `(select/id :x)`, `(select/path [:step :* :x])`,
+interventions — take a set of addresses or a **selector**
+(`org.replikativ.foerster.select`): `(select/id :x)`, `(select/path [:step :* :x])`,
 `(select/prefix [:step])`, `(select/site :inference/choose)`, combined with
 `union`, `intersection` and `complement*`.
 

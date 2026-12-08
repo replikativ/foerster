@@ -70,8 +70,8 @@
         launch (promise)
         closed? (atom false)
         install! sp/install-handlers!
-        resume! sp/resume
-        close! sp/close!]
+        resume! sp/resume!
+        close! sp/close-op]
     (try
       (with-redefs [sp/install-handlers!
                     (fn [world handlers]
@@ -83,7 +83,7 @@
                                            (when (identical? error (:savepoint/payload event))
                                              (deliver handled true))))
                                   handlers)))
-                    sp/resume
+                    sp/resume!
                     (fn [savepoint value]
                       (let [first-particle? (and (= :first-choice (:savepoint/address savepoint))
                                                  (zero? (spindel/get-in-world (:savepoint/world savepoint)
@@ -91,7 +91,7 @@
                         (resume! savepoint value)
                         (when first-particle?
                           (deliver launch [(deref handled 5000 ::timed-out) @closed?]))))
-                    sp/close!
+                    sp/close-op
                     (fn [session]
                       (fn [resolve reject]
                         (reset! closed? true)

@@ -37,7 +37,7 @@
 
 (defn now
   "`(apply f args)` as a CPS operation (a synchronous savepoint-layer call,
-  e.g. `sp/fork`, where an operation is expected); a throw rejects."
+  e.g. `sp/fork!`, where an operation is expected); a throw rejects."
   [f & args]
   (fn [resolve reject]
     (let [[ok v] (try [true (apply f args)]

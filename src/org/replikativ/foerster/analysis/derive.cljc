@@ -142,7 +142,7 @@
                  (let [w (:savepoint/world x)
                        score (weight-of w)]
                    (when (:savepoint/address x)
-                     (try (sp/abandon x) (catch #?(:clj Throwable :cljs :default) _ nil)))
+                     (try (sp/abandon! x) (catch #?(:clj Throwable :cljs :default) _ nil)))
                    (sp/release-world! session w)
                    (done! i score)))
           table (fn [i]
@@ -153,13 +153,13 @@
                          (cond
                            ;; computed values pass through
                            (= itrace/deterministic-site site)
-                           (sp/resume x (:value (decide! policy x)))
+                           (sp/resume! x (:value (decide! policy x)))
 
                            (contains? group (:site (:savepoint/payload x)))
                            (let [{:keys [value]} (decide! policy x)]
                              (if (= ##-Inf (weight-of (:savepoint/world x)))
                                (end! i x)
-                               (sp/resume x value)))
+                               (sp/resume! x value)))
 
                            :else (end! i x)))
                        (catch #?(:clj Throwable :cljs :default) e (fail! e))))
@@ -174,7 +174,7 @@
                    ;; cancelled) stops the enumeration
                    sp/abandoned-site (fn [e] (when (lt/released-end? e) (fail! (:savepoint/payload e))))})]
       (dotimes [i k]
-        ((async/now sp/fork s {:handlers (table i)})
+        ((async/now sp/fork! s {:handlers (table i)})
          (fn [child]
            (try
              (spindel/update-in-world! (:savepoint/world child) [:inference :log-weight] (constantly 0.0))
@@ -184,7 +184,7 @@
                                             child)]
                (if (= ##-Inf (weight-of (:savepoint/world child)))
                  (end! i child)
-                 (sp/resume child value)))
+                 (sp/resume! child value)))
              (catch #?(:clj Throwable :cljs :default) e (fail! e))))
          fail!)))))
 

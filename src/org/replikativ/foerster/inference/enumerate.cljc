@@ -40,7 +40,7 @@
             remaining (atom k)
             failed? (atom false)]
         (dotimes [i k]
-          ((async/now sp/fork s)
+          ((async/now sp/fork! s)
            (fn [child]
              (aset out i child)
              (when (zero? (swap! remaining dec)) (resolve (vec out))))
@@ -53,7 +53,7 @@
   canonical worlds."
   [s k copy?]
   (if copy?
-    (async/now sp/copy s k)
+    (async/now sp/copy! s k)
     (fn [resolve reject]
       ((forks s (dec k)) #(resolve (into [s] %)) reject))))
 
@@ -97,11 +97,7 @@
               (throw (ex-info "Enumeration sums the posterior: not with a predictive policy (:simulate-observed?)"
                               {:type ::predictive-policy})))
           root (or root (lt/world opts (when executor {:executor executor})))
-          session (sp/open! root (cond-> {:purpose :enumerate
-                                          :seed (or seed (random/fresh-seed))
-                                          :fork-opts {:systems :none}
-                                          :retain-released? false}
-                                   scope (assoc :scope scope)))
+          session (sp/open! root {:seed (or seed (random/fresh-seed))})
           ;; branches alive (forked, not ended), branches made, finished outcomes
           state (atom {:alive 1 :made 1 :done [] :finished? false})
           ;; in the caller's scope (canonical worlds) the outcome comes first:
@@ -109,8 +105,8 @@
           finish! (fn [callback value]
                     (when-not (:finished? (first (swap-vals! state assoc :finished? true)))
                       (if scope
-                        (do (callback value) ((sp/close! session) (fn [_]) (fn [_])))
-                        ((sp/close! session) (fn [_] (callback value)) (fn [_] (callback value))))))
+                        (do (callback value) ((sp/close-op session) (fn [_]) (fn [_])))
+                        ((sp/close-op session) (fn [_] (callback value)) (fn [_] (callback value))))))
           fail! #(finish! reject %)
           ended! (fn []
                    (let [{:keys [alive done]} (swap! state update :alive dec)]
@@ -128,10 +124,10 @@
           ;; is only invalid where it is impossible)
           continue! (fn [s value]
                       (if (= ##-Inf (or (spindel/get-in-world (:savepoint/world s) [:inference :log-weight]) 0.0))
-                        (do (sp/abandon s)
+                        (do (sp/abandon! s)
                             (sp/release-world! session (:savepoint/world s))
                             (ended!))
-                        (sp/resume s value)))
+                        (sp/resume! s value)))
           decide! (fn [s p]
                     (let [decision (p s nil)]
                       (trace/record! (:savepoint/world s) s decision nil)
@@ -176,8 +172,8 @@
                           ;; refused before the model starts
                           (= smc/start-site (:savepoint/site s))
                           (if copy?
-                            ((branches s 1 true) (fn [[child]] (sp/resume child nil)) fail!)
-                            (sp/resume s nil))
+                            ((branches s 1 true) (fn [[child]] (sp/resume! child nil)) fail!)
+                            (sp/resume! s nil))
                           ;; a tracked region's sites are decided inside its
                           ;; computations, never branched on here
                           (= tracked/tracked-site (:savepoint/site s)) (fail! (tracked/no-controller-ex))

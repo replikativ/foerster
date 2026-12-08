@@ -23,7 +23,7 @@
 
 (defn- released? [w]
   (try (spindel/get-in-world w [::probe]) false
-       (catch clojure.lang.ExceptionInfo e (boolean (:spindel/released (ex-data e))))))
+       (catch clojure.lang.ExceptionInfo e (= ::spindel/released (:type (ex-data e))))))
 
 (defmacro ^:private capturing-forks
   "Run `body` with every host fork of a world made meanwhile in `forks`."

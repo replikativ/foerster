@@ -20,7 +20,7 @@
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.trace :as trace]
             [org.replikativ.spindel.core :refer [task]]
-            [org.replikativ.spindel.select :as select]))
+            [org.replikativ.foerster.select :as select]))
 
 (random/set-seed! 3)
 

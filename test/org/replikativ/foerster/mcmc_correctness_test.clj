@@ -42,7 +42,7 @@
   [model-fn step-opts steps burn-in seed]
   (random/set-seed! (long seed))
   (let [root (spindel/world)
-        session (sp/open! root {:seed (random/fresh-seed) :fork-opts {:systems :none} :retain-released? false})
+        session (sp/open! root {:seed (random/fresh-seed)})
         seen (atom [])]
     (try
       (let [initial (await-cps (trace/run session
@@ -57,7 +57,7 @@
                    600000)
         (subvec @seen burn-in))
       (finally
-        (await-cps (sp/close! session) 20000)
+        (await-cps (sp/close-op session) 20000)
         (spindel/release-world! root)))))
 
 (defn- stats [xs]

@@ -5,7 +5,7 @@
             [org.replikativ.foerster.runtime.scope :as scope]
             [clojure.test :refer [deftest is testing]]
             [org.replikativ.foerster.runtime.gfi :as gfi]
-            [org.replikativ.spindel.select :as sel]
+            [org.replikativ.foerster.select :as sel]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.effects :refer [sample observe]]

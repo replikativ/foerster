@@ -46,6 +46,7 @@
   (:require [org.replikativ.spindel.core :as spindel]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.incremental.interval :as iv]
+            [org.replikativ.spindel.incremental.deltaable :as deltaable]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.dist :as dist])
   #?(:cljs (:require-macros [org.replikativ.foerster.tracked])))
@@ -342,6 +343,13 @@
   "Epilogue of a frame body (a registered effect)."
   [& _] (throw (ex-info "exit-frame outside a body" {})))
 
+(defn items
+  "The items `keyed` iterates, as a vector: the current value of an interval
+  or collection, with a deltaable collection read through its value."
+  [coll]
+  (let [v (iv/get-new coll)]
+    (vec (if (deltaable/deltaable? v) @v v))))
+
 (defn children
   "A `keyed` form's report of the items it created (a registered effect)."
   [& _] (throw (ex-info "children outside a body" {})))
@@ -533,7 +541,7 @@
                (throw (ex-info "keyed needs :key: (keyed [x coll :key key-fn] body...)" {:form &form})))
            fid (hash [(str *ns*) (:line (meta &form)) (:column (meta &form))])
            xs (gensym "xs") ks (gensym "ks") hs (gensym "hs") item (gensym "item") k (gensym "k")]
-       `(let [~xs (vec (iv/get-new (iv/as-interval ~coll)))
+       `(let [~xs (items ~coll)
               ~ks (mapv ~kf ~xs)
               ~hs (mapv (fn [~item ~k]
                           (spindel/with-key ~k

@@ -50,7 +50,7 @@
             remaining (atom k)
             failed? (atom false)]
         (dotimes [i k]
-          ((async/now sp/fork sp)
+          ((async/now sp/fork! sp)
            (fn [child]
              (aset out i (itrace/inherit-decision! sp child))
              (when (zero? (swap! remaining dec)) (resolve (vec out))))
@@ -82,10 +82,7 @@
             seed (or (:seed opts) (random/fresh-seed))
             policy (or policy (itrace/policy))
             root (lt/world opts (when executor {:executor executor}))
-            session (sp/open! root {:purpose :cascade
-                                    :seed seed
-                                    :fork-opts {:systems :none}
-                                    :retain-released? false})
+            session (sp/open! root {:seed seed})
             ;; {stage [log Σ W·mult, Σ mult, Σ children·mult, decision]} of
             ;; the arrivals so far
             means (atom {})
@@ -95,7 +92,7 @@
                          :queue [] :running 0 :picks 0})
             finish! (fn [callback value]
                       (when-not (:finished? (first (swap-vals! state assoc :finished? true)))
-                        ((sp/close! session)
+                        ((sp/close-op session)
                          (fn [_] (callback value))
                          (fn [_] (callback value)))))
             fail! #(finish! reject %)
@@ -166,7 +163,7 @@
                                                        :else (- w (Math/log copies)))}]))
                         {:keys [copies log-weight]} (peek (get (swap! means update k decide) k))]
                     (if (zero? copies)
-                      (do (sp/abandon sp)
+                      (do (sp/abandon! sp)
                           (sp/release-world! session world)
                           (ended!)
                           (stopped!))
@@ -188,14 +185,14 @@
                            ;; the particle carries the copies that found no room
                            (when (pos? collapsed)
                              (spindel/update-in-world! world [:inference :multiplicity] (constantly (* mult (inc collapsed)))))
-                           (enqueue! (mapv (fn [s] #(sp/resume s value)) (cons sp children)))
+                           (enqueue! (mapv (fn [s] #(sp/resume! s value)) (cons sp children)))
                            (stopped!))
                          fail!)))))
                 (run-site! [sp]
                   (try
                     (cond
                       (= smc/start-site (:savepoint/site sp))
-                      (sp/resume sp nil)
+                      (sp/resume! sp nil)
 
                       ;; a tracked region's sites are not branched on
                       (= tracked/tracked-site (:savepoint/site sp))
@@ -207,13 +204,13 @@
                           (if (:stream (:options (:savepoint/payload sp)))
                             (fail! (ex-info "The cascade does not take stream sites" {:type ::stream-site}))
                             (branch! sp value))
-                          (sp/resume sp value))))
+                          (sp/resume! sp value))))
                     (catch #?(:clj Throwable :cljs :default) e (fail! e))))
                 (spawn! [first-sp]
                   (swap! state assoc :alive n :peak n :spawned? true)
                   ((forks first-sp n)
                    (fn [children]
-                     (sp/abandon first-sp)
+                     (sp/abandon! first-sp)
                      (doseq [child children]
                        (spindel/update-in-world! (:savepoint/world child) [:inference :particle?] (constantly true)))
                      (enqueue! (mapv (fn [child] #(run-site! child)) children)))
