@@ -38,11 +38,11 @@
 
 (defmacro ^:private with-session [[session] & body]
   `(let [root# (spindel/world)
-         ~session (sp/open! root# {:seed (random/fresh-seed) :fork-opts {:systems :none} :retain-released? false})]
+         ~session (sp/open! root# {:seed (random/fresh-seed)})]
      (try
        ~@body
        (finally
-         (await-cps (sp/close! ~session))
+         (await-cps (sp/close-op ~session))
          (spindel/release-world! root#)))))
 
 (defn- run [session model policy]

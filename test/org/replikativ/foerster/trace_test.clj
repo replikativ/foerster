@@ -22,11 +22,11 @@
 
 (defmacro ^:private with-session [[root session] & body]
   `(let [~root (spindel/world)
-         ~session (sp/open! ~root {:seed (random/fresh-seed) :fork-opts {:systems :none} :retain-released? false})]
+         ~session (sp/open! ~root {:seed (random/fresh-seed)})]
      (try
        ~@body
        (finally
-         (await-cps (sp/close! ~session))
+         (await-cps (sp/close-op ~session))
          (spindel/release-world! ~root)))))
 
 (defn- model []
@@ -164,4 +164,4 @@
     (is (false? @armed) "the release was injected")
     (let [[k e] (deref result 5000 [::timeout])]
       (is (= :error k))
-      (is (:spindel/released (ex-data e))))))
+      (is (= ::spindel/released (:type (ex-data e)))))))

@@ -157,7 +157,7 @@
   (let [b (gaussian-block 2 false)
         {:keys [ys] :as inputs} gauss-inputs
         root (spindel/world)
-        session (sp/open! root {:seed 11 :fork-opts {:systems :none}})
+        session (sp/open! root {:seed 11})
         flags (atom #{})
         samples (atom [])
         await-cps (fn [op] (let [p (promise)]
@@ -188,7 +188,7 @@
               (is (< (Math/abs (- mean m)) 0.05) (str "mean " mean " vs " m))
               (is (< (Math/abs (- sd s)) 0.05) (str "sd " sd " vs " s))))))
       (finally
-        (await-cps (sp/close! session))
+        (await-cps (sp/close-op session))
         (spindel/release-world! root)))))
 
 ;; --- blocks under the particle methods ----------------------------------------
@@ -230,7 +230,7 @@
   ;; proposal with nothing observed) always accepted
   (let [b (gaussian-block 1 true)
         root (spindel/world)
-        session (sp/open! root {:seed 12 :fork-opts {:systems :none}})
+        session (sp/open! root {:seed 12})
         await-cps (fn [op] (let [p (promise)]
                              ((async/op-of op) #(deliver p [:ok %]) #(deliver p [:err %]))
                              (let [[k v] (deref p 60000 [:err (ex-info "timeout" {})])]
@@ -243,7 +243,7 @@
         (is (= 40 moves))
         (is (< 20 accepted 41) (str accepted " of " moves)))
       (finally
-        (await-cps (sp/close! session))
+        (await-cps (sp/close-op session))
         (spindel/release-world! root)))))
 
 (deftest a-replay-that-adds-a-site-keeps-the-chain-exact

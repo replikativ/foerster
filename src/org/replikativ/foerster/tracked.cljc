@@ -533,7 +533,7 @@
                (throw (ex-info "keyed needs :key: (keyed [x coll :key key-fn] body...)" {:form &form})))
            fid (hash [(str *ns*) (:line (meta &form)) (:column (meta &form))])
            xs (gensym "xs") ks (gensym "ks") hs (gensym "hs") item (gensym "item") k (gensym "k")]
-       `(let [~xs (vec (iv/get-new (iv/as-interval ~coll)))
+       `(let [~xs (vec (iv/get-new ~coll))
               ~ks (mapv ~kf ~xs)
               ~hs (mapv (fn [~item ~k]
                           (spindel/with-key ~k

@@ -33,7 +33,7 @@
             [org.replikativ.spindel.core :as spindel]
             [org.replikativ.spindel.trace :as trace]
             [org.replikativ.spindel.savepoint :as sp]
-            [org.replikativ.spindel.select :as sel]
+            [org.replikativ.foerster.select :as sel]
             [org.replikativ.foerster.model.mechanism :as mech]
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.random :as random]
@@ -429,7 +429,7 @@
                  `{:do v}` (that value, no score), `{:policy (fn [choices])}`
                  (a value from the choices made so far), `{:dist d}` (a new
                  mechanism) or `{:shift δ}` (the old one moved by δ). A key
-                 that is not a selector (`spindel.select`) is an address; the
+                 that is not a selector (`foerster.select`) is an address; the
                  world's `[:inference :interventions]` (`intervene!`) apply too
                  Mechanism replacements preserve factual noise by default;
                  :coupling :fresh explicitly introduces independent noise.
@@ -622,6 +622,11 @@
           decision))
       (meta policy))))
 
+(defn- replay-opts
+  "The options of `opts` `trace/replay` reads (it refuses any other key)."
+  [opts]
+  (select-keys opts [:anchor? :until :seed]))
+
 (defn replay-sound
   "`trace/replay` of `trace` from `address`. On spindel a replay is an
   instance of the anchor (the world as it was at the site), so it adopts
@@ -629,7 +634,7 @@
   `reuse?` is accepted and ignored. A tracked region the replay rebuilds is
   decided by `policy`, keeping from `trace`'s entries."
   ([trace address policy opts]
-   (let [op (stopping-replay (trace/replay trace address (controlling policy trace) opts))]
+   (let [op (stopping-replay (trace/replay trace address (controlling policy trace) (replay-opts opts)))]
      (fn [resolve reject] (op (comp resolve with-latent) reject))))
   ([trace address policy opts _reuse?] (replay-sound trace address policy opts)))
 
@@ -640,7 +645,7 @@
   trace carries its latent index."
   ([session f policy] (run session f policy nil))
   ([session f policy opts]
-   (let [op (trace/run session f (controlling policy nil) opts)]
+   (let [op (trace/run session f (controlling policy nil) (select-keys opts [:anchor? :until]))]
      (fn [resolve reject] (op (comp resolve with-latent) reject)))))
 
 (defn latent?
@@ -892,8 +897,9 @@
      (assoc (with-latent
               (pcps/await (stopping-replay
                            (trace/replay t from (controlling move t)
-                                         (assoc opts :anchor? (or (:anchor? opts)
-                                                                  (if canonical canonical-anchor? anchor?)))))))
+                                         (assoc (replay-opts opts)
+                                                :anchor? (or (:anchor? opts)
+                                                             (if canonical canonical-anchor? anchor?)))))))
             ::restart from))))
 
 ;; -----------------------------------------------------------------------------
@@ -945,7 +951,7 @@
       (let [st (try (spindel/world-state w)
                     (catch #?(:clj Exception :cljs :default) e
                       ;; a released world has no state: nothing to move in place
-                      (if (:spindel/released (ex-data e)) nil (throw e))))
+                      (if (lt/released? e) nil (throw e))))
             l (get-in st tracked/ledger-path)
             ok? (and l
                      (contains? t :trace/result) (not (:trace/pending t)) (not (:trace/error t))
@@ -966,7 +972,7 @@
         ok?))))
 
 (defn- stop? [e]
-  (or (lt/stopping? e) (some? (:spindel/released (ex-data e)))))
+  (or (lt/stopping? e) (lt/released? e)))
 
 (defn- keyed-update
   "Rewrite `targets`, tracked sites of the complete trace `t`, in a fork of
@@ -989,11 +995,7 @@
         (let [l (spindel/get-in-world w tracked/ledger-path)
               child (sp/fork-world! s w)
               _ (vreset! w' child)
-              seed (or (:seed opts)
-                       (when-let [base (sp/seed w)]
-                         (let [k [w ::keyed-update]]
-                           (sp/derive-seed base ::keyed-update
-                                           (dec (get (swap! (:fork-indices s) update k (fnil inc 0)) k))))))
+              seed (or (:seed opts) (sp/next-seed! s w ::keyed-update))
               finish
               (fn [[v err?]]
                 (try
@@ -1122,7 +1124,7 @@
                 (not accept?) (release-against! proposed t)
                 keep-old? nil
                 shared-anchors? (do (when-let [pending (:trace/pending t)]
-                                      (when (sp/pending? pending) (sp/abandon pending)))
+                                      (when (sp/pending? pending) (sp/abandon! pending)))
                                     (sp/release-world! (:trace/session t) (:trace/world t)))
                 :else (release-against! t proposed))
               {:trace (if accept? proposed t) :accepted? accept? :log-ratio ratio})

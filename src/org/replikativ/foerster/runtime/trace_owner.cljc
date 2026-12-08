@@ -18,7 +18,7 @@
     (doseq [t (vals (into {} (map (juxt :trace/world identity)) dropped))]
       (doseq [a (keep :savepoint (vals (:trace/entries t)))
               :when (not (contains? live-anchors (trace/anchor-id a)))]
-        (try (sp/dispose a) (catch #?(:clj Throwable :cljs :default) _ nil)))
+        (try (sp/dispose! a) (catch #?(:clj Throwable :cljs :default) _ nil)))
       (let [w (:trace/world t) s (:trace/session t)]
         (when (and w s (not (contains? live-worlds w)))
           (sp/release-world! s w))))))

@@ -29,7 +29,7 @@
             [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.spindel.savepoint :as sp]
-            [org.replikativ.spindel.select :as sel]
+            [org.replikativ.foerster.select :as sel]
             [org.replikativ.spindel.trace :as trace]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.random :as random]))
@@ -45,7 +45,7 @@
   session and reject when the program throws."
   [session model policy anchor? resolve reject]
   (let [fail (fn [error]
-               ((sp/close! session) (fn [_] (reject error)) (fn [_] (reject error))))]
+               ((sp/close-op session) (fn [_] (reject error)) (fn [_] (reject error))))]
     ((itrace/run session model policy {:anchor? anchor?})
      (fn [t]
        ;; a program that threw is a failed run, not a trace
@@ -53,6 +53,13 @@
          (fail (ex-info "The model failed" {:type ::model-failed} error))
          (resolve t)))
      fail)))
+
+(defn- session-opts
+  "The options of a run's savepoint session: `:handlers` and `:seed` from
+  `opts` (by default `::session-seed`, else a fresh seed)."
+  [opts]
+  (select-keys (merge {:seed (or (::session-seed opts) (random/fresh-seed))} opts)
+               [:handlers :seed]))
 
 (defn- canonical-run*
   "`run*` in a fork of `source`, a frozen fork of the caller's world
@@ -62,11 +69,9 @@
   [model policy source {:keys [inference-scope] :as opts}]
   (let [root (lt/fork opts source)
         _ (itrace/mark-canonical! root)
-        allocate #(sp/open! root (merge {:seed (or (::session-seed opts) (random/fresh-seed))}
-                                        (dissoc opts :executor :inference-scope :world-opts :canonical-source
-                                                :fork-opts :retain-released? :purpose ::session-seed)))
+        allocate #(sp/open! root (session-opts opts))
         session (if inference-scope
-                  (scope/acquire! inference-scope allocate sp/close!)
+                  (scope/acquire! inference-scope allocate sp/close-op)
                   (allocate))]
     {:session session
      :operation (fn [resolve reject]
@@ -93,11 +98,9 @@
 (defn- run-fresh*
   [model policy {:keys [executor inference-scope] :as opts}]
   (let [root (lt/world opts (when executor {:executor executor}))
-        allocate #(sp/open! root (merge {:seed (or (::session-seed opts) (random/fresh-seed))}
-                                        (dissoc opts :executor :inference-scope :purpose :fork-opts :retain-released?
-                                                ::session-seed)))
+        allocate #(sp/open! root (session-opts opts))
         session (if inference-scope
-                  (scope/acquire! inference-scope allocate sp/close!)
+                  (scope/acquire! inference-scope allocate sp/close-op)
                   (allocate))]
     {:session session
      :operation (fn [resolve reject]
@@ -136,7 +139,7 @@
   "Give back every world of `trace`'s session: the trace and every trace
   replayed from it. Returns a CPS operation."
   [trace]
-  (sp/close! (:trace/session trace)))
+  (sp/close-op (:trace/session trace)))
 
 (defn- entry-map [trace]
   (into {} (map (juxt :address identity)) (itrace/entries trace)))
@@ -334,7 +337,7 @@
 (defn regenerate
   "Draw the selected sample sites afresh from their priors and run the
   computation again from the earliest of them, keeping every other site.
-  `selection` is a set of addresses or a selector (`spindel.select`).
+  `selection` is a set of addresses or a selector (`foerster.select`).
 
   Resolves {:trace t' :weight w}, w = the Metropolis-Hastings log ratio of
   the move without a site-selection term: accepting on it is MH with this

@@ -8,7 +8,7 @@
             [clojure.test :refer [deftest is testing]]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.select :as sel]
+            [org.replikativ.foerster.select :as sel]
             [org.replikativ.spindel.trace :as trace]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.weights :as weights]
@@ -43,10 +43,10 @@
   "One run of `(make)` under `policy-opts`; returns [result log-weight trace]."
   [make policy-opts]
   (let [root (spindel/world)
-        session (sp/open! root {:seed (random/fresh-seed) :fork-opts {:systems :none} :retain-released? false})
+        session (sp/open! root {:seed (random/fresh-seed)})
         t (await-cps (trace/run session make
                                 (itrace/policy policy-opts)))]
-    (await-cps (sp/close! session))
+    (await-cps (sp/close-op session))
     [(:trace/result t) (itrace/log-weight t) t]))
 
 (defn- scm []

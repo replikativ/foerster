@@ -22,7 +22,7 @@
 
 (defn- released? [w]
   (try (spindel/get-in-world w [::probe]) false
-       (catch clojure.lang.ExceptionInfo e (boolean (:spindel/released (ex-data e))))))
+       (catch clojure.lang.ExceptionInfo e (= ::spindel/released (:type (ex-data e))))))
 
 (defn- wait-until [ms f]
   (let [end (+ (System/currentTimeMillis) ms)]
@@ -150,7 +150,7 @@
                        #'engine/fork! (fn [& args] (let [w (apply fork args)] (locking mine (.add mine w)) w))
                        #'sp/dispatch-terminal!
                        (fn [s w hs site payload]
-                         (when (and (locking mine (.contains mine (:root s)))
+                         (when (and (locking mine (.contains mine (sp/root s)))
                                     (compare-and-set! cancelled? false true))
                            (spindel/cancel-task! @t)
                            (deliver forced? (wait-until 5000 #(spindel/released? w))))
@@ -210,7 +210,7 @@
         t (promise)
         cancelled? (atom false)
         forced? (promise)
-        resume sp/resume
+        resume sp/resume!
         mine (java.util.Collections/newSetFromMap (java.util.WeakHashMap.))
         world spindel/world
         fork spindel/fork!]
@@ -219,10 +219,10 @@
                        #'spindel/fork! (fn [& args] (let [w (apply fork args)] (locking mine (.add mine w)) w))
                        #'engine/world (fn [& args] (let [w (apply world args)] (locking mine (.add mine w)) w))
                        #'engine/fork! (fn [& args] (let [w (apply fork args)] (locking mine (.add mine w)) w))
-                       #'sp/resume
+                       #'sp/resume!
                        (fn [s v]
                          (when (and (nil? (::sp/instance s))
-                                    (locking mine (.contains mine (:root (::sp/session s))))
+                                    (locking mine (.contains mine (sp/root (::sp/session s))))
                                     (compare-and-set! cancelled? false true))
                            (spindel/cancel-task! @t)
                            (deliver forced? (and (wait-until 5000 #(spindel/released? (:savepoint/world s)))

@@ -26,9 +26,9 @@
           h)))
 
 (deftest a-custom-trace-resample-move-program-releases-every-session
-  (let [closed (atom 0) close! sp/close!]
-    (with-redefs [sp/close! (fn [s] (fn [resolve reject]
-                                      ((close! s) (fn [v] (swap! closed inc) (resolve v)) reject)))]
+  (let [closed (atom 0) close! sp/close-op]
+    (with-redefs [sp/close-op (fn [s] (fn [resolve reject]
+                                        ((close! s) (fn [v] (swap! closed inc) (resolve v)) reject)))]
       (let [result (run #(ip/run {:seed 42}
                                  (fn [scope]
                                    (task

@@ -385,7 +385,7 @@
                0.0]]))
          (finally
            ;; Request release of every world in the chain.
-           ((sp/close! session) (fn [_]) (fn [_]))
+           ((sp/close-op session) (fn [_]) (fn [_]))
            (spindel/release-world! root)))))))
 
 (defn infer
