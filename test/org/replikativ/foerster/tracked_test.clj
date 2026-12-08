@@ -121,6 +121,7 @@
   (is (= [0 1 2] (tracked/items (range 3))))
   (is (= [] (tracked/items nil)))
   (is (= [1 2] (tracked/items (iv/interval [0] [1 2] nil))))
+  (is (= #{1 2} (set (tracked/items (iv/interval nil (deltaable/deltaable-set #{1 2}) nil)))))
   (is (= [1 2] (tracked/items (deltaable/deltaable-vector [1 2]))))
   (is (= #{1 2} (set (tracked/items (deltaable/deltaable-set #{1 2})))))
   (is (= {:a 1} (into {} (tracked/items (deltaable/deltaable-map {:a 1}))))))

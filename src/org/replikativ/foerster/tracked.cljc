@@ -344,10 +344,11 @@
   [& _] (throw (ex-info "exit-frame outside a body" {})))
 
 (defn items
-  "The items `keyed` iterates: an interval's current value, a deltaable
-  collection's value, or the collection itself, as a vector."
+  "The items `keyed` iterates, as a vector: the current value of an interval
+  or collection, with a deltaable collection read through its value."
   [coll]
-  (vec (if (deltaable/deltaable? coll) @coll (iv/get-new coll))))
+  (let [v (iv/get-new coll)]
+    (vec (if (deltaable/deltaable? v) @v v))))
 
 (defn children
   "A `keyed` form's report of the items it created (a registered effect)."
