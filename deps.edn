@@ -39,7 +39,7 @@
         ;; feat/sp-facade: the `sp` facade (with-world, current-world).
         ;; The 0.2 API cut: condition constructors and `select` leave the
         ;; facade (selectors are foerster's `select`), commands return a status.
-        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel" :git/sha "5cf3670b8dfeefb9a5c2940039cb078d508b000f"}
+        org.replikativ/spindel {:mvn/version "0.2.203"}
         ;; seeds: generator states from content hashes (`foerster.random`)
         org.replikativ/hasch {:mvn/version "0.4.104"}
         org.replikativ/logging {:mvn/version "0.1.3"}}
