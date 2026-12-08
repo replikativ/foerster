@@ -62,8 +62,9 @@ as `sp/atom`. Registered-system forks are unavailable. Ordinary Clojure
 atoms, foreign buffers and external I/O are shared with the host. Host forks
 use the source world's snapshot behavior and executor. Foerster rejects
 every key in `:world-opts`, including `:systems`, `:rights` and
-`:snapshots`, and accepts `:executor` only for fresh JVM roots.
-Foerster rejects resource authorities and grants. JVM consuming savepoint copies require an armed live publication
+`:snapshots`, and rejects `:executor` with `:world-policy :fork`.
+The `:executor` option configures fresh JVM roots. ClojureScript
+uses its own scheduler. Foerster rejects resource authorities and grants. JVM consuming savepoint copies require an armed live publication
 whose run holds no other resource, under Spindel's S6/S8 rules.
 
 Inference releases and joins the roots it creates before delivering a
