@@ -916,13 +916,16 @@
   "The options of a move a cheap move can make (`policy-admits?`)."
   #{:keep? :constraints :draw :interventions :out-of-support :temperature})
 
+(defn- prefix-intervention? [transform]
+  (and (map? transform) (contains? transform :policy)))
+
 (defn- policy-admits?
   "Whether `move`, a policy made by `policy`, decides every site a cheap move
   does not re-run as `t` has it, as a replay would: it keeps (`:keep?`), its
   options are among `cheap-move-options` at temperature 1, its `:draw` is
   made by `targeted` for some of `targets`, its constraints name targets or
   sites `t` holds constrained at the same value, and its interventions name
-  targets."
+  targets and cannot read the trace prefix."
   [move t targets]
   (when-let [opts (policy-options move)]
     (and (:keep? opts)
@@ -935,8 +938,10 @@
                        (let [e (get-in t [:trace/entries a])]
                          (and e (:constrained? (:note e)) (= v (:value e))))))
                  (:constraints opts))
-         (every? (fn [k] (and (not (fn? k)) (contains? targets k)))
-                 (keys (:interventions opts))))))
+         (every? (fn [[k transform]]
+                   (and (not (fn? k)) (contains? targets k)
+                        (not (prefix-intervention? transform))))
+                 (:interventions opts)))))
 
 (defonce ^:private told-ineligible (atom false))
 
@@ -962,6 +967,7 @@
                      ;; (−∞ − −∞); the changed entries alone would not
                      (not (== ##-Inf (get-in st [:inference :log-weight] 0.0)))
                      (zero? (get-in l [:weight :ninf] 0))
+                     (not-any? prefix-intervention? (vals (get-in st [:inference :interventions])))
                      (tracked/same-user-state? (:user l) st)
                      (< (:depth l 0) (or (::rebuild-every opts) rebuild-every))
                      (every? #(tracked/frame-ref l (get-in entries [% ::tracked/frame])) targets)

@@ -18,7 +18,6 @@
             [org.replikativ.foerster.inference.smc2 :as smc2]
             [org.replikativ.foerster.runtime.async :refer [await-op]]
             [org.replikativ.foerster.runtime.canonical :as canonical]
-            [org.replikativ.foerster.runtime.execution :as executor]
             [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- released? [w]
@@ -95,26 +94,22 @@
                           (is (all-released? @forks) (str method ": every fork is released"))))))))
 
 (deftest batched-smc-runs-on-the-caller-s-state
-  (let [exec (executor/thread-pool-executor {:threads 4})]
-    (try
-      (in-root
-       (let [log (spindel/atom [:root])
-             model (fn [] (task (let [x (sample (dist/normal 0.0 1.0) :id :x)]
-                                  (observe (dist/normal x 1.0) 0.5 :id :y)
-                                  (observe (dist/normal x 1.0) 0.7 :id :z)
-                                  (swap! log conj :mine)
-                                  [x @log])))
-             posterior (infer! #(inference/smc-infer model 400 (assoc F :batch 16 :executor exec
-                                                                      :resample-threshold 1.0 :seed 3)))
-             values (mapv measure/get-value (measure/get-contexts posterior))
-             ws (mapv #(Math/exp (second %)) (measure/get-particles posterior))
-             mean (/ (reduce + (map * (map first values) ws)) (reduce + ws))]
-         (is (= 400 (count values)))
-         (is (every? #{[:root :mine]} (map second values)))
-         (is (= [:root] @log))
-         (is (< (Math/abs (- mean 0.4)) 0.15) (str mean " vs 0.4"))
-         (is (some #(<= (:size %) 16) (:history posterior)) "resampled in batches")))
-      (finally (.close ^java.lang.AutoCloseable exec)))))
+  (in-root
+   (let [log (spindel/atom [:root])
+         model (fn [] (task (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                              (observe (dist/normal x 1.0) 0.5 :id :y)
+                              (observe (dist/normal x 1.0) 0.7 :id :z)
+                              (swap! log conj :mine)
+                              [x @log])))
+         posterior (infer! #(inference/smc-infer model 400 (assoc F :batch 16 :resample-threshold 1.0 :seed 3)))
+         values (mapv measure/get-value (measure/get-contexts posterior))
+         ws (mapv #(Math/exp (second %)) (measure/get-particles posterior))
+         mean (/ (reduce + (map * (map first values) ws)) (reduce + ws))]
+     (is (= 400 (count values)))
+     (is (every? #{[:root :mine]} (map second values)))
+     (is (= [:root] @log))
+     (is (< (Math/abs (- mean 0.4)) 0.15) (str mean " vs 0.4"))
+     (is (some #(<= (:size %) 16) (:history posterior)) "resampled in batches"))))
 
 (deftest every-particle-runs-the-whole-model
   ;; a model's effects may be random without a sample site: each particle
@@ -131,20 +126,17 @@
 (deftest every-lineage-ends-once
   ;; a resampled world continues in its copies instead of unwinding: the
   ;; model ends once per particle, in its final world
-  (let [exec (executor/thread-pool-executor {:threads 4})
-        finalized (atom [])
+  (let [finalized (atom [])
         n 3]
-    (try
-      (in-root
-       (let [posterior (infer! #(inference/smc-infer
-                                 (fn [] (task (try (observe (dist/normal 0.0 1.0) 0.0 :id :evidence)
-                                                   :done
-                                                   (finally (swap! finalized conj (spindel/current-world))))))
-                                 n (assoc F :executor exec :resample-threshold 2.0)))]
-         (is (= (repeat n :done) (map measure/get-value (measure/get-contexts posterior))))
-         (is (= n (count @finalized)))
-         (is (apply distinct? (map #(System/identityHashCode %) @finalized)) "each world reaches one end")))
-      (finally (.close ^java.lang.AutoCloseable exec)))))
+    (in-root
+     (let [posterior (infer! #(inference/smc-infer
+                               (fn [] (task (try (observe (dist/normal 0.0 1.0) 0.0 :id :evidence)
+                                                 :done
+                                                 (finally (swap! finalized conj (spindel/current-world))))))
+                               n (assoc F :resample-threshold 2.0)))]
+       (is (= (repeat n :done) (map measure/get-value (measure/get-contexts posterior))))
+       (is (= n (count @finalized)))
+       (is (apply distinct? (map #(System/identityHashCode %) @finalized)) "each world reaches one end")))))
 
 (deftest a-model-failure-fails-inference-and-releases-every-fork
   (in-root

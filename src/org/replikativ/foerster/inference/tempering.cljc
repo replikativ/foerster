@@ -229,10 +229,11 @@
     :waste-free  P: resample n/P particles and keep every state of their
                  P-step chains (n must be a multiple of P)
     :max-steps   refuse to run longer (default 1000)
-    :executor    the particle worlds' executor
+    :executor    the executor for fresh JVM roots
     :seed        fixes every draw (default: one from the process generator)
-    :canonical-source, :world-opts  every particle runs in a fork of this
-                 frozen fork of the caller's world (`foerster.runtime.canonical`)
+    :canonical-source  every particle runs from this frozen snapshot of the
+                 caller's Spindel-managed state and inherits its executor
+                 (`foerster.runtime.canonical`). Fork overrides are refused.
 
   Returns a CPS operation resolving an EmpiricalMeasure of `Sample`s whose
   `m/log-marginal` estimates the evidence; `:temperatures` holds the

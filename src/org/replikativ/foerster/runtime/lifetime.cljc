@@ -21,7 +21,8 @@
   (:require [is.simm.partial-cps.async :as pcps]
             [org.replikativ.foerster.runtime.execution :as execution]
             [org.replikativ.spindel.core :as spindel]
-            [org.replikativ.spindel.host :as hs]))
+            [org.replikativ.spindel.host :as hs]
+            [org.replikativ.spindel.savepoint :as sp]))
 
 (defn create [] (atom {:state :running :roots [] :prune 8 :admitting 0}))
 
@@ -155,10 +156,62 @@
                                          (:executor world-opts) (update :executor execution/world-executor)))
                         (spindel/world)))))
 
+(defn check-fork-options!
+  "Host forks copy Spindel-managed state using the source world's snapshot
+  behavior and executor. Refuse overrides the host fork cannot apply."
+  [{:keys [world-opts] :as opts}]
+  (when (and (some? world-opts) (not (map? world-opts)))
+    (throw (ex-info "A host fork requires :world-opts to be a map without overrides"
+                    {:type :org.replikativ.foerster.core/unsupported-fork-options
+                     :options [:world-opts]})))
+  (when (seq world-opts)
+    (throw (ex-info (str "A host fork does not support :world-opts keys " (vec (keys world-opts)))
+                    {:type :org.replikativ.foerster.core/unsupported-fork-options
+                     :options (vec (keys world-opts))})))
+  (when (contains? opts :executor)
+    (throw (ex-info "A host fork inherits its source world's executor; :executor is for fresh JVM roots"
+                    {:type :org.replikativ.foerster.core/unsupported-fork-options
+                     :options [:executor]}))))
+
 (defn fork
-  "Creates a host fork inside the lifetime's admission."
+  "Creates a host fork of Spindel-managed state inside the lifetime's admission."
   [opts source]
+  (check-fork-options! opts)
   (make-owned opts #(spindel/fork! source)))
+
+(defn release-op
+  "Releases a world and resolves once its runs and owned worlds have completed."
+  [w]
+  (fn [resolve reject]
+    ((sp/off-world
+      (fn [_]
+        (try
+          (spindel/release-world! w)
+          (spindel/on-complete w
+                               (fn []
+                                 (binding [pcps/*in-trampoline* false]
+                                   (pcps/invoke-continuation resolve nil))))
+          (catch #?(:clj Throwable :cljs :default) e (reject e)))))
+     nil)))
+
+(defn open-session!
+  "Opens a savepoint session. Release the newly allocated root if setup fails."
+  [root owned? opts]
+  (try (sp/open! root opts)
+       (catch #?(:clj Throwable :cljs :default) e
+         (when owned? (spindel/release-world! root))
+         (throw e))))
+
+(defn close-session-op
+  "Closes a session, then releases and joins its root when owned by this driver."
+  [session owned-root]
+  (let [close (sp/close-op session)]
+    (if-not owned-root
+      close
+      (let [release (release-op owned-root)]
+        (fn [resolve reject]
+          (close (fn [_] (release resolve reject))
+                 (fn [e] (release (fn [_] (reject e)) (fn [_] (reject e))))))))))
 
 (defn cancel!
   "Cancels lifetime `l`: releases every root it holds. Once only; does

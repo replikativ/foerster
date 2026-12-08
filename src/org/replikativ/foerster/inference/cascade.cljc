@@ -82,7 +82,8 @@
             seed (or (:seed opts) (random/fresh-seed))
             policy (or policy (itrace/policy))
             root (lt/world opts (when executor {:executor executor}))
-            session (sp/open! root {:seed seed})
+            session (lt/open-session! root true {:seed seed})
+            close (lt/close-session-op session root)
             ;; {stage [log Σ W·mult, Σ mult, Σ children·mult, decision]} of
             ;; the arrivals so far
             means (atom {})
@@ -92,9 +93,8 @@
                          :queue [] :running 0 :picks 0})
             finish! (fn [callback value]
                       (when-not (:finished? (first (swap-vals! state assoc :finished? true)))
-                        ((sp/close-op session)
-                         (fn [_] (callback value))
-                         (fn [_] (callback value)))))
+                        (close (fn [_] (callback value))
+                               (fn [_] (callback value)))))
             fail! #(finish! reject %)
             decide! (fn [sp]
                       (let [decision (policy sp nil)]

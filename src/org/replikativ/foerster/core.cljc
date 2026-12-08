@@ -84,8 +84,9 @@
                    (`random/set-seed!`) seeds the run
     :executor      the executor for fresh JVM root worlds
     :world-policy  :fresh (default), or :fork: each chain runs in a fork of
-                   one frozen fork of the caller's world made when inference
-                   starts, reusing work incrementally only for runs that
+                   frozen snapshot of the caller's Spindel-managed state.
+                   Forks inherit the source executor and refuse world overrides.
+                   Chains reuse work incrementally only for runs that
                    wrote no world state (`foerster.runtime.trace/reexecute`)
 
   Returns: a CPS operation resolving the EmpiricalMeasure, the chains' draws (`:samples :all`) or
@@ -116,7 +117,8 @@
   Options:
     :resample-threshold  ESS fraction below which to resample (default 0.5)
     :world-policy        :fresh (default): fresh worlds; :fork: canonical
-                         forks of the caller's world (doc/worlds.md)
+                         forks of the caller's Spindel-managed state
+                         (doc/worlds.md). Forks refuse world overrides.
     :executor            the executor for fresh JVM roots (default: Spindel's)
     :proposal            a `foerster.proposal` the latent sites are drawn
                          from (default the prior); the weights correct for it

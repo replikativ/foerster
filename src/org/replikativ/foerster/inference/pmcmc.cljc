@@ -6,6 +6,7 @@
   iPMCMC always, they run over SMC sweeps (`foerster.inference.particle-mcmc`)."
   (:refer-clojure :exclude [await])
   (:require [org.replikativ.foerster.runtime.execution :as execution]
+            [org.replikativ.foerster.runtime.lifetime :as lt]
             [is.simm.partial-cps.async :as pcps]
             [org.replikativ.foerster.core :as-alias core]
             [org.replikativ.foerster.measure :as m]
@@ -167,8 +168,19 @@
                                    (run-sweep model-task num-particles retained-trace
                                               (assoc opts :seed (sp/derive-seed (:seed opts) ::core/node i))))
                                  retained-traces))]
-    ;; Use parallel combinator to run all sweeps concurrently
-    (let [hs (vec sweeps)] (execution/parallel nil (count hs) (fn [i res rej] ((async/op-of (nth hs i)) res rej))))))
+    (pcps/async
+     (try
+       (pcps/await (execution/parallel nil (count sweeps)
+                                       (fn [i res rej] ((async/op-of (nth sweeps i)) res rej))))
+       (catch #?(:clj Throwable :cljs :default) failure
+         ;; A sweep failure ends this inference. Cancel the other sweep
+         ;; roots and wait for their cancellation acknowledgements.
+         (let [l (lt/of opts)]
+           (lt/cancel! l)
+           (try (pcps/await (lt/finish-op l))
+                (catch #?(:clj Throwable :cljs :default) cleanup
+                  (log/warn :ipmcmc/cleanup-failed {:error cleanup}))))
+         (throw failure))))))
 
 (declare ipmcmc)
 

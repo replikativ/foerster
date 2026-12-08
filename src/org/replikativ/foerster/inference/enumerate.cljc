@@ -95,8 +95,11 @@
               ;; the result would be a sample, not an exact sum
               (throw (ex-info "Enumeration sums the posterior: not with a predictive policy (:simulate-observed?)"
                               {:type ::predictive-policy})))
+          owned-root? (nil? root)
+          seed (or seed (random/fresh-seed))
           root (or root (lt/world opts (when executor {:executor executor})))
-          session (sp/open! root {:seed (or seed (random/fresh-seed))})
+          session (lt/open-session! root owned-root? {:seed seed})
+          close (lt/close-session-op session (when owned-root? root))
           ;; branches alive (forked, not ended), branches made, finished outcomes
           state (atom {:alive 1 :made 1 :done [] :finished? false})
           ;; in the caller's scope (canonical worlds) the outcome comes first:
@@ -104,8 +107,8 @@
           finish! (fn [callback value]
                     (when-not (:finished? (first (swap-vals! state assoc :finished? true)))
                       (if scope
-                        (do (callback value) ((sp/close-op session) (fn [_]) (fn [_])))
-                        ((sp/close-op session) (fn [_] (callback value)) (fn [_] (callback value))))))
+                        (do (callback value) (close (fn [_]) (fn [_])))
+                        (close (fn [_] (callback value)) (fn [_] (callback value))))))
           fail! #(finish! reject %)
           ended! (fn []
                    (let [{:keys [alive done]} (swap! state update :alive dec)]

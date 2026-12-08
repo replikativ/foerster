@@ -193,11 +193,11 @@
     :filter   (fn [model n smc-opts]) -> the CPS operation of one
               iteration's SMC (default `foerster.inference.smc/smc`); with
               `:canonical-source` (a frozen fork of the caller's world,
-              `foerster.runtime.canonical`) and `:world-opts`, the initial θ is
-              drawn in a fork of it: `foerster.core/infer` passes both for
-              `:world-policy :fork`, the filter running each iteration in
-              canonical worlds forked from that source
-    and SMC options (`:resample-threshold`, `:resampling`, `:executor` …)
+              `foerster.runtime.canonical`), the initial θ is drawn in a fork
+              of it. Under `:world-policy :fork`, `foerster.core/infer` passes
+              this snapshot of Spindel-managed state to the filter for each
+              iteration. Fork overrides are refused.
+    and SMC options (`:resample-threshold`, `:resampling`, `:executor` for fresh JVM roots …)
 
   Resolves an EmpiricalMeasure, equally weighted, of one particle per kept
   iteration drawn from that iteration's SMC: its value the program's, its

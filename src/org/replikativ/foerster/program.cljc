@@ -217,8 +217,9 @@
   "Run (body scope) with a root seed and an asynchronous resource lifetime.
   Scope is passed explicitly; nested programs receive independent lifetimes.
   With `:world-policy :fork` the program takes a snapshot by forking the
-  caller's world once; its `:world-policy :fork` trace targets run every
-  particle in a fork of that frozen fork (`foerster.runtime.canonical`)."
+  caller's Spindel-managed state once. Its `:world-policy :fork` trace
+  targets run every particle in a fork of that snapshot and inherit its
+  executor (`foerster.runtime.canonical`). Fork overrides are refused."
   ([body] (run {} body))
   ([opts body]
    (options! opts #{:seed :world-policy :world-opts})

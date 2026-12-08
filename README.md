@@ -17,9 +17,8 @@ Foerster follows [Anglican](https://github.com/probprog/anglican)'s tradition
 of interpreting `sample` and `observe` checkpoints. Spindel and Partial-CPS
 supply explicit suspension scopes, rather than a separate modeling language.
 Native Clojure control flow works inside a `task`; effectful helpers return
-their own tasks and callers explicitly await them. Fork isolation covers
-managed runtime state and registered forkable systems, not arbitrary host
-mutation or external I/O.
+their own tasks and callers explicitly await them. In this release,
+forked inference isolates only Spindel-managed state.
 
 ## What it does
 
@@ -160,9 +159,13 @@ also support **canonical forks** (`:world-policy :fork`) for models that
 use the caller's managed state. Repeated runs fork from a single frozen
 snapshot of that world:
 
-- every particle starts from a frozen copy of the caller's managed state
-  and runs the whole model; writes to forkable managed systems stay local.
-  Ordinary Clojure atoms and arbitrary external I/O are outside this boundary;
+- every particle starts from a frozen copy of the caller's Spindel-managed
+  state and runs the whole model. Writes to that state stay in the particle's
+  world. Registered systems, ordinary Clojure atoms and external I/O are
+  outside forked inference's isolation boundary.
+- host forks inherit the source world's executor and reject `:world-opts`
+  keys, including `:systems`, `:rights` and `:snapshots`. The `:executor`
+  option configures fresh JVM roots.
 - on the JVM canonical SMC uses consuming savepoint copies.
   A live publication must be armed and its run must hold no other resource.
   ClojureScript uses savepoint forks. Resource-authority grants and budget
