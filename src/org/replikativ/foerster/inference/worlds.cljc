@@ -106,12 +106,10 @@
 ;; its worlds join that scope, so every particle world descends from the root,
 ;; sees the caller's systems as they were, and nothing a particle writes
 ;; reaches the caller. Each particle runs the whole model (`smc/start-site`).
-;; Particles are made by copying worlds (JVM): a world holding a system that
-;; may not be copied is refused, and with an `:authority` the root is granted
-;; `:grant` from the caller's wallet and every copy an even share of its
-;; world's. When inference ends, however it ends, the session is closed and
-;; every world discarded before the result or error is delivered; particles
-;; keep their worlds' descriptors.
+;; The JVM uses consuming savepoint copies, subject to Spindel's pending
+;; publication and resource rules. ClojureScript uses savepoint forks. The
+;; session closes and its worlds are discarded when inference ends. The
+;; returned particles hold their settled results and traces.
 
 (def ^:private canonical-start-address
   ;; The initial savepoint's address salts each particle's seed. Keep the
@@ -152,10 +150,9 @@
          (finally (spindel/release-world! root)))))))
 
 (defn canonical-options
-  "A savepoint driver's options in the canonical worlds `root` of `scope`:
-  particles (and enumeration's branches) are copies of worlds on the JVM, so
-  a world holding a system that may not be copied is refused and each copy
-  takes an even share of its world's budget; forks in ClojureScript."
+  "Savepoint options for a driver using the canonical `root`. The JVM uses
+  consuming savepoint copies. Spindel requires an armed live publication
+  whose run holds no other resource. ClojureScript uses savepoint forks."
   [opts root scope]
   (-> opts
       (dissoc :world-policy :world-opts :executor :authority :grant ::core/source ::core/grant)
@@ -180,8 +177,8 @@
   "Exact enumeration (`foerster.inference.enumerate`) of `model-task` in the worlds
   `opts`' `:world-policy` names: under `:fork` the branches start from a
   canonical fork of the caller's world, as SMC's particles do, see each
-  their own copy of its registered state, and are discarded before the
-  measure is delivered; its outcomes carry their worlds' descriptors."
+  their own snapshot of its managed state, and are discarded before the
+  measure is delivered with settled results and traces."
   [model-task opts]
   (check-options! opts enumeration-options)
   (with-frozen-caller opts

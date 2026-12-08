@@ -26,7 +26,7 @@ The value of the task — here `mu` — is what the posterior is over.
 | `(sample d & opts)` | a latent value drawn from distribution `d` |
 | `(observe d v & opts)` | the data `v`, scored under `d` (`log d(v)` enters the weight); evaluates to `v` |
 | `(factor w)` | multiplies the weight by `exp(w)`: a score that is not the density of a value (a soft constraint, a reward, a likelihood computed elsewhere) |
-| `(factor w :barrier true)` | the same, and SMC resamples there as at an observation (scored steps; see [algorithms](algorithms.md#steering-a-process-scored-steps)) |
+| `(factor w :barrier true)` | the same, and ordinary SMC checks its ESS resampling threshold there as at an observation (scored steps; see [algorithms](algorithms.md#steering-a-process-scored-steps)) |
 | `(deterministic v :id a)` | records `v`, a value computed from the choices, in the trace under `a`; no randomness, no weight; evaluates to `v` |
 
 A `deterministic` site makes a derived quantity part of every particle's
@@ -57,9 +57,10 @@ move, a constraint, `:init` and a policy's `:draw` take precedence.
 (sample (dist/normal 0.0 1.0) :id :mu :proposal (dist/normal 0.8 0.6))
 ```
 
-To draw from the prior, run a model under `gfi/simulate` (see the
-[programmable inference notebook](https://replikativ.github.io/foerster/foerster.programmable.html))
-or importance sampling, which also record the trace. A model run with no
+`gfi/simulate` and importance sampling record traces. Fresh latent draws
+use the prior in a guide-free model and the site's `:proposal` where supplied.
+Importance weights correct for those guide draws. See the
+[programmable inference notebook](https://replikativ.github.io/foerster/foerster.programmable.html). A model run with no
 inference at all — its value read in a bare world — simulates forward too: every
 site draws afresh, observations add to the world's `[:inference :log-weight]`,
 and nothing is recorded.
@@ -84,8 +85,8 @@ a bare forward run alike.
   inside it: in a loop, `(with-path [:step i] (sample d :id :x))` addresses
   `[:step 0 :x]`, `[:step 1 :x]`, … — Gen's `:step => i => :x`.
 
-An `:id` must be unique within a run: a site reached twice under one name
-is an error ("Duplicate site address"). In a loop, use a vector id that
+When recording or replaying a trace, site addresses must be unique within a
+run. A bare forward run still computes addresses for interventions. In a loop, use a vector id that
 includes the loop index, `:id [:y i]`, or `with-path`.
 
 Name the sites you will refer to — to constrain, intervene on or read from a
@@ -118,7 +119,9 @@ handles it too.
 ## Nested inference
 
 `(infer/conditional model opts)` runs an inner inference (any `infer/infer`
-method) in fresh worlds and resolves its posterior over the inner
+method) in fresh worlds by default. It also accepts `:world-policy :fork`
+for the methods listed in the [worlds guide](worlds.md#inference-in-forks).
+It resolves the posterior over the inner
 program's value as a distribution, which the outer program samples from or
 observes against — reasoning about another agent's reasoning, as Anglican's
 `conditional` did:
@@ -171,8 +174,9 @@ lexically inside the `task`:
   Use `loop`/`recur` when accumulating a result between effectful steps.
   Pure higher-order functions and lazy sequences retain their host semantics.
 
-- **Use `await` for other tasks and `track` for signals, never `@`** inside a
-  task body (spindel's rules apply unchanged).
+- **Use `await` for task handles and `track` for reactive signal reads.**
+  Ordinary dereferences of supported values, such as Spindel-managed atoms,
+  work inside a task.
 - A model's randomness must come from its sites (or `foerster.random`), not
   from `rand`: only site draws are recorded, keyed and reproducible.
 
@@ -196,11 +200,25 @@ body. At the REPL (JVM), bind a world you own, read a task's value, and make
 a CPS operation a task first (`async/as-task`):
 
 ```clojure
-(def world (sp/world))
-(sp/with-world world
-  [(sp/value (infer/infer model {:method :smc :particles 1000}))
-   (sp/value (async/as-task (gfi/simulate model)))])
-(sp/release-world! world)
+(require '[org.replikativ.foerster.core :as infer]
+         '[org.replikativ.foerster.runtime.async :as async]
+         '[org.replikativ.foerster.runtime.gfi :as gfi]
+         '[org.replikativ.foerster.runtime.trace :as trace]
+         '[org.replikativ.spindel.core :as sp])
+
+(let [world (sp/world)]
+  (try
+    (sp/with-world world
+      (let [posterior (sp/value (infer/infer model {:method :smc :particles 1000}))
+            t (sp/value (async/as-task (gfi/simulate model)))]
+        (try
+          [posterior (trace/choices t)]
+          (finally
+            (sp/value (async/as-task (gfi/close! t)))))))
+    (finally
+      (sp/release-world! world)
+      (when-not (sp/await-complete world 10000 false)
+        (throw (ex-info "World shutdown timed out" {}))))))
 ```
 
 ## Interventions from inside

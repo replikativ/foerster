@@ -1,6 +1,6 @@
 # Algorithms
 
-A reference for every inference entry point in `org.replikativ.foerster.core`
+A guide to inference entry points in `org.replikativ.foerster.core`
 (`infer` below). Each returns a task resolving an `EmpiricalMeasure` (see
 [posteriors](posteriors.md)); at the REPL read its value (`spindel.core/value`)
 with a world you own bound, inside a task `await` it. For which to use when, see the
@@ -24,14 +24,18 @@ Methods: `:enumerate` (exact, see below); `:importance`, `:smc`, `:tempered` (`:
 `:inverse-metric`, `:jitter` for `:nuts`); `:kernel`
 (`:kernel`, `:chains`; the kernel carries its own `:burn` and output
 options); `:pmmh` (`:particles`, `:iterations`, `:burn`, `:params`). A size
-option a method does not take is refused; other options go to the method's
-own function, described below. `:seed` makes a run reproducible without
-touching the process generator, for the particle methods (importance
-sampling, SMC, particle MCMC, BBVI) and the Markov chains alike: chain i is seeded by `(derive-seed seed ::chain i)`,
-so several sessions sharing a JVM do not disturb each other's draws.
+option a method does not take is refused. The dispatcher reserves `:kernel`
+for `:method :kernel`. To supply a custom tempered SMC kernel, call
+`(infer/tempered-infer model n {:kernel k})` directly. For the JVM-only
+compiled RMH path on eligible `analysis/model` programs, see the
+[dispatcher docstring](https://cljdoc.org/d/org.replikativ/foerster/CURRENT/api/org.replikativ.foerster.core#infer).
+
+An explicit `:seed` seeds inference without using the process generator.
+Chain i uses `(derive-seed seed ::chain i)`, so concurrent sessions do not
+disturb each other's random streams.
 The papers behind each method are in [literature](literature.md), and the
 [inference methods notebook](https://replikativ.github.io/foerster/foerster.methods.html)
-runs each on a model with a known answer.
+runs many of them on models with known answers.
 
 Which to start with:
 
@@ -51,8 +55,9 @@ Which to start with:
   to check the others against.
 
 SMC and tempered SMC spread their particles over the executor's threads
-(about one worker per processor); the results per seed do not depend on how
-many threads ran them.
+(about one worker per processor). Arrival-batched SMC and the particle
+cascade use arrival order, so results can vary with parallel scheduling
+even with a fixed seed.
 
 ## Exact enumeration
 
@@ -61,38 +66,31 @@ exact posterior of a program whose latent choices all have finite support
 (`dist/support`: Bernoulli, flip, discrete, categorical, binomial,
 uniform-discrete): at every latent site the particle's world forks once per
 value, each branch weighted by that value's probability. Branches share the
-program up to where they part, so the cost is the number of complete
-assignments (`:max-branches`, default 100 000, bounds it). Its measure has
-one particle per assignment and its `m/log-marginal` is the exact evidence:
-the reference for checking the other methods on small discrete models. A
-latent site with infinite or continuous support is refused.
+program up to where they part. `:max-branches` (default 100 000) caps the
+number of branches admitted during the run. Enumeration prunes zero-weight
+prefixes and fails if no outcome survives. The measure has one particle per
+surviving complete branch and its `m/log-marginal` gives the exact log
+evidence. A latent site with infinite or continuous support is refused.
 
-## Options every particle method takes
+## Particle method options
 
-`smc-infer`, `importance-sampling`, `pimh-infer`, `pgibbs-infer`,
-`pgas-infer`, `ipmcmc-infer`, `bbvi-infer`, and `kernel-infer` with a
-non-Markov-chain kernel:
+See the [worlds guide](worlds.md#inference-in-forks) for `:world-policy`
+(default `:fresh`). `:executor` sets the executor of a fresh JVM root.
+Canonical forks use the source world's normal snapshot behavior.
 
-| Option | Default | Meaning |
-|---|---|---|
-| `:world-policy` | `:fresh` | `:fork` runs the particles in canonical forks of the caller's world ([worlds](worlds.md)) |
-| `:world-opts` | `{}` | fork options for `:fork`: `:systems` (`:all`, `:none` or a set of system ids), `:rights`, `:snapshots` |
-| `:authority`, `:grant` | — | budgets under `:fork` ([worlds](worlds.md#budgets)) |
-| `:executor` | spindel's default | the executor the worlds run on |
-| `:resample-threshold` | `0.5` | SMC resamples when the effective sample size is below this fraction of the particles |
-| `:policy` | the prior | a `foerster.runtime.trace/policy` deciding the sites: constraints, interventions, custom proposals ([extending](extending.md)) |
-| `:anchors`, `:rejuvenate` | — | resample-move (below); `smc-infer` and `pimh-infer`, fresh worlds |
-| `:resampling` | `:systematic` | `:stratified`, `:residual` or `:multinomial` (Douc, Cappé & Moulines 2005); `smc-infer`, `pimh-infer` |
-| `:genealogy?` | `false` | record every resampling's ancestor indices in the measure's `:history`; `smc-infer`, `pimh-infer` |
-| `:batch` | — | B: resample in batches of B in arrival order instead of at a barrier for all (below); `smc-infer`, fresh worlds |
-| `:smcp3` | — | `{:forward K :backward L}`: SMCP3 move-reweight steps at each observation (below); needs `:anchors`; `smc-infer`, `pimh-infer`, fresh worlds |
+| Methods | Options |
+|---|---|
+| SMC, importance sampling, PIMH, particle Gibbs, PGAS, IPMCMC | `:policy` selects constraints, interventions or a custom draw policy ([extending](extending.md)). `:proposal` supplies a latent-site proposal. |
+| SMC, PIMH | `:resample-threshold` (default `0.5`) resamples below that fraction of the particle count. `:resampling` selects `:systematic` (default), `:stratified`, `:residual` or `:multinomial`. |
+| SMC | `:genealogy?` records barrier ancestor indices in the returned `:history`. `:batch` resamples in arrival order in both fresh and canonical worlds. |
+| SMC, PIMH, particle Gibbs | `:anchors` and `:rejuvenate` enable resample-move in fresh worlds. SMC and PIMH also take `:smcp3 {:forward K :backward L}` with `:anchors`. |
+| IPMCMC | Every node resamples at every barrier using multinomial draws. `:resample-threshold` is refused. |
+| BBVI | BBVI manages its own guide and weighting. It refuses `:policy`, `:proposal` and `:resample-threshold`. |
 
-An option a method does not take is refused (`::infer/unknown-options`), and
-so are `:world-opts`, `:authority` and `:grant` under `:world-policy :fresh`
-(`::infer/fork-only-options`): an option that would be ignored is a mistake.
-`importance-sampling` takes no `:resample-threshold`, BBVI no `:policy` or
-`:resample-threshold` (it decides both), and the Markov-chain kernels only
-`:executor`, `:seed`, `:world-policy` and `:world-opts`.
+The pooled PIMH measure contains normalized samples. Its individual SMC
+sweeps can collect genealogy, but their histories are not returned in the pool.
+`kernel-infer` accepts Markov kernels and uses `:executor`, `:seed` and
+`:world-policy`. Set the transition and output options on the kernel.
 
 A particle method draws latent sites from the prior unless given a
 `:proposal` ([proposals](#proposals)).
@@ -148,7 +146,8 @@ cross and SMC in program order only reaches if its early particles happen to:
 | `:max-steps` | 1000 | |
 
 `m/log-marginal` estimates the evidence. Every move re-runs the program from
-the moved site, so a step costs N sweeps of the model; fresh worlds only.
+the moved site, so a step costs N sweeps of the model. Tempered SMC also
+supports canonical forks with `:world-policy :fork`.
 
 Block sites are tempered too. A block keeps its observations inside its
 target, so a block site with a draw density q (its `:sample-log-density`)
@@ -197,8 +196,8 @@ them, written back to traces once per distinct θ); `m/log-marginal` is the
 stepping-stone evidence. `:barrier` reports Λ: about 2Λ chains is enough,
 and `:round-trips` counts the states that went from the reference to the
 posterior and back. Where tempered SMC spends its budget on many particles,
-parallel tempering spends it on long chains, and its result improves with
-more rounds without rerunning.
+parallel tempering spends it on long chains. Set a larger `:rounds` for a
+new run to collect more draws in its final round.
 
 ## Sequential core-set Monte Carlo: bounded memory for streaming data
 
@@ -424,8 +423,9 @@ step (a reversible jump, which names `:removed` sites, stays an MCMC move).
 A program whose proposals come from an outside process — a language model's
 turn, a simulator — with no density to report, and whose data is a *score*
 (a verifier, a judge, a process reward model), is steered by factors that
-are barriers: `(factor w :barrier true)` makes SMC park and resample there,
-as at an observation. `foerster.inference.steer/model` builds the step loop:
+are barriers: `(factor w :barrier true)` makes SMC pause there and check
+whether the ESS calls for resampling, as at an observation.
+`foerster.inference.steer/model` builds the step loop:
 
 ```clojure
 (infer/smc-infer
@@ -574,8 +574,8 @@ your obligation, and the evidence is `:unverified` (`foerster.contract`).
 | `(k/block-gibbs-kernel iterations selector block-kernels classifier opts)` | block Gibbs: `classifier` `(fn [address entry])` assigns sites to block ids, `selector` (`k/round-robin-selector`, `k/random-selector`) picks a block per iteration, `block-kernels` `{block-id kernel}` moves it (`k/prior-block-kernel`, `k/random-walk-block-kernel` on continuous sites, or a custom kernel marked `k/PSymmetricBlockKernel`); a move that changes the block's membership is rejected |
 | `(k/hmc-kernel iterations {:step-size 0.1 :steps 10})` | HMC on block sites ([blocks](https://replikativ.github.io/foerster/foerster.blocks.html)), and nothing else; `:only` restricts it to some block sites |
 | `(k/within-gibbs block-kernel)` | `hmc-kernel` or `nuts-kernel` on the block sites, then one single-site MH move of another latent: a whole model with blocks and other latents (what `infer :nuts` runs) |
-| `(k/nuts-kernel iterations {:burn … :target-accept 0.8 :max-depth 10 :metric :variance})` | the No-U-Turn sampler on block sites (and nothing else; `:only` restricts it), Stan's algorithm: multinomial trajectories, the generalized U-turn criterion, divergences, and during `:burn` dual-averaging step size and windowed diagonal-metric adaptation. `:metric :fisher` estimates the metric from both the warm-up positions and their gradients, √(Var q / Var ∇log p), the diagonal metric minimizing the Fisher divergence (nutpie; Seyboldt, Carlson & Carpenter 2024). On posteriordb, `:fisher` gives 2.8× the ESS/s on wells (logistic, 3020 rows). The default `:variance` gives 1.5× on earnings, a regression with strongly correlated coefficients, and 1.2× on mesquite. Try both on your model; the block's target must be its complete conditional (see below), and its gradient hand-written, compiled by foerster-raster (`defdensity`), or — an explicit opt-in for small blocks — numeric (`block/with-numeric-gradient`). Warm-up starts, and restarts after every metric window, from Stan's step size heuristic (`init_stepsize`), and dual averaging restarts at μ = log 10ε from the step size it found — at the start of warm-up too, a deliberate deviation from Stan, whose first μ comes from its configured step size (default 1). `:step-size` and `:inverse-metric` (diagonal, in θ) set where warm-up starts, or with `:burn 0` the fixed values NUTS runs at; every retained draw's `:sampler-stats` report the `:step-size` and `:inverse-metric` it ran with, so a warmed-up run's tuning starts a frozen one. Each chain starts at its block sites' `:init` plus U(−2, 2) per coordinate of θ (Stan's initialization radius, from the chain's seeded stream); `:jitter false` starts exactly at `:init`. Jitter stays on with `:burn 0`, where every draw is kept, so resuming a frozen chain — `:init` a posterior draw, `:burn 0`, the exported `:step-size` and `:inverse-metric` — needs `:jitter false` ([nuts](https://cljdoc.org/d/org.replikativ/foerster/CURRENT/api/org.replikativ.foerster.moves.nuts)) |
-| `(k/delayed-acceptance-kernel iterations {address coarse} {:scales 0.1 :steps …})` | two-stage delayed acceptance on block sites (Christen & Fox 2005): a random walk on a cheap `coarse` log density of θ (a surrogate, a coarser model, a Laplace fit) proposes, one replay of the program decides on its own ratio corrected by the coarse one. The chain targets the program's exact posterior whatever `coarse` is (a poor one costs acceptance); the block need not be its complete conditional, since the replay scores every observation |
+| `(k/nuts-kernel iterations {:burn … :target-accept 0.8 :max-depth 10 :metric :variance})` | the No-U-Turn sampler on block sites (and nothing else; `:only` restricts it), Stan's algorithm: multinomial trajectories, the generalized U-turn criterion, divergences, and during `:burn` dual-averaging step size and windowed diagonal-metric adaptation. `:metric :fisher` estimates the metric from both the warm-up positions and their gradients, √(Var q / Var ∇log p), the diagonal metric minimizing the Fisher divergence (nutpie; Seyboldt, Carlson & Carpenter 2026). On posteriordb, `:fisher` gives 2.8× the ESS/s on wells (logistic, 3020 rows). The default `:variance` gives 1.5× on earnings, a regression with strongly correlated coefficients, and 1.2× on mesquite. Try both on your model; the block's target must be its complete conditional (see below), and its gradient hand-written, compiled by foerster-raster (`defdensity`), or — an explicit opt-in for small blocks — numeric (`block/with-numeric-gradient`). Warm-up starts, and restarts after every metric window, from Stan's step size heuristic (`init_stepsize`), and dual averaging restarts at μ = log 10ε from the step size it found — at the start of warm-up too, a deliberate deviation from Stan, whose first μ comes from its configured step size (default 1). `:step-size` and `:inverse-metric` (diagonal, in θ) set where warm-up starts, or with `:burn 0` the fixed values NUTS runs at; every retained draw's `:sampler-stats` report the `:step-size` and `:inverse-metric` it ran with, so a warmed-up run's tuning starts a frozen one. Each chain starts at its block sites' `:init` plus U(−2, 2) per coordinate of θ (Stan's initialization radius, from the chain's seeded stream); `:jitter false` starts exactly at `:init`. Jitter stays on with `:burn 0`, where every draw is kept, so resuming a frozen chain — `:init` a posterior draw, `:burn 0`, the exported `:step-size` and `:inverse-metric` — needs `:jitter false` ([nuts](https://cljdoc.org/d/org.replikativ/foerster/CURRENT/api/org.replikativ.foerster.moves.nuts)) |
+| `(k/delayed-acceptance-kernel iterations {address coarse} {:scales 0.1 :steps …})` | two-stage delayed acceptance on block sites (Christen & Fox 2005): a random walk on a cheap `coarse` log density of θ (a surrogate, a coarser model, a Laplace fit) proposes, one replay of the program decides on its own ratio corrected by the coarse one. The chain targets the program's exact posterior when the coarse density is positive wherever the target is positive. The kernel refuses a current state at zero coarse density. A poor surrogate can lower acceptance. The replay scores every observation, so the block need not be the complete conditional |
 | `(k/involutive-kernel iterations {:propose :log-q :involution})` | involutive MH moves (`foerster.moves.involutive`), reversible jump included; chains only (population programs refuse it) |
 | `(k/proposal-mh-kernel iterations proposal {:args […]})` | MH with a proposal program (`gfi/mh-proposal`), scored forward and backward; chains only |
 | `(k/cycle iterations [k₁ k₂ …])` | each iteration runs k₁'s moves, then k₂'s, … — the composition K₂∘K₁ |
@@ -732,21 +732,22 @@ the host installs (`(sandbox/namespaces host-opts)`) and their help text
 | `diag/` | `rhat`, `ess-bulk`, `ess-tail`, `mcse`, `chains`, `summary` |
 | `lp/` | `normal`, `normal-glm`, `bernoulli-logit-glm`, `poisson-log-glm`: log densities summed over data vectors on the host, about 5× faster than the same sum interpreted |
 
-The methods available there are `:importance`, `:smc`, `:mh`, `:rmh` and
-`:nuts`; the options are a data-only allowlist (no `:policy`, `:kernel`,
-`:executor` or `:world-opts`). Results are plain data with metadata
-stripped, and errors cross as their message and `:type` only. The host
-decides the default `:world-policy`, caps the work of a run (`:max-work`:
-particles, or iterations × chains) and of an optimizer
-(`:max-optimizer-work`), and gives a session `:seed` from which every run
-without its own seed derives one. A posterior whose particles all have zero
-weight is refused (`::sandbox/zero-likelihood`).
+The sandbox caps inference work with `:max-work`. The charge depends on
+the method:
 
-Particle MCMC is not offered there yet: particle Gibbs resets the weights of
-each sweep, so a model with zero likelihood everywhere comes back as a
-uniform posterior rather than an error, and a sandboxed caller could not
-tell. Tempering, parallel tempering and enumeration are left out because
-their sizes do not bound their cost.
+| Methods | Work |
+|---|---|
+| `:importance`, `:smc` | particles |
+| `:mh`, `:rmh`, `:nuts` | iterations × chains (default four chains) |
+| `:pimh`, `:pgibbs`, `:pgas`, `:pmmh` | particles × (iterations + 1) |
+| `:ipmcmc` | 8 × particles × (iterations + 1) |
+| `:enumerate` | `:max-branches` (defaults to the smaller of 100 000 and the host's cap when present) |
+
+The options are a data-only allowlist. Results are plain data with metadata
+stripped, and errors cross as their message and `:type` only. The host sets
+the default `:world-policy`, caps optimizer work with `:max-optimizer-work`,
+and supplies a session `:seed` from which runs without their own seed derive
+one. A measure with zero total weight is refused (`::sandbox/zero-likelihood`).
 
 ## Incremental trace moves
 

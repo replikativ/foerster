@@ -50,7 +50,8 @@ keep the values the application needs.
 | SMC and importance sampling | Available, including batched SMC. Anchored replay with `:anchors`, `:rejuvenate` or `:smcp3` requires fresh worlds. |
 | Particle MCMC, IPMCMC, BBVI | Available. Sweeps start from one frozen snapshot for the inference. |
 | Exact enumeration | Available. Each branch has its own world. |
-| Markov chains, tempered SMC, parallel tempering and PMMH | Available. Compiled random-walk MH needs inputs passed as data. |
+| World-backed Markov chains, tempered SMC and parallel tempering | Available. Compiled random-walk MH runs without worlds. |
+| PMMH | Available through `infer/infer` with `:method :pmmh`. Direct `smc2/pmmh` requires fresh worlds. |
 | Inference programs with trace targets | Set `:world-policy :fork` on the program and its trace target. |
 | SMC², particle cascade and streaming SMC | Use fresh worlds. |
 
@@ -58,8 +59,11 @@ keep the values the application needs.
 
 Keep speculative writes in Spindel-managed state, such as `sp/atom`.
 Ordinary Clojure atoms, foreign buffers and external I/O are shared with
-the host. Resource-authority grants and budget splitting are not available
-yet.
+the host. Host forks use the source world's normal snapshot behavior.
+`:world-opts` overrides are unavailable in this release, and `:executor`
+configures fresh JVM roots. Foerster rejects resource authorities and
+grants. JVM consuming savepoint copies require an armed live publication
+whose run holds no other resource, under Spindel's S6/S8 rules.
 
 Failure propagates to the inference caller. If the caller stops early,
 cancel its inference task and release and join the caller-owned world

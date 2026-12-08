@@ -99,9 +99,9 @@ under a policy, and `trace/reexecute` re-runs a trace after a move.
   **block Gibbs** selects blocks of sites by a selector and moves each with
   its own kernel. A kept value that fell out of its site's support is drawn
   again; a move whose reverse would keep the new value (overlapping
-  supports) is refused. Limits: the reverse move is scored under the prior,
-  so a custom proposal must be the prior or symmetric, and a block's
-  membership must not depend on the move.
+  supports) is refused. An asymmetric `foerster.proposal` supplies its own reverse log density.
+  Moves that redraw a target from its prior score the reverse draw under
+  that prior. A block move must preserve the block's membership.
   Chain kernels compose: `k/cycle` runs several in turn, `k/mixture` one
   picked at random per iteration; both are kernels again and nest.
 - **HMC-within-Gibbs** moves block sites along the gradient of the block's
@@ -185,12 +185,11 @@ methods that support their stronger ownership contract.
 ## Canonical worlds
 
 With `:world-policy :fork` the model runs in a frozen fork of the caller's
-world, the root, and its session's worlds join the root's scope; every
-particle runs the whole model, is a copy of a world (grades checked, budgets
-split), and every world is discarded before the result is delivered. See
-[worlds](worlds.md). Markov chains, tempered SMC, parallel tempering, PMMH
-and inference programs fork their worlds from one frozen fork of the
-caller's world; SMC² runs in fresh worlds only.
+world. On the JVM canonical SMC can consume a savepoint to create copies;
+Spindel checks that the live publication is armed and its run holds no other
+resource. ClojureScript uses savepoint forks. Inference discards its worlds
+before delivering the result. See [worlds](worlds.md) for the available
+fork paths and the resource rules.
 
 ## Not implemented yet
 
@@ -200,7 +199,6 @@ caller's world; SMC² runs in fresh worlds only.
   amortized inference. (`:proposal`, a guide distribution the program
   computes, is implemented: a fresh draw comes from it and the weight takes
   log p − log q.)
-- Markov chains in canonical worlds.
 - Resample-move inside conditional SMC with ancestor sampling (PGAS),
   refused: PGAS redraws the retained particle's past from the other
   particles' pre-move states, and its exact construction with moves is not

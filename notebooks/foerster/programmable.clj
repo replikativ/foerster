@@ -45,7 +45,8 @@
 
 ;; ## The operations
 ;;
-;; **simulate** runs the program, every choice from its prior:
+;; **simulate** runs the program and scores observations. Here each latent
+;; draws from its prior. A site's `:proposal` would guide its fresh draw.
 
 (def t (run (gfi/simulate model)))
 

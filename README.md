@@ -62,7 +62,8 @@ Inside another task, `await` it instead (`org.replikativ.spindel.core/await`).
 - **Inference inside an application:** [the queue example](notebooks/foerster/queue.clj)
   reuses a scheduler, conditions on completion reports and checks that the
   live queue stays unchanged. [Models in Worlds](notebooks/foerster/worlds.clj)
-  adds attached systems and resource rules.
+  shows isolation of a Spindel-managed atom across host forks and how to
+  shut down the worlds.
 - **Programmable inference:** [population programs](doc/inference-programs.org)
   compose weighting, resampling, Markov moves and transport;
   [trace programming](notebooks/foerster/programmable.clj) covers custom proposals.
@@ -94,8 +95,8 @@ for posterior diagnostics and validation; a successful run alone is not a fit ch
 
 - **Tutorials** — runnable notebooks, rendered at
   [replikativ.github.io/foerster](https://replikativ.github.io/foerster/):
-  getting started, choosing an algorithm, every inference method with its
-  papers, models in worlds, blocks and HMC,
+  getting started, choosing an algorithm, a survey of inference methods
+  and their papers, models in worlds, blocks and HMC,
   streaming SMC, trace programming, interventions and counterfactuals,
   steering a process, a gallery of classic models, models from the PyMC
   gallery, and marketing mix modeling — each checked against an exact
@@ -146,31 +147,28 @@ for posterior diagnostics and validation; a successful run alone is not a fit ch
   program computes, weighted by log p − log q
 - **counterfactuals** and interventions (Pearl's `do`), selectors over sites
 - a Gen-style generative function interface
-- **reproducible runs** from a `:seed`, for particles and chains alike, the
-  same draws on the JVM and in JavaScript
+- **seeded inference**, with a portable random generator. Arrival-batched
+  SMC and the cascade can vary with parallel scheduling.
 - **sandboxed use** (`foerster.sandbox`): namespaces for an interpreter
   sandbox such as dvergr's agent sandbox, with plain-data results, work
   limits, per-session seeds and background jobs
 
 ## Worlds
 
-Pure models run in fresh worlds (`:world-policy :fresh`, the default). The
-methods also run in **canonical forks** of the caller's world
-(`:world-policy :fork`), for models that read or change the systems of the
-world they run in (databases, repositories, a business book). Every driver
-but SMC² does; methods that run several times (Markov chains, tempering,
-PMMH, inference programs) fork one frozen fork of the caller:
+Pure models run in fresh worlds (`:world-policy :fresh`, the default). Methods listed in the [worlds guide](doc/worlds.md#inference-in-forks)
+also support **canonical forks** (`:world-policy :fork`) for models that
+use the caller's managed state. Repeated runs fork from a single frozen
+snapshot of that world:
 
 - every particle starts from a frozen copy of the caller's managed state
   and runs the whole model; writes to forkable managed systems stay local.
   Ordinary Clojure atoms and arbitrary external I/O are outside this boundary;
-- on the JVM particles are *copies* of worlds: systems that must not be
-  duplicated (live handles, unsettleable linear state) are refused before the
-  model runs, and with a resource authority particles split the inference's
-  budget instead of multiplying it (in ClojureScript particles are forks,
-  without these checks);
-- however inference ends, every world is discarded before the result is
-  delivered, and the posterior keeps each particle's world descriptor.
+- on the JVM canonical SMC uses consuming savepoint copies.
+  A live publication must be armed and its run must hold no other resource.
+  ClojureScript uses savepoint forks. Resource-authority grants and budget
+  splitting are unavailable in this release.
+- inference discards its worlds before delivering the result. The posterior
+  exposes settled values and traces.
 
 See [the worlds guide](doc/worlds.md).
 
@@ -178,7 +176,8 @@ See [the worlds guide](doc/worlds.md).
 
 A block is a group of latents sampled at one site, with a log density and its
 gradient. HMC moves blocks jointly. [foerster-raster] compiles block densities
-with raster (JVM, WASM, GPU) and reverse-mode AD.
+with raster (JVM, WASM, GPU) and reverse-mode AD. The published adapter
+0.1.14 and its linked HMC example use the Foerster 0.1 API.
 
 ## Platforms
 

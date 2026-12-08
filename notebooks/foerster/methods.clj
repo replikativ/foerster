@@ -1,10 +1,9 @@
 ;; # Inference Methods
 ;;
-;; A reference for every inference method foerster implements: what it
-;; does, when to use it, its main options, what it costs, a run on a model
-;; whose answer is known, and the papers it comes from. The
+;; A survey of foerster's inference methods with examples, main options,
+;; costs and references. The
 ;; [algorithms guide](https://github.com/replikativ/foerster/blob/main/doc/algorithms.md)
-;; lists every option, and [Choosing an Inference
+;; describes the common entry points, and [Choosing an Inference
 ;; Algorithm](foerster.algorithms.html) compares the core methods on harder
 ;; models. The runs here are small, so that the notebook renders quickly;
 ;; the numbers are one seed's, not benchmarks.
@@ -345,10 +344,9 @@ exact
 ;; **When**: state-space models where one sweep degenerates, and for
 ;; asymptotically exact answers at fixed memory. **Caveat**: their pooled
 ;; measures are MCMC estimates: weights are normalized per sweep, and
-;; `m/log-marginal` of the pool is not an evidence estimate. For the same
-;; reason particle Gibbs reports a model with zero likelihood everywhere as
-;; a uniform posterior instead of failing — which is why particle MCMC is
-;; not yet offered in `foerster.sandbox`.
+;; `m/log-marginal` of the pool is not an evidence estimate. The sandbox
+;; offers PIMH, particle Gibbs, PGAS and IPMCMC, and rejects a measure with
+;; zero total weight with `::sandbox/zero-likelihood`.
 
 (kind/table
  {:column-names ["method" "mean" "sd" "ms"]
@@ -521,8 +519,9 @@ exact
 ;; block by a cheap **coarse** log density of θ — a surrogate, a coarser
 ;; model, a Laplace fit — and only proposals that pass are scored by a
 ;; replay of the program, which accepts on its own ratio corrected by the
-;; coarse one. The chain targets the program's exact posterior whatever the
-;; coarse density is; a poor one only costs acceptance.
+;; coarse one. To target the program's exact posterior, the coarse density
+;; must be positive wherever the target is positive. The kernel refuses a
+;; current state at zero coarse density. A poor surrogate can lower acceptance.
 ;;
 ;; **When**: the program is expensive and a cheap approximation exists. The
 ;; block need not be its complete conditional: the replay scores every
@@ -776,20 +775,22 @@ exact
 ;;
 ;; | Method | `:world-policy :fork` | `foerster.sandbox` | `:seed` |
 ;; |---|---|---|---|
-;; | enumeration | yes | – | not needed (exact) |
-;; | importance sampling, SMC, arrival-batched SMC | yes | importance, SMC | yes |
+;; | enumeration | yes | yes | not needed (exact) |
+;; | importance sampling, SMC | yes | yes | yes |
+;; | arrival-batched SMC | yes | – | yes |
 ;; | resample-move, SMCP3 | – (fresh worlds) | – | yes |
 ;; | particle cascade | – | – | yes |
-;; | PIMH, particle Gibbs, PGAS, IPMCMC, BBVI | yes | – | yes |
-;; | PMMH | yes | – | yes |
+;; | PIMH, particle Gibbs, PGAS, IPMCMC | yes | yes | yes |
+;; | BBVI | yes | – | yes |
+;; | PMMH | via `infer/infer` | yes | yes |
 ;; | SMC² | – (fresh worlds) | – | yes |
 ;; | MH, random-walk MH, HMC, NUTS, delayed acceptance | yes (compiled `:rmh`: no worlds) | MH, RMH, NUTS | yes |
 ;; | tempered SMC, parallel tempering | yes | – | yes |
-;; | MAP, Laplace, Pathfinder | (no worlds) | yes | via `random/set-seed!` |
+;; | MAP, Laplace, Pathfinder | (no worlds) | yes | direct API uses `random/set-seed!`; sandbox accepts per-run `:seed` |
 ;; | SCMC | (no worlds) | – | yes |
 ;;
 ;; Canonical-world costs depend on managed state and runtime revision; see
-;; the [worlds guide](https://github.com/replikativ/foerster/blob/main/doc/worlds.md#cost).
+;; the [worlds guide](https://github.com/replikativ/foerster/blob/main/doc/worlds.md#state-and-lifecycle).
 ;; The sandbox offers what its sizes can bound and what fails loudly; see
 ;; the [algorithms guide](https://github.com/replikativ/foerster/blob/main/doc/algorithms.md#in-an-interpreter-sandbox).
 

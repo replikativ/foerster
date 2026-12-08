@@ -451,8 +451,8 @@
                  in a weighted sample.
     :else        policy for every other site (default: its payload)
 
-  With no options every sample site is drawn from its prior: forward
-  simulation, likelihood weighting.
+  With no options, fresh draws use the sample site's `:proposal` when
+  supplied, otherwise its prior. Observations are scored.
 
   Every choose entry's note records `:barrier`, its barrier index (see
   `barrier-site?`); `policy-options` recovers the options."
@@ -840,8 +840,8 @@
           (- (log-selection new) (log-selection old)))))))
 
 (defn changed-addresses
-  "Addresses rewritten, added or removed. Released Spindel 0.1.140 does not
-  report :trace/removed, so deletion accounting conservatively scans keys."
+  "Addresses rewritten, added or removed. When the new trace lacks
+  `:trace/removed`, scan the old address keys for deletions."
   [old new]
   (into (set (:trace/updated new))
         (or (:trace/removed new)

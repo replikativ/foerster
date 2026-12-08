@@ -1,20 +1,21 @@
 (ns org.replikativ.foerster.core
-  "The public entry to inference: one call shape for every method (`infer`),
+  "The public entry to inference: a common dispatcher for built-in batch methods (`infer`),
   the methods' own entry points, and the modelling primitives re-exported.
 
-  Every method runs a probabilistic program as a savepoint handler: SMC
+  World-backed inference runs a probabilistic program through savepoint handlers: SMC
   (`foerster.inference.smc`) for the particle methods — smc-infer,
   importance-sampling, pimh-infer, pgibbs-infer, pgas-infer, ipmcmc-infer
   (`foerster.inference.pmcmc`) and bbvi-infer (`foerster.inference.bbvi`),
   whose latent sites a `:proposal` may decide (`foerster.proposal`) — and
   replay plus accept over traces (`foerster.runtime.trace`) for the Markov
-  kernels of kernel-infer.
+  kernels of kernel-infer. Compiled random-walk MH, numeric SCMC and block
+  optimizers run directly.
 
   Pure inference (`:world-policy :fresh`, the default) runs in fresh worlds;
   `:world-policy :fork` in canonical forks of the caller's world
   (`foerster.inference.worlds`; methods that run several times fork the
   caller once, `foerster.runtime.canonical`). Particle measures hold
-  `Sample`s (result, trace, and a canonical particle's world descriptor).
+  `Sample`s with the program result and settled trace.
   Errors keep this namespace's keywords wherever they are raised.
 
   The `-op` functions return CPS operations resolving an EmpiricalMeasure,
@@ -81,12 +82,11 @@
     :seed          the run's seed: the same seed, the same draws, whatever
                    the executor; without it the process generator
                    (`random/set-seed!`) seeds the run
-    :executor      the executor the chains run on
+    :executor      the executor for fresh JVM root worlds
     :world-policy  :fresh (default), or :fork: each chain runs in a fork of
                    one frozen fork of the caller's world made when inference
                    starts, reusing work incrementally only for runs that
                    wrote no world state (`foerster.runtime.trace/reexecute`)
-    :world-opts    :systems/:rights/:snapshots forwarded to those forks
 
   Returns: a CPS operation resolving the EmpiricalMeasure, the chains' draws (`:samples :all`) or
   last states (`:samples :final`), as the kernel's output options say."
@@ -108,19 +108,16 @@
 
 (defn smc-infer-op
   "Sequential Monte Carlo: `num-particles` particles run `model-task` (a
-  function creating a task); at every observation the population is resampled when its
-  effective sample size falls below `:resample-threshold`·N. Runs on
-  savepoints (`foerster.inference.smc/smc`); the measure holds `Sample`s, and its
+  function creating a task); at observation and explicit factor barriers
+  the population is resampled when its effective sample size falls below
+  `:resample-threshold`·N. Runs on savepoints (`foerster.inference.smc/smc`); the measure holds `Sample`s, and its
   `m/log-marginal` estimates the evidence.
 
   Options:
     :resample-threshold  ESS fraction below which to resample (default 0.5)
     :world-policy        :fresh (default): fresh worlds; :fork: canonical
                          forks of the caller's world (doc/worlds.md)
-    :world-opts          fork options for :fork (:systems, :rights, :snapshots)
-    :authority, :grant   a world.scope/PResourceAuthority and the budget the
-                         inference draws from the caller's wallet (:fork)
-    :executor            the executor the worlds run on (default: spindel's)
+    :executor            the executor for fresh JVM roots (default: Spindel's)
     :proposal            a `foerster.proposal` the latent sites are drawn
                          from (default the prior); the weights correct for it
     :policy              a `foerster.runtime.trace/policy` deciding the sites
@@ -146,9 +143,9 @@
   Options: `:ess-target` (0.5), `:moves` (single-site MH moves per particle
   per step; default a sweep), `:kernel` (a Markov kernel that moves the
   particles instead, `foerster.inference.tempering/tempered`), `:scale` (2.38), `:waste-free` P, `:max-steps`,
-  `:executor`, `:seed` (fixes every draw), `:world-policy` (:fork: every
+  `:executor` (fresh JVM roots), `:seed`, and `:world-policy` (:fork: every
   particle in a fork of one frozen fork of the caller's world, without
-  incremental reuse) and `:world-opts`; no `:authority` yet.
+  incremental reuse).
 
   Returns a CPS operation resolving the EmpiricalMeasure; `:temperatures` holds the
   schedule."
@@ -166,9 +163,8 @@
   schedule tuned over `:rounds` rounds of doubling length (default 10).
 
   Options: `:rounds`, `:steps` (random-walk steps per chain per scan),
-  `:executor`, `:seed` (fixes every draw), `:world-policy` (:fork: the
-  program runs in a fork of the caller's world) and `:world-opts`; no
-  `:authority` yet.
+  `:executor` (fresh JVM roots), `:seed`, and `:world-policy` (:fork: the
+  program runs in a fork of the caller's world).
 
   Returns a CPS operation resolving the EmpiricalMeasure of the last round's
   target-chain states; `m/log-marginal` is the stepping-stone evidence and
@@ -388,11 +384,12 @@
   the inner inference found, weighted (Anglican's `conditional`). The outer
   program samples from it, or observes against it:
 
-    (let [guess (await-op (infer/conditional #(inner-model x) {:method :enumerate}))]
+    (let [guess (spindel/await (infer/conditional #(inner-model x) {:method :enumerate}))]
       (sample guess :id :their-guess))
 
-  The inner inference runs in fresh worlds of its own. Under exact
-  enumeration the distribution is exact; otherwise it is the inner measure,
+  The inner inference uses fresh worlds by default. It can use
+  `:world-policy :fork` for methods that support it in `infer`. Under exact
+  enumeration the distribution is exact; otherwise it uses the inner measure,
   so it has as many atoms as distinct values. Memoize it (`process/mem`) when
   the outer program asks the same question repeatedly. A finite inner
   approximation may bias nonlinear outer computations; more outer draws do

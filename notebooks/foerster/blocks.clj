@@ -144,7 +144,8 @@
 ;; ## Compiled blocks
 ;;
 ;; The capabilities are plain functions over arrays. They can come from
-;; anywhere; [foerster-raster](https://github.com/replikativ/foerster-raster)
+;; anywhere. The published adapter 0.1.14 and the linked HMC example use
+;; the Foerster 0.1 API. [foerster-raster](https://github.com/replikativ/foerster-raster)
 ;; compiles them from [raster](https://github.com/replikativ/raster) `deftm`
 ;; log densities, with gradients from raster's reverse-mode automatic
 ;; differentiation, to JVM bytecode and (by raster's backends) WASM and GPU

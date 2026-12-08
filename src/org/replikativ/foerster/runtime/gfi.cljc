@@ -85,7 +85,8 @@
 (defn- run*
   "{:session s :operation op}: `model` under `policy` in a new root world and
   session `s`, run by the CPS operation `op`. Options: `:executor` for the
-  root world, the rest are session options (`effects.savepoint/open!`). A run
+  fresh JVM root and `:seed` and `:handlers` for
+  `org.replikativ.spindel.savepoint/open!` on the owner world. A run
   that fails — the program throws — closes its session and rejects
   (`::model-failed`, the program's error its cause). With
   `:canonical-source`, a frozen fork of the caller's world, the run forks
@@ -193,8 +194,10 @@
                reject)))
 
 (defn simulate
-  "Run `model` (a function creating a task) drawing every sample site from its prior. Resolves the
-  trace. Options as for `run`: `:executor` and session options."
+  "Run `model` (a function creating a task) under the default trace policy.
+  Fresh latent draws use each site's `:proposal` when present, otherwise
+  its prior. Observations are scored. Resolves the trace. Options as for
+  `run`: `:executor` and session options."
   ([model] (simulate model nil))
   ([model opts]
    (run model (itrace/policy) opts)))

@@ -48,9 +48,8 @@
 
 (defn- branches
   "`k` savepoints continuing `s`, one per value: `s` itself and k−1 forks,
-  or with `copy?` k copies of `s` that consume it (`effects.savepoint/copy`,
-  each with an even share of its world's budget), as SMC makes particles in
-  canonical worlds."
+  or with `copy?` k copies of `s` that consume it, using
+  `org.replikativ.spindel.savepoint/copy!` as canonical JVM SMC does."
   [s k copy?]
   (if copy?
     (async/now sp/copy! s k)

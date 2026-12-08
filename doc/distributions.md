@@ -36,7 +36,7 @@ the exponential takes a rate and `discrete` counts from 0.)
 | `(half-student-t nu sigma)` | x ≥ 0 | degrees of freedom, scale |
 | `(weibull k lambda)` | x ≥ 0 | shape, scale |
 | `(laplace mu b)` | reals | location, scale |
-| `(inverse-gamma alpha beta)` | x > 0 | shape, scale (mean β/(α − 1)) |
+| `(inverse-gamma alpha beta)` | x > 0 | shape, scale (mean β/(α − 1) for α > 1, infinite otherwise) |
 | `(gumbel mu beta)` | reals | location, scale |
 | `(gamma-mean-sd m sd)` | x > 0 | the gamma with that mean and standard deviation |
 | `(beta-binomial n alpha beta)` | 0 … n | trials, shapes of the success probability's Beta |
@@ -133,8 +133,9 @@ JVM and in JavaScript**.
 (random/set-seed! 42)   ; seeds the process generator
 ```
 
-A seeded inference run is reproducible even though its particles and chains
-run concurrently, on several threads, in whatever order they arrive. Every
+Seeded inference can use several threads while keeping its random draws
+keyed to individual decisions. Arrival-batched SMC and the particle cascade
+use arrival order, so parallel scheduling can change their results. Every
 draw made while deciding something in a world — a sample site, the site an
 MH move picks, its acceptance — reads a **stream keyed by that world's seed
 and what is being decided**:
@@ -142,8 +143,8 @@ and what is being decided**:
     stream(world, key) = generator seeded by hash(seed(world), key)
 
 World seeds are derived per fork from the parent's seed, the site's address
-and the fork's index, so the same run draws the same numbers however it is
-scheduled, and a proposal draws from a fresh stream. SMC's resampling at a
+and the fork's index, so a given fork's draws are independent of when it
+runs. A proposal draws from a fresh stream. SMC's resampling at a
 barrier draws from a stream of its run's seed and the barrier's index; the
 seeds themselves (one per SMC run, BBVI iteration or chain) come from the
 process generator in program order — IPMCMC draws its nodes' seeds before

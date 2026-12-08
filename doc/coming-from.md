@@ -65,7 +65,7 @@ Not in foerster yet:
 | `pm.Deterministic("d", x)` | `(deterministic x :id :d)` |
 | `pm.sample(chains=4)` | `(infer/infer model {:method :rmh :chains 4 …})` |
 | `pm.sample_smc()` | `{:method :tempered}` — also tempered SMC; or `{:method :smc}` in program order |
-| `pm.sample_prior_predictive()` | `(gfi/run-policy model (trace/policy {:simulate-observed? true}))` ([workflow](workflow.md#1-simulate-from-the-prior)) |
+| `pm.sample_prior_predictive()` | `(gfi/run-policy model (trace/policy {:simulate-observed? true}))` on a guide-free model ([workflow](workflow.md#1-simulate-from-the-prior)) |
 | `pm.sample_posterior_predictive(idata)` | `(infer/predictive model measure n)` |
 | `az.summary`, `az.rhat`, `az.ess` | `diagnostics/summary`, `rhat`, `ess-bulk`, `ess-tail`, `mcse` |
 | `az.loo`, `az.waic`, `az.compare` | `diagnostics/loo`, `waic`, `compare` |
@@ -73,9 +73,11 @@ Not in foerster yet:
 | `pm.do(model, {"x": 1})` | `{:policy (trace/policy {:interventions {:x {:do 1}}})}` on a particle method |
 
 Not in foerster yet: automatic gradients (NUTS runs on blocks with a
-supplied or raster-compiled gradient), simplex and other matrix transforms, ADVI with reparameterization gradients, Gaussian-process and
+supplied or raster-compiled gradient), matrix transforms such as correlation
+matrices, ADVI with reparameterization gradients, Gaussian-process and
 other random-process building blocks, and vectorized distributions over
-arrays.
+arrays. Blocks support positive, lower-bound, upper-bound, interval, ordered
+and simplex transforms.
 
 ## Turing
 
@@ -97,9 +99,11 @@ arrays.
 | `maximum_a_posteriori(m)` | `optimize/map-estimate` on a block site |
 
 Not in foerster yet: automatic differentiation of the model (NUTS runs on
-blocks), Bijectors beyond log and interval transforms, particle Gibbs as a component of a Gibbs sampler
+blocks), Turing's full range of Bijectors, and particle Gibbs as a component
+of a Gibbs sampler
 (`k/cycle` and `k/mixture` compose Markov-chain kernels only: MH, block
-Gibbs and HMC). Conditioning from
+Gibbs and HMC). Blocks support positive, lower-bound, upper-bound, interval,
+ordered and simplex transforms. Conditioning from
 outside (`|`) works for the particle methods and the generative function
 interface; the Markov-chain methods take no `:policy`, so write the
 observation into the model.
@@ -122,7 +126,7 @@ foerster implements Gen's generative function interface over its traces
 | `assess(f, args, choices)` | `(gfi/assess #(f args) choices)` |
 | `update(tr, args, argdiffs, constraints)` | `(gfi/update tr constraints)` → `{:trace :weight :discard}` |
 | `regenerate(tr, args, argdiffs, sel)` | `(gfi/regenerate tr selection)` |
-| `select(:x)` | `#{:x}`, or a spindel selector (`select/id`, `select/path`, `select/prefix`) |
+| `select(:x)` | `#{:x}`, or an `org.replikativ.foerster.select` selector (`select/id`, `select/path`, `select/prefix`) |
 | `mh(tr, sel)` | `(gfi/mh tr selection)` → `{:trace :accepted?}` |
 | `mh(tr, proposal, args, involution)` | `(involutive/step tr {:propose :log-q :involution})` |
 | `get_choices`, `get_retval`, `get_score` | `trace/choices`, `(:trace/result t)`, `trace/log-joint` |

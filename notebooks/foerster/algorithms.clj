@@ -279,10 +279,12 @@
 
 ;; ## Which one to use
 ;;
-;; - **SMC** (`smc-infer`) is the default for most models, and the only
-;;   choice for data that arrives over time (`smc/stream`, see the
-;;   [streaming notebook](foerster.streaming.html)). It also estimates the
-;;   evidence p(data) (`m/log-marginal`), for comparing models.
+;; - **SMC** (`smc-infer`) is the default for most models. It also estimates
+;;   the evidence p(data) (`m/log-marginal`), for comparing models.
+;;   For stream sites, use `smc/stream` (see the
+;;   [streaming notebook](foerster.streaming.html)). SMC² adds an online
+;;   population over static parameters. Numeric SCMC accepts appended data
+;;   batches for a per-datum likelihood model.
 ;; - **Importance sampling** (`importance-sampling`) is enough when the prior
 ;;   already covers the posterior well — few observations, weak evidence. Its
 ;;   effective sample size tells you when it is not. (After resampling, and
@@ -302,16 +304,13 @@
 ;; - **BBVI** (`bbvi-infer`) when you need a fitted approximation q — for
 ;;   example to reuse as a proposal — rather than samples.
 ;;
-;; Every method but SMC² also takes `:world-policy :fork`, to run in
-;; canonical forks of the world it is called from: [Models in
-;; Worlds](foerster.worlds.html). Methods that run several times (Markov
-;; chains, tempering, PMMH, inference programs) fork one frozen fork of the
-;; caller's world.
+;; See the [worlds guide](https://github.com/replikativ/foerster/blob/main/doc/worlds.md#inference-in-forks)
+;; for which methods take `:world-policy :fork`. [Models in
+;; Worlds](foerster.worlds.html) demonstrates isolation of managed state.
 
-;; Every method foerster implements — also tempered SMC, parallel tempering,
-;; NUTS, delayed acceptance, Pathfinder, PMMH, SCMC and the particle cascade
-;; — is described with a run and its papers in [Inference
-;; Methods](foerster.methods.html).
+;; [Inference Methods](foerster.methods.html) includes runs and references
+;; for tempered SMC, parallel tempering, NUTS, delayed acceptance, Pathfinder,
+;; PMMH, SCMC and the particle cascade.
 ;;
 ;; ## References
 ;;

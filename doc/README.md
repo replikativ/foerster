@@ -14,8 +14,8 @@ Each runs as it renders, in CI on every pull request.
 | [Getting Started](../notebooks/foerster/getting_started.clj) | a first model, `sample` and `observe`, SMC, the posterior and the evidence |
 | [Inference in a Running Application](../notebooks/foerster/queue.clj) | a live queue, speculative application state, SMC checked against enumeration |
 | [Choosing an Inference Algorithm](../notebooks/foerster/algorithms.clj) | importance sampling, SMC, particle MCMC, MCMC and BBVI on known posteriors; which to use when |
-| [Inference Methods](../notebooks/foerster/methods.clj) | every inference method foerster implements — what it does, when to use it, its options and cost, a run on a model with a known answer, and the papers it comes from |
-| [Models in Worlds](../notebooks/foerster/worlds.clj) | `:world-policy :fork`, systems in the world, budgets, what cannot be copied |
+| [Inference Methods](../notebooks/foerster/methods.clj) | a survey of inference methods, their main options and costs, with examples and references |
+| [Models in Worlds](../notebooks/foerster/worlds.clj) | `:world-policy :fork`, managed atom isolation, and world shutdown |
 | [Blocks and HMC](../notebooks/foerster/blocks.clj) | numerical blocks, HMC-within-Gibbs, checking a gradient |
 | [Streaming SMC](../notebooks/foerster/streaming.clj) | online filtering against the Kalman filter |
 | [Trace Programming and Custom Moves](../notebooks/foerster/programmable.clj) | the generative function interface, MH by selection, involutive MCMC |
@@ -37,7 +37,7 @@ Each runs as it renders, in CI on every pull request.
 | [Causal Queries and Identifiability](causal.md) | reusable abduction, nested worlds, ID/IDC, attribution, repairs and actual causality |
 | [Amortized Inference](amortized.md) | automatic RV schemas and masks, conditional sampling artifacts, causal reconstruction and intervention inference |
 | [Language](language.md) | sites and their options, addresses, selectors, the rules of the task macro |
-| [Algorithms](algorithms.md) | every inference entry point and its options; foerster in an interpreter sandbox |
+| [Algorithms](algorithms.md) | inference entry points, commonly used options, and foerster in an interpreter sandbox |
 | [Posteriors](posteriors.md) | reading a measure: particles, traces, summaries, ESS, evidence, training data |
 | [Checking a Model and its Inference](workflow.md) | prior predictive simulation, several methods, R-hat/ESS/MCSE and SMC diagnostics, posterior predictive checks, model comparison, simulation-based calibration |
 | [Coming from Other PPLs](coming-from.md) | Stan, PyMC, Turing, Gen, Anglican and WebPPL concepts in foerster, and what foerster does not have yet |
