@@ -57,18 +57,19 @@ keep the values the application needs.
 
 ## State and lifecycle
 
-Keep speculative writes in Spindel-managed state, such as `sp/atom`.
-Ordinary Clojure atoms, foreign buffers and external I/O are shared with
-the host. Host forks use the source world's normal snapshot behavior.
-`:world-opts` overrides are unavailable in this release, and `:executor`
-configures fresh JVM roots. Foerster rejects resource authorities and
-grants. JVM consuming savepoint copies require an armed live publication
+Forked inference in this release isolates only Spindel-managed state, such
+as `sp/atom`. Registered-system forks are unavailable. Ordinary Clojure
+atoms, foreign buffers and external I/O are shared with the host. Host forks
+use the source world's snapshot behavior and executor. Foerster rejects
+every key in `:world-opts`, including `:systems`, `:rights` and
+`:snapshots`, and accepts `:executor` only for fresh JVM roots.
+Foerster rejects resource authorities and grants. JVM consuming savepoint copies require an armed live publication
 whose run holds no other resource, under Spindel's S6/S8 rules.
 
-Failure propagates to the inference caller. If the caller stops early,
-cancel its inference task and release and join the caller-owned world
-when its session ends. Streaming callers can close the current step with
-its `:close-operation` when stopping before the last observation.
+Inference releases and joins the roots it creates before delivering a
+result or model failure. The caller owns any world it supplies. Streaming
+callers can await the current step's `:close-operation` to close a stream
+early and join its cleanup.
 
 Forking cost depends on retained state, mutations, particle count and
 trace retention. Measure the workload and dependency revisions you intend

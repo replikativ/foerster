@@ -104,8 +104,8 @@
 ;; The model runs in a frozen fork of the caller's world, the root, owned by
 ;; a world scope of the inference; savepoint SMC opens its session there and
 ;; its worlds join that scope, so every particle world descends from the root,
-;; sees the caller's systems as they were, and nothing a particle writes
-;; reaches the caller. Each particle runs the whole model (`smc/start-site`).
+;; sees the caller's Spindel-managed state as it was, and writes to that
+;; state stay in the particle's world. Each particle runs the whole model (`smc/start-site`).
 ;; The JVM uses consuming savepoint copies, subject to Spindel's pending
 ;; publication and resource rules. ClojureScript uses savepoint forks. The
 ;; session closes and its worlds are discarded when inference ends. The
@@ -125,8 +125,9 @@
   (`enumerate/enumerate`). `root` is a host fork of the caller's world, or
   of the inference's frozen fork inside `with-frozen-caller`, taken when
   the operation starts (as host code; the caller's world is the current one
-  when this is called) and released when the inference ends. There is no
-  resource authority (`:authority`, `:grant`) and no world descriptor yet."
+  when this is called). Inference releases and joins it before returning.
+  Host forks support Spindel-managed state and inherit the source executor.
+  There is no resource authority (`:authority`, `:grant`) and no world descriptor yet."
   [model opts run]
   (when (or (:authority opts) (:grant opts))
     (throw (ex-info ":authority and :grant are not available yet"
@@ -147,7 +148,7 @@
                     e
                     (ex-info "Inference failed during particle execution"
                              {:type ::core/inference-failed} e))))
-         (finally (spindel/release-world! root)))))))
+         (finally (pcps/await (lt/release-op root))))))))
 
 (defn canonical-options
   "Savepoint options for a driver using the canonical `root`. The JVM uses

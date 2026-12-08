@@ -40,12 +40,42 @@
                             (catch #?(:clj Throwable :cljs :default) e (reject e))))
                reject)))
 
+(defn- session-opts
+  "The options of a run's savepoint session: `:handlers` and `:seed` from
+  `opts` (by default `::session-seed`, else a fresh seed)."
+  [opts]
+  (select-keys (merge {:seed (or (::session-seed opts) (random/fresh-seed))} opts)
+               [:handlers :seed]))
+
+;; Ownership follows the session, including traces produced by replay.
+(def ^:private owned-sessions
+  #?(:clj (java.util.Collections/synchronizedSet
+           (java.util.Collections/newSetFromMap (java.util.WeakHashMap.)))
+     :cljs (js/WeakSet.)))
+
+(defn- close-session [session]
+  (lt/close-session-op session
+                       (when #?(:clj (.contains ^java.util.Set owned-sessions session)
+                                :cljs (.has owned-sessions session))
+                         (sp/root session))))
+
+(defn- owned-session [opts allocate-root]
+  (let [session-opts (session-opts opts)
+        allocate (fn []
+                   (let [session (lt/open-session! (allocate-root) true session-opts)]
+                     #?(:clj (.add ^java.util.Set owned-sessions session)
+                        :cljs (.add owned-sessions session))
+                     session))]
+    (if-let [resources (:inference-scope opts)]
+      (scope/acquire! resources allocate close-session)
+      (allocate))))
+
 (defn- deliver-run
   "Run `model` under `policy` in `session`; resolve its trace, or close the
   session and reject when the program throws."
   [session model policy anchor? resolve reject]
   (let [fail (fn [error]
-               ((sp/close-op session) (fn [_] (reject error)) (fn [_] (reject error))))]
+               ((close-session session) (fn [_] (reject error)) (fn [_] (reject error))))]
     ((itrace/run session model policy {:anchor? anchor?})
      (fn [t]
        ;; a program that threw is a failed run, not a trace
@@ -54,25 +84,14 @@
          (resolve t)))
      fail)))
 
-(defn- session-opts
-  "The options of a run's savepoint session: `:handlers` and `:seed` from
-  `opts` (by default `::session-seed`, else a fresh seed)."
-  [opts]
-  (select-keys (merge {:seed (or (::session-seed opts) (random/fresh-seed))} opts)
-               [:handlers :seed]))
-
 (defn- canonical-run*
   "`run*` in a fork of `source`, a frozen fork of the caller's world
   (`:world-policy :fork`): the run's root is a host fork of it. The model
   runs whole, from a start site its moves can re-execute it from
   (`itrace/canonical-anchor?`)."
-  [model policy source {:keys [inference-scope] :as opts}]
-  (let [root (lt/fork opts source)
-        _ (itrace/mark-canonical! root)
-        allocate #(sp/open! root (session-opts opts))
-        session (if inference-scope
-                  (scope/acquire! inference-scope allocate sp/close-op)
-                  (allocate))]
+  [model policy source opts]
+  (let [session (owned-session opts #(lt/fork opts source))
+        _ (itrace/mark-canonical! (sp/root session))]
     {:session session
      :operation (fn [resolve reject]
                   (deliver-run session
@@ -97,12 +116,8 @@
     (run-fresh* model policy opts)))
 
 (defn- run-fresh*
-  [model policy {:keys [executor inference-scope] :as opts}]
-  (let [root (lt/world opts (when executor {:executor executor}))
-        allocate #(sp/open! root (session-opts opts))
-        session (if inference-scope
-                  (scope/acquire! inference-scope allocate sp/close-op)
-                  (allocate))]
+  [model policy {:keys [executor] :as opts}]
+  (let [session (owned-session opts #(lt/world opts (when executor {:executor executor})))]
     {:session session
      :operation (fn [resolve reject]
                   (deliver-run session model policy itrace/anchor? resolve reject))}))
@@ -137,10 +152,10 @@
   ([model policy opts] (run model policy opts)))
 
 (defn close!
-  "Give back every world of `trace`'s session: the trace and every trace
-  replayed from it. Returns a CPS operation."
+  "Close the session of `trace` and every trace replayed from it. Release
+  and join the root if GFI allocated it. Returns a CPS operation."
   [trace]
-  (sp/close-op (:trace/session trace)))
+  (close-session (:trace/session trace)))
 
 (defn- entry-map [trace]
   (into {} (map (juxt :address identity)) (itrace/entries trace)))

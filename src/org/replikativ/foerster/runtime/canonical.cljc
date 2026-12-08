@@ -5,10 +5,10 @@
   Markov chain, a tempered-SMC particle, an inference program) forks a world
   of its own. See doc/worlds.md.
 
-  The frozen fork is a host fork of the caller's world (`spindel/fork!`),
-  released when the inference ends. Resource authority and grants (wallets,
-  budget splitting) are not available yet: `:authority` and `:grant` are
-  refused."
+  The frozen fork copies Spindel-managed state using a host fork
+  (`spindel/fork!`). The inference releases and joins it when the run ends.
+  Resource authority and grants (wallets, budget splitting) are unavailable.
+  The `:authority` and `:grant` options are refused."
   (:require [is.simm.partial-cps.async :as pcps]
             [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.foerster.runtime.trace :as itrace]
@@ -65,6 +65,8 @@
   returns a spindel handle or a CPS operation; this returns a CPS operation."
   [opts body]
   (no-authority! opts)
+  (when (or (= :fork (:world-policy opts)) (frozen-source opts))
+    (lt/check-fork-options! opts))
   (if (lt/of opts)
     (body opts)
     (let [caller (spindel/current-world)
@@ -81,9 +83,11 @@
                    [:ok (pcps/await (async/op-of (body (cond-> opts
                                                          source (assoc :org.replikativ.foerster.core/source source)))))]
                    (finally
-                     (when source (spindel/release-world! source)))))
+                     (when source (pcps/await (lt/release-op source))))))
                (catch #?(:clj Throwable :cljs :default) error [:error error]))]
-         (pcps/await (lt/finish-op l))
+         (try (pcps/await (lt/finish-op l))
+              (catch #?(:clj Throwable :cljs :default) cleanup
+                (when (= :ok status) (throw cleanup))))
          (if (= :error status) (throw value) value))))))
 
 (defn run-options

@@ -270,11 +270,11 @@
 (defn- canonical-session
   "A chain's root and session: a host fork of `source` (the inference's
   frozen fork of the caller's world, `:world-policy :fork`). Closing the
-  session releases the worlds it made; the root is released with it."
+  session releases the worlds it made; the chain then releases and joins its root."
   [opts source seed]
   (let [root (lt/fork opts source)]
     (itrace/mark-canonical! root)
-    [root (sp/open! root {:seed seed})]))
+    [root (lt/open-session! root true {:seed seed})]))
 
 (defn- covers
   "A predicate (fn [trace legacy address]) of the latent sites `leaf` can
@@ -322,7 +322,7 @@
            [root session] (if source
                             (canonical-session opts source seed)
                             (let [root (lt/world opts {:executor executor})]
-                              [root (sp/open! root {:seed seed})]))
+                              [root (lt/open-session! root true {:seed seed})]))
            model-task (if source
                         ;; every chain runs the whole model, from a site a
                         ;; move can re-execute it from (`itrace/reexecute`)
@@ -384,16 +384,15 @@
                       :mcmc {:completed-iterations iterations :moves moves :acceptance-count accepted})
                0.0]]))
          (finally
-           ;; Request release of every world in the chain.
-           ((sp/close-op session) (fn [_]) (fn [_]))
-           (spindel/release-world! root)))))))
+           (pcps/await (lt/close-session-op session root))))))))
 
 (defn infer
   "`num-chains` chains of the Markov `kernel` on `model-task`, each in fresh
   worlds of its own, or, with `:org.replikativ.foerster.core/source` (a
   frozen fork of the caller's world, `:world-policy :fork`; see
-  `foerster.core/kernel-infer`), each in a fork of that source with
-  `:world-opts`. Returns a CPS operation resolving the chains' measure."
+  `foerster.core/kernel-infer`), each in a fork of that source's
+  Spindel-managed state. Forks inherit the source world's executor.
+  Returns a CPS operation resolving the chains' measure."
   [model-task kernel num-chains opts]
   (when (and (= :fork (:world-policy opts)) (not (:org.replikativ.foerster.core/source opts)))
     (throw (ex-info "Markov chains under :world-policy :fork need the caller's frozen fork (foerster.core/kernel-infer)"

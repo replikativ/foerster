@@ -15,7 +15,8 @@
 
   Worlds are forks of savepoints, so particles are frozen, coherent worlds
   (see docs/forking.md) and inherit whatever world state the program holds."
-  (:require [org.replikativ.foerster.runtime.async :as async]
+  (:require [is.simm.partial-cps.async :as pcps]
+            [org.replikativ.foerster.runtime.async :as async]
             [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.foerster.runtime.scope :as scope]
             [org.replikativ.foerster.runtime.cursor :as cursor]
@@ -329,9 +330,11 @@
         ;; has what it needs: (use trace ok fail)
         with-run (fn [path k use]
                    (fn [resolve reject]
-                     (let [session (sp/open! (lt/world opts (when executor {:executor executor}))
-                                             {:seed (sp/derive-seed seed ::retained (or k 0))})
-                           closing (fn [f] (fn [x] ((sp/close-op session) (fn [_] (f x)) (fn [_] (f x)))))
+                     (let [seed (sp/derive-seed seed ::retained (or k 0))
+                           root (lt/world opts (when executor {:executor executor}))
+                           session (lt/open-session! root true {:seed seed})
+                           close (lt/close-session-op session root)
+                           closing (fn [f] (fn [x] (close (fn [_] (f x)) (fn [_] (f x)))))
                            ok (closing resolve)
                            fail (closing reject)]
                        ((itrace/run session model (retained-policy path policy)
@@ -541,10 +544,6 @@
                     (let [policy (or policy (itrace/policy))]
                       (fn [slot] (if (= 0 slot) @retained-now policy)))
                     (constantly (or policy (itrace/policy))))
-        root (cond
-               adopt (:root adopt)
-               root root
-               :else (lt/world opts (when executor {:executor executor})))
         ;; one draw from the process generator per run: the session's seed
         ;; keys every world's streams and every barrier's draws, so runs in
         ;; parallel (IPMCMC's nodes) do not depend on how they interleave
@@ -556,11 +555,16 @@
         forks (atom 0)
         ;; the session reads `:seed` and `:handlers`; the run's options may
         ;; carry its own `:seed`
-        allocate-session #(sp/open! root (select-keys (merge {:seed seed} opts) [:handlers :seed]))
+        owned-root? (if adopt (:owned-root? adopt) (nil? root))
+        session-opts (select-keys (merge {:seed seed} opts) [:handlers :seed])
+        allocate-session #(lt/open-session! (or root (lt/world opts (when executor {:executor executor})))
+                                            owned-root? session-opts)
+        close-session #(lt/close-session-op % (when owned-root? (sp/root %)))
         session (or (:session adopt)
                     (if-let [resources (:inference-scope opts)]
-                      (scope/acquire! resources allocate-session sp/close-op)
+                      (scope/acquire! resources allocate-session close-session)
                       (allocate-session)))
+        root (sp/root session)
         ;; {:parked {slot {:sp sp :value v}}  at an observe (or a supplied stream
         ;;                                    site), resumed with v after the barrier
         ;;  :streaming {slot sp}               at a stream site, waiting for a value
@@ -569,24 +573,29 @@
         state (atom {:parked {} :streaming {} :done {} :log-z 0.0
                      :rejuvenation {:moves 0 :accepted 0}
                      :history []})
-        closed? (atom false)
-        ;; `then` runs once the population's worlds are given back
+        close-waiters (atom [])
+        closed! (fn []
+                  (doseq [then (first (reset-vals! close-waiters nil))]
+                    (binding [pcps/*in-trampoline* false] (then))))
+        ;; The last controller closes the shared session and gives back its
+        ;; owned root. Concurrent closes of this controller join the same work.
         close! (fn close!
                  ([] (close! (fn [])))
                  ([then]
-                  (if-not (compare-and-set! closed? false true)
-                    (then)
-                    (if (zero? (swap! leases dec))
-                      ((sp/close-op session)
-                       (fn [_] (then))
-                       (fn [e] (log/warn :smc/close-failed {:error e}) (then)))
-                      ;; a sibling still runs in the session: give back only
-                      ;; this population's worlds
-                      (let [{:keys [parked streaming]} @state]
-                        (doseq [sp (concat (map :sp (vals parked)) (vals streaming))
-                                :when (sp/pending? sp)]
-                          (sp/abandon! sp))
-                        (then))))))
+                  (let [[before _] (swap-vals! close-waiters #(when % (conj % then)))]
+                    (cond
+                      (nil? before) (then)
+                      (empty? before)
+                      (if (zero? (swap! leases dec))
+                        ((close-session session)
+                         (fn [_] (closed!))
+                         (fn [e] (log/warn :smc/close-failed {:error e}) (closed!)))
+                        ;; A sibling still runs in the session.
+                        (let [{:keys [parked streaming]} @state]
+                          (doseq [sp (concat (map :sp (vals parked)) (vals streaming))
+                                  :when (sp/pending? sp)]
+                            (sp/abandon! sp))
+                          (closed!)))))))
         ;; the outcome is delivered after the session closed, so a caller
         ;; that stops its executor on it stops no cleanup half-way — unless
         ;; the session lives in the caller's scope, which quiesces only when
@@ -1228,7 +1237,7 @@
                                      {:type ::fork-while-running})))
                    (swap! leases inc)
                    (run-particles nil n
-                                  (assoc opts :adopt {:root root :session session :leases leases
+                                  (assoc opts :adopt {:owned-root? owned-root? :session session :leases leases
                                                       :seed (sp/derive-seed seed ::fork (swap! forks inc))
                                                       :barriers @barriers
                                                       :population st})
@@ -1239,7 +1248,7 @@
   (ESS fraction, default 0.5; the ESS never exceeds N, so ##Inf resamples
   at every barrier, as conditional SMC does), `:policy` (an `foerster.runtime.trace/policy`,
   default the prior with no options), `:executor` for the root world,
-  `:root` a world to run in instead of a fresh one, `:copy? true` to make
+  `:root` a caller-owned world to run in instead of a fresh one, `:copy? true` to make
   particles with `org.replikativ.spindel.savepoint/copy!`. A live publication
   must be armed and its run must hold no other resource. The session opens
   on the owner world with `org.replikativ.spindel.savepoint/open!` and the
@@ -1364,7 +1373,9 @@
                the population: every waiting particle's world is forked, and
                the copy is pushed, resampled and closed on its own (absent
                with `:anchors`, `:retained` or copied worlds)
-     :close    (fn []) giving the worlds back}
+     :close    (fn []) requesting cleanup
+     :close-operation CPS operation joining cleanup, including release of
+                a fresh root when its last controller closes}
 
   Each push costs the particles' work up to their next stream site; nothing
   already seen is re-run. `opts` as for `smc`, and

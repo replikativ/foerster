@@ -169,10 +169,11 @@
     :rounds   tuning rounds of 1, 2, 4, … scans (default 10); the last
               round's 2^(rounds−1) target-chain states are the sample
     :steps    random-walk steps per chain per scan (default the dimension)
-    :executor the worlds' executor
+    :executor the executor for fresh JVM roots
     :seed     fixes every draw (default: one from the process generator)
-    :canonical-source, :world-opts  the program runs in a fork of this
-              frozen fork of the caller's world (`foerster.runtime.canonical`)
+    :canonical-source  the program runs from this frozen snapshot of the
+              caller's Spindel-managed state and inherits its executor
+              (`foerster.runtime.canonical`). Fork overrides are refused.
 
   Returns a CPS operation resolving a Markov-chain measure of the target
   chain's `Sample`s (one chain, `:chain-lengths`), each written back to a

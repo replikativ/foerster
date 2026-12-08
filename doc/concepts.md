@@ -5,7 +5,7 @@ These five objects have different roles and lifetimes:
 
 | Object | Meaning | Boundary |
 |---|---|---|
-| **World** | A spindel world: managed application state, tasks and registered systems. Canonical particle methods copy the caller's world; fresh-world methods start without it. | Forking isolates state supported by the runtime or a system adapter. Ordinary host atoms and arbitrary I/O are outside that boundary. |
+| **World** | A spindel world: managed application state, tasks and registered systems. Canonical particle methods copy Spindel-managed state from the caller's world. Fresh-world methods start without it. | Registered-system forks are unavailable in this release. Ordinary host atoms and arbitrary I/O are outside the isolation boundary. |
 | **Trace** | One run's addressed random choices, observations, scores and replay information. Trace operations can propose changes and re-execute a model. | Live replay resources have ownership and cleanup obligations. An arbitrary collection of values is not a replayable trace. |
 | **Measure** | A settled inference result, with weighted values, summaries and method-specific diagnostics. | It is not a collection of live application worlds. Normalizer/evidence availability depends on the estimator. |
 | **Population** | Intermediate inference state over a target, with weights and retained trace or numeric values. Population programs compose target changes, resampling and moves. | A move's invariance, a proposal correction and an evidence estimate are separate contracts. A common result interface does not certify all three. |
