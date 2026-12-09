@@ -5,7 +5,10 @@
   run on savepoint SMC (`foerster.inference.smc`); in canonical worlds, and
   iPMCMC always, they run over SMC sweeps (`foerster.inference.particle-mcmc`)."
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.foerster.core :as-alias core]
+  (:require [org.replikativ.foerster.runtime.execution :as execution]
+            [org.replikativ.foerster.runtime.lifetime :as lt]
+            [is.simm.partial-cps.async :as pcps]
+            [org.replikativ.foerster.core :as-alias core]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.random :as random]
@@ -14,10 +17,9 @@
             [org.replikativ.foerster.inference.worlds :refer [check-options! particle-options smc-options
                                                               on-savepoints? on-savepoints particles]]
             [org.replikativ.foerster.runtime.canonical :refer [share balance-op frozen-source with-frozen-caller]]
-            [org.replikativ.spindel.effects.savepoint :as sp]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
-            [org.replikativ.spindel.spin.combinators :as comb]
-            [org.replikativ.spindel.effects.await :refer [await]]
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
+            [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
             [replikativ.logging :as log]))
 
 (defn- particle-sweep [model n opts]
@@ -34,16 +36,18 @@
 
   Args:
     model-task, num-particles (per sweep), num-iterations
-    opts: the particle methods' options (`:seed`, `:executor`,
-          `:resample-threshold`, `:policy`, `:world-policy`, `:world-opts`,
-          `:authority`, `:grant`) and SMC's (`:resampling`, `:genealogy?`,
-          and in fresh worlds `:anchors`, `:rejuvenate`, `:smcp3`)
+    opts: `:seed`, `:executor` (fresh JVM roots), `:resample-threshold`,
+          `:policy`, `:proposal`, `:world-policy`, `:resampling`, and in
+          fresh worlds `:anchors`, `:rejuvenate` and `:smcp3`.
+          `:genealogy?` collects genealogy within each sweep. The pooled
+          measure returns normalized samples.
 
-  Returns: Spin<EmpiricalMeasure>"
+  Returns: a CPS operation resolving the EmpiricalMeasure"
   [model-task num-particles num-iterations & [opts]]
   (check-options! opts (into particle-options smc-options))
   (if (on-savepoints? opts)
-    (on-savepoints (smc/pimh model-task num-particles num-iterations opts))
+    ;; through the inference's entry: its lifetime reaches every sweep
+    (with-frozen-caller opts #(on-savepoints (smc/pimh model-task num-particles num-iterations %)))
     (with-frozen-caller opts
       (fn [opts]
         (chains/pimh
@@ -60,12 +64,13 @@
           resample-move inside each sweep, the retained particle included
           (`foerster.inference.smc/smc`; :fresh only)
 
-  Returns: Spin<EmpiricalMeasure> of every sweep's particles, each sweep
-  normalized to total weight one."
+  Returns: a CPS operation resolving the EmpiricalMeasure of every sweep's
+  particles, each sweep normalized to total weight one."
   [model-task num-particles num-iterations & [opts]]
   (check-options! opts (into particle-options #{:anchors :rejuvenate}))
   (if (on-savepoints? opts)
-    (on-savepoints (smc/pgibbs model-task num-particles num-iterations opts))
+    ;; through the inference's entry: its lifetime reaches every sweep
+    (with-frozen-caller opts #(on-savepoints (smc/pgibbs model-task num-particles num-iterations %)))
     (with-frozen-caller opts
       (fn [opts]
         (chains/pgibbs
@@ -130,7 +135,7 @@
      retained-trace - Retained trace for CSMC (nil for plain SMC)
      opts - Inference options
 
-   Returns: Spin<Measure>"
+   Returns: a CPS operation resolving the Measure"
   [model-task num-particles retained-trace opts]
   (cond
     ;; SMC sweep (no retained trace)
@@ -154,17 +159,28 @@
      retained-traces - Vector of retained traces (nil for SMC, trace for CSMC)
      opts - Inference options
 
-   Returns: Spin<Vector<Measure>> - A spin that completes with all sweep measures"
+   Returns: a CPS operation resolving the vector of all sweep measures"
   [model-task num-particles retained-traces opts]
-  ;; Create individual sweep spins for each node
+  ;; Create individual sweep operations for each node
   ;; each node's seed derives from the sweep's (`:seed`) and its index, so
   ;; the nodes do not depend on the order in which they run
-  (let [sweep-spins (vec (map-indexed (fn [i retained-trace]
-                                        (run-sweep model-task num-particles retained-trace
-                                                   (assoc opts :seed (sp/derive-seed (:seed opts) ::core/node i))))
-                                      retained-traces))]
-    ;; Use parallel combinator to run all sweeps concurrently
-    (apply comb/parallel sweep-spins)))
+  (let [sweeps (vec (map-indexed (fn [i retained-trace]
+                                   (run-sweep model-task num-particles retained-trace
+                                              (assoc opts :seed (sp/derive-seed (:seed opts) ::core/node i))))
+                                 retained-traces))]
+    (pcps/async
+     (try
+       (pcps/await (execution/parallel nil (count sweeps)
+                                       (fn [i res rej] ((async/op-of (nth sweeps i)) res rej))))
+       (catch #?(:clj Throwable :cljs :default) failure
+         ;; A sweep failure ends this inference. Cancel the other sweep
+         ;; roots and wait for their cancellation acknowledgements.
+         (let [l (lt/of opts)]
+           (lt/cancel! l)
+           (try (pcps/await (lt/finish-op l))
+                (catch #?(:clj Throwable :cljs :default) cleanup
+                  (log/warn :ipmcmc/cleanup-failed {:error cleanup}))))
+         (throw failure))))))
 
 (declare ipmcmc)
 
@@ -189,7 +205,7 @@
    3. Output: Weighted samples from all nodes with Rao-Blackwellized weights
 
    Args:
-     model-task - Spin representing probabilistic program
+     model-task - a function creating the program's task
      num-particles - Number of particles per sweep (per node)
      num-iterations - Number of IPMCMC iterations
      opts - Optional map with:
@@ -206,7 +222,7 @@
    2016, §3; Anglican's ipmcmc.clj runs both node types alike). An
    ESS-adaptive free node would not be, so `:resample-threshold` is refused.
 
-   Returns: Spin<EmpiricalMeasure>
+   Returns: a CPS operation resolving the EmpiricalMeasure
 
    Reference:
      Rainforth et al., 'Interacting Particle Markov Chain Monte Carlo', ICML 2016"
@@ -221,7 +237,7 @@
 
 (defn- ipmcmc
   [model-task num-particles num-iterations opts]
-  (spin
+  (pcps/async
    (let [num-nodes (or (:num-nodes opts) 8)
          num-csmc-nodes (or (:num-csmc-nodes opts) (quot num-nodes 2))
          num-smc-nodes (- num-nodes num-csmc-nodes)
@@ -234,8 +250,8 @@
          ;; caller's world with an authority, each takes an even share of
          ;; what is left, decided before any of them starts
          node-grant (fn [opts]
-                      (spin (when (and (frozen-source opts) (:authority opts))
-                              (share (await (balance-op (:authority opts) (frozen-source opts))) num-nodes))))
+                      (pcps/async (when (and (frozen-source opts) (:authority opts))
+                                    (share (pcps/await (async/op-of (balance-op (:authority opts) (frozen-source opts)))) num-nodes))))
          sweep-opts (fn [iteration grant]
                       (cond-> (assoc node-opts :seed (sp/derive-seed seed ::core/sweep iteration))
                         grant (assoc ::core/grant grant)))]
@@ -243,9 +259,9 @@
      (assert (< num-csmc-nodes num-nodes) ":num-csmc-nodes must be < :num-nodes")
      (loop [iteration 0
             ;; iteration 0 runs plain SMC on every node
-            measures (await (run-parallel-sweeps model-task num-particles
-                                                 (vec (repeat num-nodes nil))
-                                                 (sweep-opts :initial (await (node-grant opts)))))
+            measures (pcps/await (async/op-of (run-parallel-sweeps model-task num-particles
+                                                                   (vec (repeat num-nodes nil))
+                                                                   (sweep-opts :initial (pcps/await (async/op-of (node-grant opts)))))))
             all-samples []]
        (if (>= iteration num-iterations)
          (m/markov-measure all-samples)
@@ -280,8 +296,8 @@
                      [csmc-indices zeta-sums samples retained-traces])))]
            (log/trace :ichains/gibbs-update {:iteration iteration :csmc-indices csmc-indices})
            (recur (inc iteration)
-                  (await (run-parallel-sweeps model-task num-particles retained-traces
-                                              (sweep-opts iteration (await (node-grant opts)))))
+                  (pcps/await (async/op-of (run-parallel-sweeps model-task num-particles retained-traces
+                                                                (sweep-opts iteration (pcps/await (async/op-of (node-grant opts)))))))
                   (into all-samples samples))))))))
 
 (defn pgas-infer
@@ -293,12 +309,13 @@
   particle's future on the retained values. Improves mixing on state-space
   models; costs a forward re-run per particle per barrier.
 
-  Returns: Spin<EmpiricalMeasure> of every sweep's particles, each sweep
-  normalized to total weight one."
+  Returns: a CPS operation resolving the EmpiricalMeasure of every sweep's
+  particles, each sweep normalized to total weight one."
   [model-task num-particles num-iterations & [opts]]
   (check-options! opts particle-options)
   (if (on-savepoints? opts)
-    (on-savepoints (smc/pgas model-task num-particles num-iterations opts))
+    ;; through the inference's entry: its lifetime reaches every sweep
+    (with-frozen-caller opts #(on-savepoints (smc/pgas model-task num-particles num-iterations %)))
     (with-frozen-caller opts
       (fn [opts]
         (chains/pgibbs (particle-sweep model-task num-particles (assoc opts :ancestor-sampling? true))

@@ -13,19 +13,21 @@
   for small discrete models, and the reference other methods are checked
   against.
 
-    (infer/infer (model) {:method :enumerate})
+    (infer/infer model {:method :enumerate})
 
   A latent site with infinite or continuous support is refused
   (`::infinite-support`); `:max-branches` (default 100000) bounds the work."
-  (:require [org.replikativ.foerster.dist :as dist]
+  (:require [org.replikativ.foerster.runtime.async :as async]
+            [org.replikativ.foerster.runtime.lifetime :as lt]
+            [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.contract :as contract]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.runtime.trace :as itrace]
-            [org.replikativ.spindel.effects.savepoint :as sp]
-            [org.replikativ.spindel.engine.context :as ctx]
-            [org.replikativ.spindel.engine.protocols :as rtp]
+            [org.replikativ.foerster.tracked :as tracked]
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.core :as spindel]
             [org.replikativ.spindel.trace :as trace]))
 
 (defn- forks
@@ -38,7 +40,7 @@
             remaining (atom k)
             failed? (atom false)]
         (dotimes [i k]
-          ((sp/fork s)
+          ((async/now sp/fork! s)
            (fn [child]
              (aset out i child)
              (when (zero? (swap! remaining dec)) (resolve (vec out))))
@@ -46,12 +48,11 @@
 
 (defn- branches
   "`k` savepoints continuing `s`, one per value: `s` itself and k−1 forks,
-  or with `copy?` k copies of `s` that consume it (`effects.savepoint/copy`,
-  each with an even share of its world's budget), as SMC makes particles in
-  canonical worlds."
+  or with `copy?` k copies of `s` that consume it, using
+  `org.replikativ.spindel.savepoint/copy!` as canonical JVM SMC does."
   [s k copy?]
   (if copy?
-    (sp/copy s k {:split? true})
+    (async/now sp/copy! s k)
     (fn [resolve reject]
       ((forks s (dec k)) #(resolve (into [s] %)) reject))))
 
@@ -60,7 +61,7 @@
        (not (:observed? (:savepoint/payload s)))))
 
 (defn enumerate
-  "Exact enumeration of `model` (a spin), see the namespace. Options:
+  "Exact enumeration of `model` (a function creating a task), see the namespace. Options:
 
     :max-branches  bound on the branches made (default 100000)
     :policy        a `foerster.runtime.trace/policy`, the caller's: it decides every
@@ -81,9 +82,9 @@
                    (`foerster.core`), as `smc/smc` takes them
 
   Resolves an EmpiricalMeasure of `Sample`s, one per complete branch."
-  [model & [{:keys [max-branches policy executor seed root scope copy?] :or {max-branches 100000}}]]
+  [model & [{:keys [max-branches policy executor seed root scope copy?] :or {max-branches 100000} :as opts}]]
   (fn [resolve reject]
-    (let [[resolve reject] (sp/in-callers-world resolve reject)
+    (let [[resolve reject] [resolve reject]
           policy (or policy (itrace/policy))
           options (if (contains? (meta policy) :org.replikativ.foerster.runtime.trace/options)
                     (itrace/policy-options policy)
@@ -94,14 +95,11 @@
               ;; the result would be a sample, not an exact sum
               (throw (ex-info "Enumeration sums the posterior: not with a predictive policy (:simulate-observed?)"
                               {:type ::predictive-policy})))
-          root (cond root root
-                     executor (ctx/create-execution-context :executor executor)
-                     :else (ctx/create-execution-context))
-          session (sp/open! root (cond-> {:purpose :enumerate
-                                          :seed (or seed (random/fresh-seed))
-                                          :fork-opts {:systems :none}
-                                          :retain-released? false}
-                                   scope (assoc :scope scope)))
+          owned-root? (nil? root)
+          seed (or seed (random/fresh-seed))
+          root (or root (lt/world opts (when executor {:executor executor})))
+          session (lt/open-session! root owned-root? {:seed seed})
+          close (lt/close-session-op session (when owned-root? root))
           ;; branches alive (forked, not ended), branches made, finished outcomes
           state (atom {:alive 1 :made 1 :done [] :finished? false})
           ;; in the caller's scope (canonical worlds) the outcome comes first:
@@ -109,8 +107,8 @@
           finish! (fn [callback value]
                     (when-not (:finished? (first (swap-vals! state assoc :finished? true)))
                       (if scope
-                        (do (callback value) ((sp/close! session) (fn [_]) (fn [_])))
-                        ((sp/close! session) (fn [_] (callback value)) (fn [_] (callback value))))))
+                        (do (callback value) (close (fn [_]) (fn [_])))
+                        (close (fn [_] (callback value)) (fn [_] (callback value))))))
           fail! #(finish! reject %)
           ended! (fn []
                    (let [{:keys [alive done]} (swap! state update :alive dec)]
@@ -127,11 +125,11 @@
           ;; it is dropped before it runs on (where it might build a law that
           ;; is only invalid where it is impossible)
           continue! (fn [s value]
-                      (if (= ##-Inf (or (rtp/get-state (:savepoint/world s) [:inference :log-weight]) 0.0))
-                        (do (sp/abandon s)
+                      (if (= ##-Inf (or (spindel/get-in-world (:savepoint/world s) [:inference :log-weight]) 0.0))
+                        (do (sp/abandon! s)
                             (sp/release-world! session (:savepoint/world s))
                             (ended!))
-                        (sp/resume s value)))
+                        (sp/resume! s value)))
           decide! (fn [s p]
                     (let [decision (p s nil)]
                       (trace/record! (:savepoint/world s) s decision nil)
@@ -176,8 +174,12 @@
                           ;; refused before the model starts
                           (= smc/start-site (:savepoint/site s))
                           (if copy?
-                            ((branches s 1 true) (fn [[child]] (sp/resume child nil)) fail!)
-                            (sp/resume s nil))
+                            ((branches s 1 true) (fn [[child]] (sp/resume! child nil)) fail!)
+                            (sp/resume! s nil))
+                          ;; a tracked region's sites are decided inside its
+                          ;; computations, never branched on here
+                          (= tracked/tracked-site (:savepoint/site s)) (fail! (tracked/no-controller-ex))
+
                           (latent-site? s) (latent! s)
                           :else (let [{:keys [value]} (decide! s policy)] (continue! s value)))
                         (catch #?(:clj Throwable :cljs :default) e (fail! e))))]
@@ -187,12 +189,13 @@
          {sp/any-site run-site!
           sp/result-site
           (fn [{world :savepoint/world result :savepoint/payload}]
-            (let [w (or (rtp/get-state world [:inference :log-weight]) 0.0)]
+            (let [w (or (spindel/get-in-world world [:inference :log-weight]) 0.0)]
               (when (> w ##-Inf)
                 (swap! state update :done conj [(smc/sample-of world result) w]))
               (sp/release-world! session world)
               (ended!)))
           sp/error-site (fn [{error :savepoint/payload}] (fail! error))
-          sp/abandoned-site (fn [_] nil)})
+          ;; given back by its owner: the inference was cancelled
+          sp/abandoned-site (fn [e] (when (lt/released-end? e) (fail! (:savepoint/payload e))))})
         (sp/start! session model)
         (catch #?(:clj Throwable :cljs :default) e (fail! e))))))

@@ -16,14 +16,13 @@ copies of that state without committing their speculative writes to the caller.
 Foerster follows [Anglican](https://github.com/probprog/anglican)'s tradition
 of interpreting `sample` and `observe` checkpoints. Spindel and Partial-CPS
 supply explicit suspension scopes, rather than a separate modeling language.
-Native Clojure control flow works inside a `spin`; effectful helpers return
-their own spins and callers explicitly await them. Fork isolation covers
-managed runtime state and registered forkable systems, not arbitrary host
-mutation or external I/O.
+Native Clojure control flow works inside a `task`; effectful helpers return
+their own tasks and callers explicitly await them. In this release,
+forked inference isolates only Spindel-managed state.
 
 ## What it does
 
-A probabilistic program is a Spindel `spin` with `sample`, `observe` and
+A probabilistic program is a Spindel `task` with `sample`, `observe` and
 `factor` sites. Inference interprets these sites as savepoints: points where
 execution can be scored, resumed or forked. Numerical methods additionally
 require explicit block densities and, for gradient methods, gradients.
@@ -31,25 +30,29 @@ require explicit block densities and, for gradient methods, gradients.
 ```clojure
 (require '[org.replikativ.foerster.core :as infer :refer [sample observe factor]]
          '[org.replikativ.foerster.dist :as dist]
-         '[org.replikativ.spindel.core :as sp :refer [spin]])
-
-;; programs run in a spindel world (an execution context)
-(def world (sp/create-execution-context))
+         '[org.replikativ.spindel.core :as sp :refer [task]])
 
 (defn model []
-  (spin
+  (task
    (let [mu (sample (dist/normal 0.0 1.0) :id :mu)]
      (observe (dist/normal mu 1.0) 1.0 :id :y)
      mu)))
 
-;; inference returns a spin; at the REPL, deref it
-(def posterior (sp/with-context world @(infer/infer (model) {:method :smc :particles 1000})))
+;; programs run in a spindel world; the host owns it and joins its release
+(def world (sp/world))
+
+;; inference returns a task; at the REPL, read its value
+(def posterior
+  (sp/with-world world
+    (sp/value (infer/infer model {:method :smc :particles 1000}))))
 
 (:mean (infer/query posterior identity))   ; ≈ 0.5, the posterior is N(0.5, 0.707²)
+
+(sp/release-world! world)
+(sp/await-complete world 10000 false)
 ```
 
-Inside another spin, `await` it instead of dereferencing
-(`org.replikativ.spindel.effects.await`).
+Inside another task, `await` it instead (`org.replikativ.spindel.core/await`).
 
 ## Where to start
 
@@ -58,7 +61,8 @@ Inside another spin, `await` it instead of dereferencing
 - **Inference inside an application:** [the queue example](notebooks/foerster/queue.clj)
   reuses a scheduler, conditions on completion reports and checks that the
   live queue stays unchanged. [Models in Worlds](notebooks/foerster/worlds.clj)
-  adds attached systems and resource rules.
+  shows isolation of a Spindel-managed atom across host forks and how to
+  shut down the worlds.
 - **Programmable inference:** [population programs](doc/inference-programs.org)
   compose weighting, resampling, Markov moves and transport;
   [trace programming](notebooks/foerster/programmable.clj) covers custom proposals.
@@ -90,8 +94,8 @@ for posterior diagnostics and validation; a successful run alone is not a fit ch
 
 - **Tutorials** — runnable notebooks, rendered at
   [replikativ.github.io/foerster](https://replikativ.github.io/foerster/):
-  getting started, choosing an algorithm, every inference method with its
-  papers, models in worlds, blocks and HMC,
+  getting started, choosing an algorithm, a survey of inference methods
+  and their papers, models in worlds, blocks and HMC,
   streaming SMC, trace programming, interventions and counterfactuals,
   steering a process, a gallery of classic models, models from the PyMC
   gallery, and marketing mix modeling — each checked against an exact
@@ -109,7 +113,7 @@ for posterior diagnostics and validation; a successful run alone is not a fit ch
   :particles 1000})`
 - **[programmable populations](doc/inference-programs.org)**: scoped initialization,
   target advancement, resampling, invariant moves and scored transport over traces or numerical
-  values, composed using ordinary `spin` control flow
+  values, composed using ordinary `task` control flow
 - **exact enumeration** of finite discrete models over forked worlds
 - **SMC** and streaming SMC, importance sampling, tempered SMC (also
   waste-free, and on numerical blocks), resample-move and SMCP3;
@@ -142,31 +146,32 @@ for posterior diagnostics and validation; a successful run alone is not a fit ch
   program computes, weighted by log p − log q
 - **counterfactuals** and interventions (Pearl's `do`), selectors over sites
 - a Gen-style generative function interface
-- **reproducible runs** from a `:seed`, for particles and chains alike, the
-  same draws on the JVM and in JavaScript
+- **seeded inference**, with a portable random generator. Arrival-batched
+  SMC and the cascade can vary with parallel scheduling.
 - **sandboxed use** (`foerster.sandbox`): namespaces for an interpreter
   sandbox such as dvergr's agent sandbox, with plain-data results, work
   limits, per-session seeds and background jobs
 
 ## Worlds
 
-Pure models run in fresh worlds (`:world-policy :fresh`, the default). The
-methods also run in **canonical forks** of the caller's world
-(`:world-policy :fork`), for models that read or change the systems of the
-world they run in (databases, repositories, a business book). Every driver
-but SMC² does; methods that run several times (Markov chains, tempering,
-PMMH, inference programs) fork one frozen fork of the caller:
+Pure models run in fresh worlds (`:world-policy :fresh`, the default). Methods listed in the [worlds guide](doc/worlds.md#inference-in-forks)
+also support **canonical forks** (`:world-policy :fork`) for models that
+use the caller's managed state. Repeated runs fork from a single frozen
+snapshot of that world:
 
-- every particle starts from a frozen copy of the caller's managed state
-  and runs the whole model; writes to forkable managed systems stay local.
-  Ordinary Clojure atoms and arbitrary external I/O are outside this boundary;
-- on the JVM particles are *copies* of worlds: systems that must not be
-  duplicated (live handles, unsettleable linear state) are refused before the
-  model runs, and with a resource authority particles split the inference's
-  budget instead of multiplying it (in ClojureScript particles are forks,
-  without these checks);
-- however inference ends, every world is discarded before the result is
-  delivered, and the posterior keeps each particle's world descriptor.
+- every particle starts from a frozen copy of the caller's Spindel-managed
+  state and runs the whole model. Writes to that state stay in the particle's
+  world. Registered systems, ordinary Clojure atoms and external I/O are
+  outside forked inference's isolation boundary.
+- host forks inherit the source world's executor and reject `:world-opts`
+  keys, including `:systems`, `:rights` and `:snapshots`. The `:executor`
+  option configures fresh JVM roots.
+- on the JVM canonical SMC uses consuming savepoint copies.
+  A live publication must be armed and its run must hold no other resource.
+  ClojureScript uses savepoint forks. Resource-authority grants and budget
+  splitting are unavailable in this release.
+- inference discards its worlds before delivering the result. The posterior
+  exposes settled values and traces.
 
 See [the worlds guide](doc/worlds.md).
 
@@ -174,7 +179,8 @@ See [the worlds guide](doc/worlds.md).
 
 A block is a group of latents sampled at one site, with a log density and its
 gradient. HMC moves blocks jointly. [foerster-raster] compiles block densities
-with raster (JVM, WASM, GPU) and reverse-mode AD.
+with raster (JVM, WASM, GPU) and reverse-mode AD. The published adapter
+0.1.14 and its linked HMC example use the Foerster 0.1 API.
 
 ## Platforms
 

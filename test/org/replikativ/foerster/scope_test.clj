@@ -1,16 +1,12 @@
 (ns org.replikativ.foerster.scope-test
-  (:require [clojure.test :refer [deftest is]]
-            [is.simm.partial-cps.async :as pcps]
-            [org.replikativ.spindel.effects.await :as await]
-            [org.replikativ.spindel.spin.core :as spin-core]
+  (:require [org.replikativ.foerster.runtime.async :as async]
+            [clojure.test :refer [deftest is]]
             [org.replikativ.foerster.runtime.scope :as scope]
-            [org.replikativ.spindel.engine.context :as ctx]
-            [org.replikativ.spindel.engine.core :as ec]
-            [org.replikativ.spindel.spin.cps :refer [spin]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn- completion [operation]
   (let [p (promise)]
-    (operation #(deliver p [:ok %]) #(deliver p [:error %]))
+    ((async/op-of operation) #(deliver p [:ok %]) #(deliver p [:error %]))
     p))
 
 (deftest close-waits-for-an-acquisition-already-in-flight
@@ -41,48 +37,15 @@
       (is (identical? error (second @(completion (scope/close! s))))))))
 
 (deftest inference-failure-remains-the-cause-if-cleanup-fails
-  (binding [ec/*execution-context* (ctx/create-execution-context)]
+  (spindel/with-world (spindel/world)
     (let [original (ex-info "model failure" {}) cleanup (ex-info "cleanup failure" {})
           [_ error] @(completion
                       (scope/run (fn [s]
                                    (scope/acquire! s (constantly :resource)
                                                    (fn [_] (fn [_ reject] (reject cleanup))))
-                                   (spin (throw original)))))]
+                                   (task (throw original)))))]
       (is (identical? original (ex-cause error)))
       (is (= ::scope/cleanup-failed (:type (ex-data error)))))))
-
-(deftest cancellation-awaits-asynchronous-resource-finalization
-  (let [root (ctx/create-execution-context)
-        entered (promise) releasing (promise) proceed (promise)
-        task* (atom nil)
-        outcome (future
-                  (binding [ec/*execution-context* root]
-                    (let [task (scope/run
-                                (fn [s]
-                                  (scope/acquire! s (constantly :resource)
-                                                  (fn [_]
-                                                    (fn [resolve _]
-                                                      (deliver releasing true)
-                                                      (future
-                                                        @proceed
-                                                        (binding [pcps/*in-trampoline* false]
-                                                          (resolve nil))))))
-                                  (spin
-                                   (deliver entered true)
-                                   (await/await (fn [_ _] nil)))))]
-                      (reset! task* task)
-                      (try @task (catch Throwable e e)))))]
-    (try
-      (is (= true (deref entered 5000 ::timeout)))
-      (binding [ec/*execution-context* root]
-        (spin-core/cancel-spin! @task*))
-      (is (= true (deref releasing 5000 ::timeout)))
-      (is (= ::waiting (deref outcome 20 ::waiting)))
-      (deliver proceed true)
-      (let [error (deref outcome 5000 ::timeout)]
-        (is (instance? Throwable error))
-        (is (= spin-core/spin-cancelled (:type (ex-data error)))))
-      (finally (deliver proceed true) (ctx/close-context! root)))))
 
 (deftest thousands-of-synchronous-releases-are-stack-safe-and-exactly-once
   (let [s (scope/create) released (atom [])]

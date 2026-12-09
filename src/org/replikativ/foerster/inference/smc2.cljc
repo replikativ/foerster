@@ -22,6 +22,7 @@
   simulation of the program (`foerster.runtime.gfi/simulate`). Correlated PMMH, which
   needs SMC driven by explicit noise, is not provided."
   (:require [org.replikativ.foerster.runtime.execution :as execution]
+            [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.foerster.runtime.scope :as scope]
             [org.replikativ.foerster.runtime.cursor :as cursor]
             [org.replikativ.foerster.weights :as weights]
@@ -33,8 +34,8 @@
             [org.replikativ.foerster.contract :as contract]
             [org.replikativ.foerster.proposal :as proposal]
             [org.replikativ.foerster.dist :as dist]
-            [org.replikativ.spindel.effects.savepoint :as sp]
-            [org.replikativ.spindel.engine.protocols :as rtp]))
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.core :as spindel]))
 
 (defn- then [operation f]
   (fn [resolve reject]
@@ -45,7 +46,7 @@
 (defn- prior-draw
   "θ from the program's own prior: a simulation's values at `params`."
   [model params opts & [parameter-prefix?]]
-  (then (gfi/simulate model (select-keys opts [:executor :inference-scope :canonical-source :world-opts]))
+  (then (gfi/simulate model (select-keys opts [:executor :inference-scope :canonical-source :world-opts ::lt/lifetime]))
         (fn [t resolve reject]
           (let [choices (itrace/choices t)
                 missing (remove #(contains? choices %) params)
@@ -88,7 +89,7 @@
     (fn [savepoint old-entry]
       (when (and (= itrace/choose-site (:savepoint/site savepoint))
                  (not (contains? params (:savepoint/address savepoint))))
-        (let [entries (:trace/entries (rtp/get-state (:savepoint/world savepoint) [:savepoint/trace]))
+        (let [entries (:trace/entries (spindel/get-in-world (:savepoint/world savepoint) [:savepoint/trace]))
               missing (remove #(= itrace/choose-site (:site (get entries %))) params)]
           (when (seq missing)
             (throw (ex-info "SMC² parameters must precede every inner sample site"
@@ -173,7 +174,7 @@
 
 (defn pmmh
   "Particle marginal Metropolis-Hastings over the parameter sites of `model`
-  (a spin): `iterations` proposals, each scored by an SMC of `n` particles
+  (a function creating a task): `iterations` proposals, each scored by an SMC of `n` particles
   over the program's other sites. Options:
 
     :params   the parameter addresses (required)
@@ -192,11 +193,11 @@
     :filter   (fn [model n smc-opts]) -> the CPS operation of one
               iteration's SMC (default `foerster.inference.smc/smc`); with
               `:canonical-source` (a frozen fork of the caller's world,
-              `foerster.runtime.canonical`) and `:world-opts`, the initial θ is
-              drawn in a fork of it: `foerster.core/infer` passes both for
-              `:world-policy :fork`, the filter running each iteration in
-              canonical worlds forked from that source
-    and SMC options (`:resample-threshold`, `:resampling`, `:executor` …)
+              `foerster.runtime.canonical`), the initial θ is drawn in a fork
+              of it. Under `:world-policy :fork`, `foerster.core/infer` passes
+              this snapshot of Spindel-managed state to the filter for each
+              iteration. Fork overrides are refused.
+    and SMC options (`:resample-threshold`, `:resampling`, `:executor` for fresh JVM roots …)
 
   Resolves an EmpiricalMeasure, equally weighted, of one particle per kept
   iteration drawn from that iteration's SMC: its value the program's, its
@@ -276,7 +277,7 @@
 ;; =============================================================================
 
 (defn smc2
-  "SMC² over the parameter sites of `model` (a spin whose data arrive at
+  "SMC² over the parameter sites of `model` (a function creating a task whose data arrive at
   stream sites, as for `foerster.inference.smc/stream`). Options:
 
     :params      the parameter addresses (required); all must be sampled

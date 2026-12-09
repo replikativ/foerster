@@ -3,18 +3,19 @@
 A translation of concepts, and for each system what foerster does not have
 yet. Throughout, `infer` is `org.replikativ.foerster.core`, `m`
 `foerster.measure`, `diagnostics` `foerster.diagnostics`, and a model is a
-function returning a spindel `spin` ([language](language.md)).
+function returning a spindel `task` ([language](language.md)).
 
 Three differences hold for all of them:
 
 - **A model is a program run, not a graph.** Sites are named with `:id` and
   reached by ordinary control flow. There is no vectorized `~` over arrays:
   observations are sites in a `doseq` or `loop`/`recur` (`:id [:y i]`).
-  Effectful callbacks need their own `spin` scopes and explicit consumption
-  ([the rules](language.md#the-rules-of-the-spin-macro)).
-- **Inference returns a spin resolving an empirical measure** — weighted
+  Effectful callbacks need their own `task` scopes and explicit consumption
+  ([the rules](language.md#the-rules-of-the-task-macro)).
+- **Inference returns a task resolving an empirical measure** — weighted
   particles, each with its value and trace ([posteriors](posteriors.md)).
-  At the REPL deref it inside `sp/with-context`; inside a spin `await` it.
+  At the REPL read its value (`spindel.core/value`) with a world you own
+  bound; inside a task `await` it.
 - **No gradients are derived from the model.** HMC runs on *block* sites
   whose log density and gradient you supply (or compile with
   [foerster-raster](https://github.com/replikativ/foerster-raster));
@@ -57,14 +58,14 @@ Not in foerster yet:
 
 | PyMC | foerster |
 |---|---|
-| `with pm.Model():` | `(defn model [data] (spin …))` |
+| `with pm.Model():` | `(defn model [data] (task …))` |
 | `pm.Normal("mu", 0, 1)` | `(sample (dist/normal 0.0 1.0) :id :mu)` |
 | `pm.Normal("y", mu, sigma, observed=y)` | `(observe (dist/normal mu sigma) y :id :y)`, one per datum |
 | `pm.Potential("p", lp)` | `(factor lp)` |
 | `pm.Deterministic("d", x)` | `(deterministic x :id :d)` |
 | `pm.sample(chains=4)` | `(infer/infer model {:method :rmh :chains 4 …})` |
 | `pm.sample_smc()` | `{:method :tempered}` — also tempered SMC; or `{:method :smc}` in program order |
-| `pm.sample_prior_predictive()` | `(gfi/run-policy model (trace/policy {:simulate-observed? true}))` ([workflow](workflow.md#1-simulate-from-the-prior)) |
+| `pm.sample_prior_predictive()` | `(gfi/run-policy model (trace/policy {:simulate-observed? true}))` on a guide-free model ([workflow](workflow.md#1-simulate-from-the-prior)) |
 | `pm.sample_posterior_predictive(idata)` | `(infer/predictive model measure n)` |
 | `az.summary`, `az.rhat`, `az.ess` | `diagnostics/summary`, `rhat`, `ess-bulk`, `ess-tail`, `mcse` |
 | `az.loo`, `az.waic`, `az.compare` | `diagnostics/loo`, `waic`, `compare` |
@@ -72,15 +73,17 @@ Not in foerster yet:
 | `pm.do(model, {"x": 1})` | `{:policy (trace/policy {:interventions {:x {:do 1}}})}` on a particle method |
 
 Not in foerster yet: automatic gradients (NUTS runs on blocks with a
-supplied or raster-compiled gradient), simplex and other matrix transforms, ADVI with reparameterization gradients, Gaussian-process and
+supplied or raster-compiled gradient), matrix transforms such as correlation
+matrices, ADVI with reparameterization gradients, Gaussian-process and
 other random-process building blocks, and vectorized distributions over
-arrays.
+arrays. Blocks support positive, lower-bound, upper-bound, interval, ordered
+and simplex transforms.
 
 ## Turing
 
 | Turing | foerster |
 |---|---|
-| `@model function f(y) … end` | `(defn f [y] (spin …))` |
+| `@model function f(y) … end` | `(defn f [y] (task …))` |
 | `mu ~ Normal(0, 1)` | `(sample (dist/normal 0.0 1.0) :id :mu)` |
 | `y ~ Normal(mu, 1)` with `y` an argument | `(observe (dist/normal mu 1.0) y :id :y)` |
 | `@addlogprob! lp` | `(factor lp)` |
@@ -96,9 +99,11 @@ arrays.
 | `maximum_a_posteriori(m)` | `optimize/map-estimate` on a block site |
 
 Not in foerster yet: automatic differentiation of the model (NUTS runs on
-blocks), Bijectors beyond log and interval transforms, particle Gibbs as a component of a Gibbs sampler
+blocks), Turing's full range of Bijectors, and particle Gibbs as a component
+of a Gibbs sampler
 (`k/cycle` and `k/mixture` compose Markov-chain kernels only: MH, block
-Gibbs and HMC). Conditioning from
+Gibbs and HMC). Blocks support positive, lower-bound, upper-bound, interval,
+ordered and simplex transforms. Conditioning from
 outside (`|`) works for the particle methods and the generative function
 interface; the Markov-chain methods take no `:policy`, so write the
 observation into the model.
@@ -106,21 +111,22 @@ observation into the model.
 ## Gen
 
 foerster implements Gen's generative function interface over its traces
-(`foerster.runtime.gfi`). Each operation is a CPS operation: `await` it in a spin.
+(`foerster.runtime.gfi`). Each operation is a CPS operation: `await-op` it in a task
+(`async/as-task` at the REPL; see [language](language.md)).
 
 | Gen | foerster |
 |---|---|
-| `@gen function f() … end` | `(defn f [] (spin …))` |
+| `@gen function f() … end` | `(defn f [] (task …))` |
 | `{:x} ~ normal(0, 1)` | `(sample (dist/normal 0.0 1.0) :id :x)` |
-| `{:x => i => :y} ~ …` | `:id [:x i :y]`, or `with-scope` ([addresses](language.md#addresses)) |
-| `{:sub} ~ g()` | `(await (g))` inside `with-scope [:sub]` |
+| `{:x => i => :y} ~ …` | `:id [:x i :y]`, or `with-path` ([addresses](language.md#addresses)) |
+| `{:sub} ~ g()` | `(await (g))` inside `with-path [:sub]` |
 | `choicemap((:x, 1.0))` | a map `{:x 1.0}` |
-| `simulate(f, args)` | `(gfi/simulate (f))` |
-| `generate(f, args, constraints)` | `(gfi/generate (f) constraints)` → `{:trace :weight}` |
-| `assess(f, args, choices)` | `(gfi/assess (f) choices)` |
+| `simulate(f, args)` | `(gfi/simulate #(f args))` |
+| `generate(f, args, constraints)` | `(gfi/generate #(f args) constraints)` → `{:trace :weight}` |
+| `assess(f, args, choices)` | `(gfi/assess #(f args) choices)` |
 | `update(tr, args, argdiffs, constraints)` | `(gfi/update tr constraints)` → `{:trace :weight :discard}` |
 | `regenerate(tr, args, argdiffs, sel)` | `(gfi/regenerate tr selection)` |
-| `select(:x)` | `#{:x}`, or a spindel selector (`select/id`, `select/path`, `select/prefix`) |
+| `select(:x)` | `#{:x}`, or an `org.replikativ.foerster.select` selector (`select/id`, `select/path`, `select/prefix`) |
 | `mh(tr, sel)` | `(gfi/mh tr selection)` → `{:trace :accepted?}` |
 | `mh(tr, proposal, args, involution)` | `(involutive/step tr {:propose :log-q :involution})` |
 | `get_choices`, `get_retval`, `get_score` | `trace/choices`, `(:trace/result t)`, `trace/log-joint` |
@@ -133,7 +139,7 @@ Traces hold worlds: give them back with `gfi/close!`, and after `update` or
 Not in foerster yet:
 
 - **Arguments and argdiffs.** A model's arguments are closed over when its
-  spin is built; `update` and `regenerate` cannot change them, and there
+  task is built; `update` and `regenerate` cannot change them, and there
   are no argdiffs for incremental re-execution.
 - **Gen's combinators** (`Map`, `Unfold`, `Recurse`, `Switch`) and static
   modeling language. Foerster instead supports conservative keyed-region
@@ -158,13 +164,13 @@ algorithms.
 
 | Anglican | foerster |
 |---|---|
-| `(defquery q [data] …)` | `(defn q [data] (spin …))` |
-| `(defm f [x] …)` | `(defn f [x] (spin …))`, called with `(await (f x))` |
+| `(defquery q [data] …)` | `(defn q [data] (task …))` |
+| `(defm f [x] …)` | `(defn f [x] (task …))`, called with `(await (f x))` |
 | `(sample (normal 0 1))` | `(sample (dist/normal 0.0 1.0) :id :mu)` — name sites you will read |
 | `(observe (normal mu 1) y)` | `(observe (dist/normal mu 1.0) y)` |
 | `(predict :mu mu)` | the program's return value, or `(deterministic mu :id :mu)` |
 | `(store …)`, `(retrieve …)` | state in the particle's world (spindel atoms and signals fork with it) |
-| `(doquery :smc q [data] :number-of-particles 1000)` | `(infer/infer (q data) {:method :smc :particles 1000})` |
+| `(doquery :smc q [data] :number-of-particles 1000)` | `(infer/infer #(q data) {:method :smc :particles 1000})` |
 | `:importance`, `:smc`, `:pimh`, `:pgibbs`, `:pgas`, `:ipmcmc`, `:bbvi` | the same keywords for `infer/infer` |
 | `:lmh` | `{:method :mh}` |
 | `:pcascade` | `(cascade/cascade model n opts)` |
@@ -181,7 +187,7 @@ Not in foerster yet:
   on them by hand). Nested inference is `infer/conditional`.
 - Higher-order functions with sites inside them. Anglican transformed
   `map` and `reduce` inside a query; in foerster an `observe` inside a
-  closure passed to `map` needs its own `spin` and explicit awaiting.
+  closure passed to `map` needs its own `task` and explicit awaiting.
   Native `doseq` supports sequential effects within the enclosing scope.
 - `:almh` (adaptive site choice), and an anytime lazy stream of samples.
 
@@ -189,12 +195,12 @@ Not in foerster yet:
 
 | WebPPL | foerster |
 |---|---|
-| `var model = function() { … }` | `(defn model [] (spin …))` |
+| `var model = function() { … }` | `(defn model [] (task …))` |
 | `sample(Gaussian({mu: 0, sigma: 1}))` | `(sample (dist/normal 0.0 1.0) :id :mu)` |
 | `observe(Gaussian({mu, sigma: 1}), y)` | `(observe (dist/normal mu 1.0) y)` |
 | `factor(s)` | `(factor s)` |
 | `condition(b)` | `(factor (if b 0.0 ##-Inf))` |
-| `Infer({method: 'SMC', particles: 1000, model})` | `(infer/infer (model) {:method :smc :particles 1000})` |
+| `Infer({method: 'SMC', particles: 1000, model})` | `(infer/infer model {:method :smc :particles 1000})` |
 | `Infer({method: 'MCMC', kernel: 'MH'})` | `{:method :mh}` |
 | `Infer({method: 'forward'})` | `gfi/simulate`, or `{:method :importance}` on a model without data |
 | `expectation(d, f)` | `(:mean (infer/query measure f))` |

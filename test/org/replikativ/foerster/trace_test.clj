@@ -1,35 +1,36 @@
 (ns org.replikativ.foerster.trace-test
   "The inference layer over savepoint traces, through its own API."
-  (:require [clojure.test :refer [deftest is testing]]
-            [org.replikativ.spindel.effects.savepoint :as sp]
+  (:require [is.simm.partial-cps.async :as pcps]
+            [org.replikativ.foerster.runtime.async :as async]
+            [clojure.test :refer [deftest is testing]]
+            [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.spindel.trace :as trace]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.effects :refer [sample observe factor]]
-            [org.replikativ.spindel.engine.context :as context]
-            [org.replikativ.spindel.engine.core :as ec]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.foerster.dist :as dist]))
 
 (defn- await-cps [operation]
   (let [result (promise)]
-    (operation #(deliver result [:ok %]) #(deliver result [:error %]))
+    ((async/op-of operation) #(deliver result [:ok %]) #(deliver result [:error %]))
     (let [outcome (deref result 20000 ::timeout)]
       (when (= ::timeout outcome)
         (throw (ex-info "CPS operation timed out" {})))
       (if (= :ok (first outcome)) (second outcome) (throw (second outcome))))))
 
 (defmacro ^:private with-session [[root session] & body]
-  `(let [~root (context/create-execution-context)
-         ~session (sp/open! ~root {:seed (random/fresh-seed) :fork-opts {:systems :none} :retain-released? false})]
+  `(let [~root (spindel/world)
+         ~session (sp/open! ~root {:seed (random/fresh-seed)})]
      (try
        ~@body
        (finally
-         (await-cps (sp/close! ~session))
-         (context/close-context! ~root)))))
+         (await-cps (sp/close-op ~session))
+         (spindel/release-world! ~root)))))
 
 (defn- model []
-  (spin
+  (task
    (let [x (sample (dist/normal 0.0 1.0) :id :x)
          z (sample (dist/normal x 1.0) :id :z)]
      (observe (dist/normal z 1.0) 3.0 :id :y)
@@ -42,7 +43,7 @@
 (deftest assess-is-the-hand-computed-log-joint
   (with-session [root session]
     (let [t (await-cps (trace/run session
-                                  (binding [ec/*execution-context* root] (model))
+                                  model
                                   (itrace/policy {:constraints {:x 0.5 :z 2.0}})))
           expected (+ (log-normal 0.5 0.0 1.0)
                       (log-normal 2.0 0.5 1.0)
@@ -57,7 +58,7 @@
 (deftest forward-simulation-weighs-by-the-likelihood
   (with-session [root session]
     (let [t (await-cps (trace/run session
-                                  (binding [ec/*execution-context* root] (model))
+                                  model
                                   (itrace/policy)))
           [_ z] (:trace/result t)]
       (is (= [:x :z] (itrace/latent-addresses t)))
@@ -73,7 +74,7 @@
                 (with-session [root session]
                   (let [constraints {:z 3.0}
                         initial (await-cps (trace/run session
-                                                      (binding [ec/*execution-context* root] (model))
+                                                      model
                                                       (itrace/policy {:constraints constraints})))
                         {final :trace} (await-cps (itrace/mh-chain initial 60
                                                                    {:constraints constraints}))]
@@ -87,7 +88,7 @@
 (deftest a-block-moves-together
   (with-session [root session]
     (let [initial (await-cps (trace/run session
-                                        (binding [ec/*execution-context* root] (model))
+                                        model
                                         (itrace/policy)))
           both (fn [_ _] {:targets #{:x :z} :log-selection (constantly 0.0)})
           moved (atom nil)]
@@ -103,7 +104,7 @@
 (deftest a-malformed-proposal-is-an-error-not-a-null-pointer
   (with-session [root session]
     (let [initial (await-cps (trace/run session
-                                        (binding [ec/*execution-context* root] (model))
+                                        model
                                         (itrace/policy)))
           outcome (try (await-cps (itrace/mh-step initial {:propose (fn [_ _] {:value 1.0})}))
                        (catch Throwable error error))]
@@ -115,14 +116,52 @@
   ;; released from inside its own terminal handler).
   (with-session [root session]
     (let [initial (await-cps (trace/run session
-                                        (binding [ec/*execution-context* root] (model))
+                                        model
                                         (itrace/policy)))
           sites (count (:trace/order initial))
           {:keys [accepted]} (await-cps (itrace/mh-chain initial 150 nil))
-          handles #(count (:handles @(:scope session)))]
+          handles #(sp/live-world-count session)]
       (is (< 10 accepted 140) "both outcomes happened")
       (loop [tries 0]
         (when (and (< tries 100) (> (handles) (+ sites 2)))
           (Thread/sleep 20)
           (recur (inc tries))))
       (is (<= (handles) (+ sites 2)) (str (handles) " worlds for " sites " sites")))))
+
+(deftest a-run-ending-as-it-starts-settles-its-driver
+  ;; the session's root is released after the run's task was created and
+  ;; before its end is watched: the end is delivered as `sp/start!` watches
+  ;; it, synchronously, inside the driver's trampoline, at a site that
+  ;; returns nothing to it. The driver, a partial-cps block, must still
+  ;; continue (a cancelled tempered SMC never joined while the savepoint
+  ;; layer dropped that continuation; spindel#403). The program publishes
+  ;; no savepoint, so no handler on another thread settles the run first.
+  (let [root (spindel/world)
+        session (sp/open! root {:seed 1})
+        observe! spindel/observe!
+        armed (atom true)
+        result (promise)
+        driver (pcps/async
+                (let [outcome (try [:ok (pcps/await (itrace/run session #(task :done) (itrace/policy {})))]
+                                   (catch Throwable e [:error e]))]
+                  ;; the driver goes on into an operation of its own with
+                  ;; a loop (as a scope's release does): its `recur` is a
+                  ;; Thunk for the trampoline running it
+                  (pcps/await (pcps/async
+                               (loop [i 0]
+                                 (when (< i 2)
+                                   (pcps/await (fn [resolve _] (resolve nil)))
+                                   (recur (inc i))))))
+                  outcome))]
+    ;; the trace driver is spindel's own code: it calls the engine's observe!
+    (with-redefs-fn {#'engine/observe! (fn [h cb]
+                                         (when (compare-and-set! armed true false)
+                                           (spindel/release-world! root)
+                                           (loop [n 0] (when (and (not (spindel/released? root)) (< n 400))
+                                                         (Thread/sleep 5) (recur (inc n)))))
+                                         (observe! h cb))}
+      #(driver (fn [v] (deliver result v)) (fn [e] (deliver result [:rejected e]))))
+    (is (false? @armed) "the release was injected")
+    (let [[k e] (deref result 5000 [::timeout])]
+      (is (= :error k))
+      (is (= ::spindel/released (:type (ex-data e)))))))

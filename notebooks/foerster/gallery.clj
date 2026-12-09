@@ -11,27 +11,25 @@
 ;; computed as the notebook renders, with fixed seeds.
 
 (ns foerster.gallery
-  (:require [org.replikativ.foerster.core :as infer]
+  (:require [foerster.notebook :as notebook]
+            [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.diagnostics :as diagnostics]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [sample observe factor]]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.core :as sp]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
+            [org.replikativ.spindel.core :refer [task]]
             [scicloj.kindly.v4.kind :as kind]
             [scicloj.tableplot.v1.plotly :as plotly]
             [tablecloth.api :as tc]))
-
-(def world (sp/create-execution-context))
 
 (defn run
   "Run the inference `(make)` returns, seeded, and time it."
   [seed make]
   (random/set-seed! seed)
   (let [t0 (System/nanoTime)
-        measure (sp/with-context world @(make))]
+        measure (notebook/run! make)]
     {:measure measure
      :ms (long (/ (- (System/nanoTime) t0) 1e6))}))
 
@@ -62,15 +60,15 @@
 ;; under a uniform prior every count from 0 to 10 is equally likely.
 
 (defn pencils []
-  (spin
+  (task
    (let [p (sample (dist/beta 1.0 1.0) :id :p)]
      (observe (dist/binomial 10 p) 3 :id :defective)
      p)))
 
 (def pencil-runs
   (array-map
-   "importance sampling" (run 1 #(infer/infer (pencils) {:method :importance :particles 2000}))
-   "SMC" (run 1 #(infer/infer (pencils) {:method :smc :particles 2000}))))
+   "importance sampling" (run 1 #(infer/infer pencils {:method :importance :particles 2000}))
+   "SMC" (run 1 #(infer/infer pencils {:method :smc :particles 2000}))))
 
 (kind/table
  {:column-names ["" "mean" "sd" "log evidence" "ESS" "ms"]
@@ -96,7 +94,7 @@
 (def ys [1.2 2.6 5.3 6.9 9.4 10.6 13.4 15.1 16.8 19.5])
 
 (defn regression []
-  (spin
+  (task
    (let [a (sample (dist/normal 0.0 10.0) :id :intercept)
          b (sample (dist/normal 0.0 10.0) :id :slope)]
      (loop [i 0]
@@ -121,7 +119,7 @@
 ;; draw, 2000 moves each, the first 500 discarded:
 
 (def regression-run
-  (run 2 #(infer/infer (regression) {:method :rmh :iterations 2000 :burn 500 :chains 4 :step-size 0.4})))
+  (run 2 #(infer/infer regression {:method :rmh :iterations 2000 :burn 500 :chains 4 :step-size 0.4})))
 
 (kind/table
  {:column-names ["" "exact mean" "exact sd" "mean" "sd" "R-hat" "bulk ESS" "tail ESS"]
@@ -141,7 +139,7 @@
 
 (def replicates
   (do (random/set-seed! 3)
-      (sp/with-context world @(infer/predictive (regression) (:measure regression-run) 400))))
+      (notebook/run! #(infer/predictive regression (:measure regression-run) 400))))
 
 (kind/table
  {:column-names ["x" "y" "replicates: 5%" "50%" "95%" "fraction below y"]
@@ -162,7 +160,7 @@
 (def measurements [-27.020 3.570 8.191 9.898 9.603 9.945 10.056])
 
 (defn scientists []
-  (spin
+  (task
    (let [mu (sample (dist/normal 0.0 50.0) :id :mu)]
      (loop [i 0 sigmas []]
        (if (< i 7)
@@ -206,7 +204,7 @@
 (defn median [v] (nth (sort v) (quot (count v) 2)))
 
 (defn guided-scientists []
-  (spin
+  (task
    (let [mu (sample (dist/normal 0.0 50.0) :id :mu
                     :proposal (dist/student-t 3.0 (median measurements) 1.0))]
      (loop [i 0 sigmas []]
@@ -222,8 +220,8 @@
 
 (def scientist-runs
   (array-map
-   "SMC, prior" (run 4 #(infer/infer (scientists) {:method :smc :particles 2000}))
-   "importance, guided" (run 4 #(infer/infer (guided-scientists) {:method :importance :particles 2000}))))
+   "SMC, prior" (run 4 #(infer/infer scientists {:method :smc :particles 2000}))
+   "importance, guided" (run 4 #(infer/infer guided-scientists {:method :importance :particles 2000}))))
 
 (kind/table
  {:column-names (into ["" "E[μ]" "sd μ"] (concat (map #(str "E[σ" (inc %) "]") (range 7))
@@ -258,7 +256,7 @@
 (def points [-2.2 -1.7 -2.5 1.8 2.4 1.6])
 
 (defn mixture []
-  (spin
+  (task
    (let [mu1 (sample (dist/normal 0.0 3.0) :id :mu1)
          mu2 (sample (dist/normal 0.0 3.0) :id :mu2)]
      (loop [i 0]
@@ -299,8 +297,8 @@
 
 (def mixture-runs
   (array-map
-   "random-walk MH, 4 chains" (run 5 #(infer/infer (mixture) {:method :rmh :iterations 3000 :burn 500 :step-size 0.5}))
-   "SMC" (run 5 #(infer/infer (mixture) {:method :smc :particles 2000}))))
+   "random-walk MH, 4 chains" (run 5 #(infer/infer mixture {:method :rmh :iterations 3000 :burn 500 :step-size 0.5}))
+   "SMC" (run 5 #(infer/infer mixture {:method :smc :particles 2000}))))
 
 (defn mu1-lower [v] (if (< (:mu1 v) (:mu2 v)) 1.0 0.0))
 
@@ -357,7 +355,7 @@
 (defn- fib [n] (loop [a 0 b 1 k 0] (if (= k n) a (recur b (+ a b) (inc k)))))
 
 (defn branching []
-  (spin
+  (task
    (let [count-prior (dist/poisson 4)
          r (sample count-prior)
          l (if (< 4 r)
@@ -384,8 +382,8 @@
 
 (def branching-runs
   (array-map
-   "SMC" (run 6 #(infer/infer (branching) {:method :smc :particles 4000}))
-   "single-site MH, 4 chains" (run 6 #(infer/infer (branching) {:method :mh :iterations 2000 :burn 200}))))
+   "SMC" (run 6 #(infer/infer branching {:method :smc :particles 4000}))
+   "single-site MH, 4 chains" (run 6 #(infer/infer branching {:method :mh :iterations 2000 :burn 200}))))
 
 (kind/table
  {:column-names (into ["" "total variation"] (concat (map #(str "P(r = " % ")") (range 8)) ["ms"]))
@@ -440,7 +438,7 @@
   (reduce + (map-indexed (fn [t c] (dist/logpdf (dist/poisson (if (< t s) early late)) c)) disasters)))
 
 (defn coal []
-  (spin
+  (task
    (let [s (sample (dist/uniform-discrete 1 n-years) :id :switch)
          early (sample (dist/exponential 1.0) :id :early)
          late (sample (dist/exponential 1.0) :id :late)]
@@ -474,8 +472,8 @@
 
 (def coal-runs
   (array-map
-   "tempered SMC" (run 7 #(infer/infer (coal) {:method :tempered :particles 1000 :moves 3}))
-   "random-walk MH, 4 chains" (run 7 #(infer/infer (coal) {:method :rmh :iterations 3000 :burn 1000 :step-size 0.3}))))
+   "tempered SMC" (run 7 #(infer/infer coal {:method :tempered :particles 1000 :moves 3}))
+   "random-walk MH, 4 chains" (run 7 #(infer/infer coal {:method :rmh :iterations 3000 :burn 1000 :step-size 0.3}))))
 
 (defn year [s] (+ 1851 s))
 
@@ -546,7 +544,7 @@
 ;; The **centred** parameterisation samples θⱼ directly:
 
 (defn schools-centred []
-  (spin
+  (task
    (let [mu (sample (dist/normal 0.0 5.0) :id :mu)
          tau (sample (dist/half-cauchy 5.0) :id :tau)]
      (loop [j 0]
@@ -560,7 +558,7 @@
 ;; sets θⱼ = μ + τηⱼ — the same model:
 
 (defn schools-noncentred []
-  (spin
+  (task
    (let [mu (sample (dist/normal 0.0 5.0) :id :mu)
          tau (sample (dist/half-cauchy 5.0) :id :tau)]
      (loop [j 0]
@@ -596,8 +594,8 @@
 
 (def school-runs
   (array-map
-   "centred" (run 8 #(infer/infer (schools-centred) {:method :rmh :iterations 4000 :burn 1000 :step-size 2.0}))
-   "non-centred" (run 8 #(infer/infer (schools-noncentred) {:method :rmh :iterations 4000 :burn 1000 :step-size 2.0}))))
+   "centred" (run 8 #(infer/infer schools-centred {:method :rmh :iterations 4000 :burn 1000 :step-size 2.0}))
+   "non-centred" (run 8 #(infer/infer schools-noncentred {:method :rmh :iterations 4000 :burn 1000 :step-size 2.0}))))
 
 (def school-summaries
   (update-vals school-runs (fn [{:keys [measure]}]

@@ -4,20 +4,19 @@
   (:require [clojure.test :refer [deftest is testing]]
             [dvergr.agent.evaluation :as evaluation]
             [dvergr.agent.roster :as roster]
+            [dvergr.catalog.workspace :as ws]
             [dvergr.chat.agent :as chat-agent]
             [dvergr.discourse :as d]
             [dvergr.model.chat :as model-chat]
             [dvergr.model.providers :as providers]
             [dvergr.room.store :as store]
             [dvergr.room.store.memory :as memory]
+            [dvergr.runtime.ctx :as rctx]
             [dvergr.substrate.geschichte :as g]
             [muschel.fs :as fs]
-            [muschel.fs.geschichte :as gfs]
             [org.replikativ.foerster.posteriordb :as pdb]
             [org.replikativ.foerster.workflow.posterior :as wp]
-            [org.replikativ.spindel.engine.core :as ec]
-            [org.replikativ.spindel.yggdrasil :as ygg]
-            [yggdrasil.adapters.geschichte :as gy]))
+            [org.replikativ.spindel.core :as spindel]))
 
 (def ^:private posterior "eight_schools-eight_schools_noncentered")
 
@@ -79,10 +78,11 @@
 
 (defn- run-scripted
   "One evaluation of `posterior` whose candidate writes `draws` with one
-  clojure_eval call; the attempt receipt and the persisted evidence."
+  clojure_eval call; the attempt receipt and the persisted evidence. The
+  room owns its world, where its workspace is registered and committed."
   [draws]
-  (let [{:keys [conn close!]} (gfs/memory-repository! {:name "workflow-run"})
-        room (d/make-room {:id :workflow-posterior-run :store (memory/make)})
+  (let [room (d/make-room {:id :workflow-posterior-run :ctx (rctx/world) :store (memory/make)})
+        w (:ctx room)
         team (roster/make-agent (roster/make-roster)
                                 {:id :analyst :tools #{:clojure_eval}
                                  :model-policy {:provider :test :model "stub"}
@@ -93,33 +93,31 @@
                   "(spit " (pr-str wp/draws-path) " " (pr-str (pr-str draws)) ") "
                   "[(count stan) (count data)])")]
     (try
-      (binding [ec/*execution-context* (:ctx room)]
-        (ygg/register! (gy/create conn {:system-name "room-repo-workflow-test"}))
-        (with-redefs [providers/ensure-initialized! (constantly nil)
-                      chat-agent/messages->api-format (fn [messages _ _] messages)
-                      model-chat/chat
-                      (fn [messages _]
-                        (if (= 1 (swap! calls inc))
-                          {:content "" :tool-calls [{:id "infer" :name "clojure_eval" :input {:code code}}]
-                           :usage {:input-tokens 0 :output-tokens 0} :stop-reason :tool-use}
-                          (do (reset! seen (:message/content (last (filter #(= :tool-result (:message/role %)) messages))))
-                              {:content "Wrote the draws." :tool-calls nil
-                               :usage {:input-tokens 0 :output-tokens 0} :stop-reason :end-turn})))]
-          (let [done (promise)
-                computation (evaluation/evaluate room team :analyst (wp/definition posterior) (wp/evaluator posterior)
-                                                 {:world-setup (wp/world-setup posterior)})
-                _ (computation #(deliver done {:result %}) #(deliver done {:error %}))
-                outcome (deref done 120000 ::timeout)]
-            (when-let [error (:error outcome)] (throw error))
-            {:outcome outcome
-             :tool-result @seen
-             :receipt (get-in outcome [:result :attempt-receipt])
-             :persisted (first (store/-list-attempts (:store room) (:id room) {}))
-             :draws-left? (some? (fs/stat (g/filesystem) wp/draws-path))})))
+      ;; a committed workspace: a Run's world forks it at its snapshot
+      (ws/ensure-workspace! room)
+      (ws/seed! room {"/README.md" "The room of the workflow test."})
+      (with-redefs [providers/ensure-initialized! (constantly nil)
+                    chat-agent/messages->api-format (fn [messages _ _] messages)
+                    model-chat/chat
+                    (fn [messages _]
+                      (if (= 1 (swap! calls inc))
+                        {:content "" :tool-calls [{:id "infer" :name "clojure_eval" :input {:code code}}]
+                         :usage {:input-tokens 0 :output-tokens 0} :stop-reason :tool-use}
+                        (do (reset! seen (:message/content (last (filter #(= :tool-result (:message/role %)) messages))))
+                            {:content "Wrote the draws." :tool-calls nil
+                             :usage {:input-tokens 0 :output-tokens 0} :stop-reason :end-turn})))]
+        (let [result (spindel/with-world w
+                       (spindel/value (evaluation/evaluate room team :analyst (wp/definition posterior) (wp/evaluator posterior)
+                                                           {:world-setup (wp/world-setup posterior)})
+                                      120000 ::timeout))]
+          {:outcome result
+           :tool-result @seen
+           :receipt (:attempt-receipt result)
+           :persisted (first (store/-list-attempts (:store room) (:id room) {}))
+           :draws-left? (some? (fs/stat (g/filesystem (g/current-workspace w)) wp/draws-path))}))
       (finally
-        (evaluation/await-cleanups! room)
-        (d/close-room! room)
-        (close!)))))
+        (let [closed (d/close-room! room)]
+          (is (not= :stuck (:status closed)) (str "the room did not close: " (pr-str closed))))))))
 
 (deftest a-scripted-candidate-through-the-world-lifecycle
   (let [ref-draws (pdb/reference-draws posterior)]

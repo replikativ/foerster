@@ -10,7 +10,8 @@
 ;; Gaussian residuals for Normals and threshold noise for binary variables.
 
 (ns foerster.counterfactuals
-  (:require [org.replikativ.foerster.core :as infer]
+  (:require [foerster.notebook :as notebook]
+            [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.causal.counterfactual :as cf]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [sample]]
@@ -18,11 +19,9 @@
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.trace :as trace]
-            [org.replikativ.spindel.core :as sp]
-            [org.replikativ.spindel.select :as select]
-            [org.replikativ.spindel.spin.cps :refer [spin]]))
+            [org.replikativ.spindel.core :refer [task]]
+            [org.replikativ.foerster.select :as select]))
 
-(def world (sp/create-execution-context))
 (random/set-seed! 3)
 
 ;; ## A confounded model
@@ -31,15 +30,15 @@
 ;; Z ~ N(0, 1), X ~ N(Z, 1), Y ~ N(X + Z, 1).
 
 (defn scm []
-  (spin
+  (task
    (let [z (sample (dist/normal 0.0 1.0) :id :z)
          x (sample (dist/normal z 1.0) :id :x)
          y (sample (dist/normal (+ x z) 1.0) :id :y)]
      {:z z :x x :y y})))
 
 (defn expected-y [policy]
-  (:mean (infer/query (sp/with-context world
-                        @(infer/importance-sampling (scm) 4000 {:policy (trace/policy policy)}))
+  (:mean (infer/query (notebook/run!
+                       #(infer/importance-sampling scm 4000 {:policy (trace/policy policy)}))
                       :y)))
 
 ;; ## Seeing is not doing
@@ -86,15 +85,12 @@
 ;; 3. replays the model with the abducted noise (**prediction**).
 
 (def pairs
-  (let [p (promise)]
-    ((cf/counterfactual (sp/with-context world (scm))
-                        {:evidence {:x 1.0 :y 2.5}
-                         :interventions {:x {:do 2.0}}
-                         :particles 50})
-     #(deliver p %) #(deliver p %))
-    (deref p 60000 :timeout)))
+  (notebook/run! #(cf/counterfactual scm
+                                     {:evidence {:x 1.0 :y 2.5}
+                                      :interventions {:x {:do 2.0}}
+                                      :particles 50})))
 
-;; `counterfactual` takes the model spin, as `gfi` does — it runs it in a
+;; `counterfactual` takes the model function, as `gfi` does — it runs it in a
 ;; factual and a counterfactual world per particle — and returns a CPS
 ;; operation resolving factual/counterfactual pairs, one per particle, with
 ;; weights:
@@ -114,20 +110,17 @@
 ;; would Y have been false had X been false? — is 0.7.
 
 (defn binary []
-  (sp/with-context world
-    (spin
-     (let [x (sample (dist/flip 0.5) :id :x)
-           y (sample (dist/flip (if x 1.0 0.3)) :id :y)]
-       {:x x :y y}))))
+  (task
+   (let [x (sample (dist/flip 0.5) :id :x)
+         y (sample (dist/flip (if x 1.0 0.3)) :id :y)]
+     {:x x :y y})))
 
-(let [p (promise)]
-  ((cf/counterfactual (binary) {:evidence {:x true :y true}
-                                :interventions {:x {:do false}}
-                                :particles 1500})
-   #(deliver p %) #(deliver p %))
-  (let [pairs (deref p 60000 [])
-        ws (weights/normalize-log-weights (mapv :weight pairs))]
-    (reduce + (map (fn [pair w] (if (:y (:counterfactual pair)) 0.0 w)) pairs ws))))
+(let [pairs (notebook/run! #(cf/counterfactual binary
+                                             {:evidence {:x true :y true}
+                                              :interventions {:x {:do false}}
+                                              :particles 1500}))
+      ws (weights/normalize-log-weights (mapv :weight pairs))]
+  (reduce + (map (fn [pair w] (if (:y (:counterfactual pair)) 0.0 w)) pairs ws)))
 
 ;; A discrete site has many noise values for one outcome; abduction draws
 ;; one from its posterior. Which convention a discrete mechanism uses (here
@@ -149,21 +142,14 @@
 ;; mechanism is refused instead of silently weakening the coupling.
 
 (def factual-posterior
-  (sp/with-context world
-    @(infer/importance-sampling (scm) 25
-                                {:policy (trace/policy {:constraints {:x 1.0 :y 2.5}})})))
+  (notebook/run! #(infer/importance-sampling scm 25
+                                             {:policy (trace/policy {:constraints {:x 1.0 :y 2.5}})})))
 
 (def named-worlds
-  (let [p (promise)]
-    ((cf/query (sp/with-context world (scm))
-               {:posterior factual-posterior
-                :worlds [[:untreated {:x {:do 0.0}}]
-                         [:treated {:x {:do 2.0}}]]})
-     #(deliver p %) #(deliver p %))
-    (let [result (deref p 60000 ::timeout)]
-      (when (or (= ::timeout result) (instance? Throwable result))
-        (throw (ex-info "Counterfactual query failed" {:result result})))
-      result)))
+  (notebook/run! #(cf/query scm
+                           {:posterior factual-posterior
+                            :worlds [[:untreated {:x {:do 0.0}}]
+                                     [:treated {:x {:do 2.0}}]]})))
 
 ;; The factual residual Y − X is 1.5. Each draw therefore predicts Y = 3.5
 ;; under X = 2 and a paired effect of 2 between X = 0 and X = 2, despite

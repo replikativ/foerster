@@ -6,12 +6,12 @@
 ;; code runs natively in Clojure and ClojureScript.
 
 (ns foerster.causal-workflow
-  (:require [org.replikativ.foerster.causal.model :as cm]
+  (:require [foerster.notebook :as notebook]
+            [org.replikativ.foerster.causal.model :as cm]
             [org.replikativ.foerster.causal.counterfactual :as cf]
             [org.replikativ.foerster.causal.attribution :as attribution]
             [org.replikativ.foerster.dist :as dist]
-            [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.core :as sp]))
+            [org.replikativ.foerster.random :as random]))
 
 ;; ## Declare the system, then fit it
 ;;
@@ -84,18 +84,10 @@
 (def incident {:load 1.0 :queue 3.0 :latency 200.0})
 (def abduction (cm/abduct fitted incident))
 
-(defn resolve! [operation]
-  (let [p (promise)]
-    (operation #(deliver p [:ok %]) #(deliver p [:error %]))
-    (let [[status value] (deref p 60000 [:timeout nil])]
-      (if (= :ok status) value
-          (throw (ex-info "Causal workflow operation failed" {:status status} value))))))
-
-(def context (sp/create-execution-context))
-(def executable (sp/with-context context (cm/model fitted)))
+(def executable (cm/model fitted))
 
 (def worlds
-  (resolve! (cf/query executable
+  (notebook/run! #(cf/query executable
                       {:abductions [abduction]
                        :worlds [[:queue-normal {:queue {:do 0.0}}]
                                 [:load-normal {:load {:do 0.0}}]]})))
@@ -103,11 +95,11 @@
 (:worlds (first worlds))
 
 (def repairs
-  (resolve! (attribution/repairs executable [abduction]
+  (notebook/run! #(attribution/repairs executable [abduction]
                                  {:leave-as-is {}
                                   :queue-normal {:queue {:do 0.0}}
                                   :load-normal {:load {:do 0.0}}}
-                                 #(< (:latency %) 145.0))))
+                                 (fn [outcome] (< (:latency outcome) 145.0)))))
 
 repairs
 
@@ -127,7 +119,7 @@ repairs
 (def baseline-noise (mapv #(-> (cm/abduct fitted %) :noise) baseline-rows))
 
 (def attribution-report
-  (resolve! (attribution/attribute-noise executable abduction baseline-noise
+  (notebook/run! #(attribution/attribute-noise executable abduction baseline-noise
                                          {:nodes (:order fitted) :score :latency})))
 
 (select-keys attribution-report [:baseline :total :contributions :baseline-count])

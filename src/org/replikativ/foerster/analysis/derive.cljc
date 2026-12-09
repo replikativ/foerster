@@ -26,12 +26,14 @@
   the conditions: a fork that stops early scores fewer observations, and the
   draw of z is still a proposal the weight accounts for. They make the
   marginal exact."
-  (:require [org.replikativ.foerster.dist :as dist]
+  (:require [org.replikativ.foerster.runtime.async :as async]
+            [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.random :as random]
+            [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.foerster.runtime.trace :as itrace]
-            [org.replikativ.spindel.effects.savepoint :as sp]
-            [org.replikativ.spindel.engine.protocols :as rtp]
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.core :as spindel]
             [org.replikativ.spindel.trace :as trace]))
 
 (def ^:private finite-ctors
@@ -106,9 +108,9 @@
   enumerates."
   [plan s]
   (when (= itrace/choose-site (:savepoint/site s))
-    (get (:enumerate plan) (:loc (:savepoint/payload s)))))
+    (get (:enumerate plan) (:site (:savepoint/payload s)))))
 
-(defn- weight-of [world] (or (rtp/get-state world [:inference :log-weight]) 0.0))
+(defn- weight-of [world] (or (spindel/get-in-world world [:inference :log-weight]) 0.0))
 
 (defn- decide!
   "Decide `s` under `policy`, recording it in its world's trace."
@@ -133,13 +135,16 @@
                   (aset out i score)
                   (when (zero? (swap! remaining dec)) (resolve (vec out))))
           fail! (fn [e] (when (compare-and-set! failed? false true) (reject e)))
+          ;; the score is read first: abandoning an unactivated fork (one
+          ;; impossible as soon as its constraint is decided) gives its
+          ;; world back at once
           end! (fn [i x]
-                 (let [w (:savepoint/world x)]
+                 (let [w (:savepoint/world x)
+                       score (weight-of w)]
                    (when (:savepoint/address x)
-                     (try (sp/abandon x) (catch #?(:clj Throwable :cljs :default) _ nil)))
-                   (let [score (weight-of w)]
-                     (sp/release-world! session w)
-                     (done! i score))))
+                     (try (sp/abandon! x) (catch #?(:clj Throwable :cljs :default) _ nil)))
+                   (sp/release-world! session w)
+                   (done! i score)))
           table (fn [i]
                   {sp/any-site
                    (fn [x]
@@ -148,13 +153,13 @@
                          (cond
                            ;; computed values pass through
                            (= itrace/deterministic-site site)
-                           (sp/resume x (:value (decide! policy x)))
+                           (sp/resume! x (:value (decide! policy x)))
 
-                           (contains? group (:loc (:savepoint/payload x)))
+                           (contains? group (:site (:savepoint/payload x)))
                            (let [{:keys [value]} (decide! policy x)]
                              (if (= ##-Inf (weight-of (:savepoint/world x)))
                                (end! i x)
-                               (sp/resume x value)))
+                               (sp/resume! x value)))
 
                            :else (end! i x)))
                        (catch #?(:clj Throwable :cljs :default) e (fail! e))))
@@ -164,19 +169,22 @@
                        (sp/release-world! session w)
                        (done! i score)))
                    sp/error-site (fn [{error :savepoint/payload}] (fail! error))
-                   sp/abandoned-site (fn [_] nil)})]
+                   ;; a fork this function abandons itself (`end!`) ends
+                   ;; quietly; one released by its owner (the inference
+                   ;; cancelled) stops the enumeration
+                   sp/abandoned-site (fn [e] (when (lt/released-end? e) (fail! (:savepoint/payload e))))})]
       (dotimes [i k]
-        ((sp/fork s {:handlers (table i)})
+        ((async/now sp/fork! s {:handlers (table i)})
          (fn [child]
            (try
-             (rtp/swap-state! (:savepoint/world child) [:inference :log-weight] (constantly 0.0))
+             (spindel/update-in-world! (:savepoint/world child) [:inference :log-weight] (constantly 0.0))
              ;; a constraint adds log p(z = k)
              (let [{:keys [value]} (decide! (itrace/policy (assoc (itrace/policy-options policy)
                                                                   :constraints {address (nth values i)}))
                                             child)]
                (if (= ##-Inf (weight-of (:savepoint/world child)))
                  (end! i child)
-                 (sp/resume child value)))
+                 (sp/resume! child value)))
              (catch #?(:clj Throwable :cljs :default) e (fail! e))))
          fail!)))))
 

@@ -7,26 +7,26 @@
 ;; Every number below is computed as the notebook renders, with fixed seeds.
 
 (ns foerster.pymc-gallery
-  (:require [clojure.string :as str]
+  (:require [foerster.notebook :as notebook]
+            [clojure.string :as str]
             [org.replikativ.foerster.block :as block]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.diagnostics :as diagnostics]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [sample observe]]
+            [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.core :as sp]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
+            [org.replikativ.foerster.runtime.async :refer [await-op]]
+            [org.replikativ.spindel.core :refer [task]]
             [scicloj.kindly.v4.kind :as kind]
             [scicloj.tableplot.v1.plotly :as plotly]
             [tablecloth.api :as tc]))
 
-(def world (sp/create-execution-context))
-
 (defn run [seed f]
   (random/set-seed! seed)
   (let [t0 (System/nanoTime)
-        out (sp/with-context world @(f))]
+        out (notebook/run! f)]
     {:measure out :ms (long (/ (- (System/nanoTime) t0) 1e6))}))
 
 (defn r3 [x] (/ (Math/round (* 1000.0 (double x))) 1000.0))
@@ -53,7 +53,7 @@
 (defn sigmoid [x] (/ 1.0 (+ 1.0 (Math/exp (- x)))))
 
 (defn logistic-golf []
-  (spin
+  (task
    (let [a (sample (dist/normal 0.0 1.0) :id :a)
          b (sample (dist/normal 0.0 1.0) :id :b)]
      (loop [i 0]
@@ -76,7 +76,7 @@
   (- (* 2.0 (dist/normal-cdf (/ (Math/asin (/ (- cup-radius ball-radius) x)) sigma))) 1.0))
 
 (defn geometric-golf []
-  (spin
+  (task
    (let [sigma (sample (dist/half-normal 1.0) :id :sigma :init 0.1)]
      (loop [i 0]
        (when (< i 19)
@@ -93,10 +93,10 @@
 ;; warm-up:
 
 (def logistic-run
-  (run 1 #(infer/infer (logistic-golf) {:method :rmh :iterations 20000 :burn 2000 :chains 4 :step-size 0.02})))
+  (run 1 #(infer/infer logistic-golf {:method :rmh :iterations 20000 :burn 2000 :chains 4 :step-size 0.02})))
 
 (def geometric-run
-  (run 2 #(infer/infer (geometric-golf) {:method :rmh :iterations 4000 :burn 1000 :chains 4 :step-size 0.0006})))
+  (run 2 #(infer/infer geometric-golf {:method :rmh :iterations 4000 :burn 1000 :chains 4 :step-size 0.0006})))
 
 ;; **The exact posteriors** follow from the same densities on a grid: two
 ;; dimensions for the logistic model, one for the geometric.
@@ -241,10 +241,10 @@
                                                         (aget y i))])))}))
 
 (defn radon-model []
-  (spin (sample (block/block-dist radon-block radon) :id :theta :init (vec (repeat 89 0.0)))))
+  (task (sample (block/block-dist radon-block radon) :id :theta :init (vec (repeat 89 0.0)))))
 
 (def radon-run
-  (run 3 #(infer/infer (radon-model) {:method :nuts :iterations 1500 :burn 500 :chains 4})))
+  (run 3 #(infer/infer radon-model {:method :nuts :iterations 1500 :burn 500 :chains 4})))
 
 ;; **The exact posterior.** Given the two scales, everything else is linear
 ;; and Gaussian: within county c the n_c homes share α_c, so their
@@ -397,11 +397,11 @@
                 :value+grad sv-value+grad}))
 
 (defn sv-block-model []
-  (spin (sample (block/block-dist sv-block {:r returns}) :id :theta
+  (task (sample (block/block-dist sv-block {:r returns}) :id :theta
                 :init (vec (concat [(Math/log 0.1) (Math/log 5.0) -4.5] (repeat (dec days) 0.0))))))
 
 (def sv-nuts
-  (run 4 #(infer/infer (sv-block-model) {:method :nuts :iterations 600 :burn 300 :chains 4})))
+  (run 4 #(infer/infer sv-block-model {:method :nuts :iterations 600 :burn 300 :chains 4})))
 
 (defn sv-path
   "The volatility path e^(v_t) of a draw (θ in unconstrained coordinates)."
@@ -431,23 +431,34 @@
 ;; volatility NUTS reports and the filtered volatility a particle filter
 ;; reports are the same quantity, p(v_T | all returns). The same model
 ;; written with sites — the path a sequence of sample sites, each return an
-;; observation — runs under SMC, here with the two parameters fixed at
-;; their posterior means (NUTS also averages over them, so the two need not
-;; agree exactly):
+;; observation — runs under streaming SMC, with the two parameters fixed
+;; at their posterior means. NUTS also averages over those parameters.
+;; The filter keeps the current window because the comparison uses the
+;; final day's volatility.
 
 (defn sv-model [step nu]
-  (spin
+  (task
    (loop [t 0
           v (sample (dist/normal 0.0 100.0) :id [:v 0]
                     :proposal (dist/normal (Math/log (Math/abs (aget ^doubles returns 0))) 1.5))]
-     (observe (dist/student-t nu 0.0 (Math/exp v)) (aget ^doubles returns t) :id [:r t])
+     (sample (dist/student-t nu 0.0 (Math/exp v)) :id [:r t] :stream true)
      (if (= t (dec days))
        (Math/exp v)
        (recur (inc t) (sample (dist/normal v step) :id [:v (inc t)]))))))
 
 (def sv-filter
-  (let [s (fn [i] (:mean (diagnostics/summary (:measure sv-nuts) #(nth (block/constrain sv-block %) i))))]
-    (run 5 #(infer/infer (sv-model (s 0) (s 1)) {:method :smc :particles 1000}))))
+  (let [s (fn [i] (:mean (diagnostics/summary (:measure sv-nuts) #(nth (block/constrain sv-block %) i))))
+        step (s 0)
+        nu (s 1)]
+    (run 5 (fn []
+             (task
+              (loop [current (await-op (smc/stream (fn [] (sv-model step nu)) 1000 {:retain :filtering}))
+                     day 0]
+                (if (= day days)
+                  (do (assert (:done? current))
+                      (:measure current))
+                  (let [next-step (await-op ((:push current) (aget ^doubles returns day)))]
+                    (recur next-step (inc day))))))))))
 
 (kind/table
  {:column-names ["volatility on the last day" "mean" "sd"]

@@ -285,7 +285,7 @@
   "The diagonal inverse metric minimizing the Fisher divergence between the
   target and its Gaussian approximation, from positions `qs` and the log
   density's gradients `gs` there: √(Var q_j / Var g_j) per coordinate
-  (Seyboldt, Carlson & Carpenter 2024, nutpie). Exact with a Gaussian
+  (Seyboldt, Carlson & Carpenter 2026, nutpie). Exact with a Gaussian
   target's draws; a coordinate whose gradient does not vary keeps its
   position variance."
   [qs gs]
@@ -393,13 +393,13 @@
         (let [tr (assoc tr :step-size (:eps st) :inverse-metric (:inv-metric st))]
           (if (= q q0)
             (resolve {:trace trace :accepted? false :divergent? divergent? :stat tr})
-            (let [move (tc/policy context (fn [sp _]
+            (let [move (tc/policy context #{address} (fn [sp _]
                                             ;; the replay scores q by the block's
                                             ;; :log-density, never by :value+grad's lp:
                                             ;; that need only be right up to a constant
                                             ;; in θ, which may depend on the inputs
-                                            (when (= address (:savepoint/address sp))
-                                              {:value q :symmetric? true})))]
+                                                       (when (= address (:savepoint/address sp))
+                                                         {:value q :symmetric? true})))]
               ((itrace/reexecute trace #{address} move (tc/replay-options context trace [::move address iteration]))
                (fn [proposed]
                  (try
@@ -457,9 +457,9 @@
                          (filterv #(block-site? trace %) (itrace/latent-addresses trace)))]
         (if (empty? values)
           (resolve trace)
-          (let [move (tc/policy {} (fn [sp _]
-                                     (when-let [v (get values (:savepoint/address sp))]
-                                       {:value v :symmetric? true})))]
+          (let [move (tc/policy {} (keys values) (fn [sp _]
+                                                   (when-let [v (get values (:savepoint/address sp))]
+                                                     {:value v :symmetric? true})))]
             ((itrace/reexecute trace (set (keys values)) move (tc/replay-options {} trace [::jitter]))
              (fn [proposed]
                (try

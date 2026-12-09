@@ -3,7 +3,7 @@
   (:refer-clojure :exclude [keys])
   (:require [org.replikativ.foerster.runtime.trace :as it]
             [org.replikativ.spindel.trace :as trace]
-            [org.replikativ.spindel.effects.savepoint :as sp]))
+            [org.replikativ.spindel.savepoint :as sp]))
 
 (def keys
   #{:temperature :policy-options :constraints :until :anchor?
@@ -14,11 +14,14 @@
     (throw (ex-info "This numerical transition currently requires temperature one"
                     {:type ::unsupported-temperature :kernel family :temperature (:temperature context)}))))
 
-(defn policy [context draw]
+(defn policy
+  "The keeping move under `context` whose `draw` decides the sites `targets`
+  (`it/targeted`)."
+  [context targets draw]
   (it/policy (cond-> (assoc (:policy-options context)
                             :keep? true
                             :constraints (merge (get-in context [:policy-options :constraints]) (:constraints context))
-                            :draw draw)
+                            :draw (it/targeted targets draw))
                (some? (:temperature context)) (assoc :temperature (:temperature context)))))
 
 (defn replay-options
@@ -79,6 +82,6 @@
     (:keep-old? context) nil
     (:shared-anchors? context)
     (do (when-let [pending (:trace/pending old)]
-          (when (sp/pending? pending) (sp/abandon pending)))
+          (when (sp/pending? pending) (sp/abandon! pending)))
         (sp/release-world! (:trace/session old) (:trace/world old)))
     :else (trace/release! old candidate)))

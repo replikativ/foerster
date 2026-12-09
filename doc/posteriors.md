@@ -11,8 +11,10 @@ of the program. `org.replikativ.foerster.measure` (`m`) reads it.
 (m/get-log-weights measure) ; the log weights alone
 ```
 
-A particle is a `Sample` for the particle methods (and for the Markov
-chains' `:samples :all`), or a projected context (a chain's final state):
+A particle is a settled `Sample` with the program's result and trace.
+This includes both `:samples :all` and `:samples :final` for Markov chains.
+The final chain sample also carries iteration and acceptance metadata under
+`:mcmc`.
 
 ```clojure
 (m/get-value particle)        ; the program's value
@@ -21,9 +23,9 @@ chains' `:samples :all`), or a projected context (a chain's final state):
 ```
 
 Weights are log-scale and unnormalized; `(weights/normalize-log-weights lws)`
-turns them into probabilities. A canonical-world particle also carries its
-world's descriptor (`:world-descriptor`; `(m/world-descriptors measure)`
-collects them).
+turns them into probabilities. Canonical-world results expose the same settled values
+and traces. In this release inference does not populate `:world-descriptor`,
+so `(m/world-descriptors measure)` normally returns `[]`.
 
 ## Summaries
 
@@ -78,12 +80,13 @@ population degenerated and to trace lineages.
 
 **Evidence** — `(m/log-marginal measure)` estimates log p(data), the
 normalizer of the posterior, for importance sampling and the SMC methods
-(tempered and batched SMC, the cascade, SMC²): compare models by it. For
-Markov-chain and pooled particle-MCMC output it returns `nil`: sample weights
-are not evidence estimates. Results carry an `:inference-contract`
+(tempered and batched SMC, the cascade, SMC²). Parallel tempering returns
+its stepping-stone estimate. Ordinary Markov-chain and pooled particle-MCMC
+output return `nil`. Results carry an `:inference-contract`
 (`foerster.contract`) describing their semantics and how to read the
 evidence: `:exact` (enumeration), `:unbiased` (SMC and importance sampling
-with prior proposals, adaptive resampling and resample-move included),
+for the natural-scale normalizer p(data) under the assumptions in the
+inference contract),
 `:estimate` (a named estimator, such as parallel tempering's stepping
 stones), `:unverified` (correct only if a caller's policy, kernels or
 program meet their obligations, or an adaptive or approximate method), or
@@ -108,9 +111,10 @@ posterior draws (particles drawn by weight) with their latent choices held
 and every observed site drawing a fresh value from its distribution
 instead of scoring the data; it resolves `[{:value v :observations {address
 x}} …]`. Compare the drawn observations with the data (a posterior
-predictive check). For a prior predictive check, run the model with
-`(gfi/run-policy model (trace/policy {:simulate-observed? true}))`:
-`gfi/simulate` scores the data instead of drawing it
+predictive check). For a prior predictive check, run a guide-free version of
+the model with `(gfi/run-policy model (trace/policy {:simulate-observed? true}))`.
+The default policy uses any site `:proposal` for fresh latent draws, and
+`gfi/simulate` scores the observed data
 ([workflow](workflow.md#1-simulate-from-the-prior)). `model` may be the program on new inputs — its latent
 sites are held at the posterior draw and observed sites draw fresh, so it
 forecasts — and `(infer/predictive model measure n {:interventions {:b

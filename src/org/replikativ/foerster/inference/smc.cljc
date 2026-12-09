@@ -15,15 +15,18 @@
 
   Worlds are forks of savepoints, so particles are frozen, coherent worlds
   (see docs/forking.md) and inherit whatever world state the program holds."
-  (:require [org.replikativ.foerster.runtime.scope :as scope]
+  (:require [is.simm.partial-cps.async :as pcps]
+            [org.replikativ.foerster.runtime.async :as async]
+            [org.replikativ.foerster.runtime.lifetime :as lt]
+            [org.replikativ.foerster.runtime.scope :as scope]
             [org.replikativ.foerster.runtime.cursor :as cursor]
             [org.replikativ.foerster.moves.transport :as transport]
-            [org.replikativ.spindel.effects.savepoint :as sp]
-            [org.replikativ.spindel.engine.context :as ctx]
-            [org.replikativ.spindel.engine.executor :as ex]
-            [org.replikativ.spindel.engine.protocols :as rtp]
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.foerster.runtime.execution :as execution]
+            [org.replikativ.spindel.core :as spindel]
             [org.replikativ.spindel.trace :as trace]
             [org.replikativ.foerster.runtime.trace :as itrace]
+            [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.foerster.analysis.derive :as derive]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.weights :as weights]
@@ -45,28 +48,32 @@
   forked."
   ::start)
 
-(defn- slot-of [world] (rtp/get-state world [:inference :slot]))
-(defn- weight-of [world] (or (rtp/get-state world [:inference :log-weight]) 0.0))
+(defn- slot-of [world] (spindel/get-in-world world [:inference :slot]))
+(defn- weight-of [world] (or (spindel/get-in-world world [:inference :log-weight]) 0.0))
 
 (defn sample-of
   "The measure's particle for a world that returned `result`. A particle of a
-  canonical world names it (`:world-id`), for its descriptor. A particle
+  canonical world also carries `:world-id`. A particle
   still waiting at a barrier (`waiting?`) carries a view of its trace that
   converts on demand: a stream's step measure is built at every push, and
   converting each particle's whole history there made a push cost grow with
   the stream's length."
   ([world result] (sample-of world result false))
   ([world result waiting?]
-   (let [t (rtp/get-state world [:savepoint/trace])]
+   (let [t (spindel/get-in-world world [:savepoint/trace])]
      (cond-> (m/sample-particle result (if waiting? (itrace/legacy-trace-view t) (itrace/legacy-trace t)))
-       (rtp/get-state world [:inference :canonical?]) (assoc :world-id (:fork-id world))))))
+       (spindel/get-in-world world [:inference :canonical?]) (assoc :world-id world)))))
 
 (defn- decide!
   "Decide `sp` under `policy` and record it in its world's trace, with
-  `anchor` (a pending fork of `sp`, or nil). Returns the decision."
+  `anchor` (a pending fork of `sp`, or nil). Returns the decision. At the
+  start of a tracked region `policy`, the one this particle runs with,
+  becomes the region's controller (`tracked/install-controller!`)."
   ([policy sp] (decide! policy sp nil))
   ([policy sp anchor]
    (let [decision (policy sp nil)]
+     (when (= tracked/tracked-site (:savepoint/site sp))
+       (tracked/install-controller! (:savepoint/world sp) {:policy policy}))
      (trace/record! (:savepoint/world sp) sp decision anchor)
      decision)))
 
@@ -138,10 +145,10 @@
   "The `:until` of a replay that stops at the particle's k-th barrier."
   [k]
   (fn [s] (and (itrace/barrier-site? s)
-               (= k (rtp/get-state (:savepoint/world s) [:inference :barriers])))))
+               (= k (spindel/get-in-world (:savepoint/world s) [:inference :barriers])))))
 
 (defn- particle-trace [session world]
-  (assoc (rtp/get-state world [:savepoint/trace]) :trace/world world :trace/session session))
+  (assoc (spindel/get-in-world world [:savepoint/trace]) :trace/world world :trace/session session))
 
 (defn- constrained-values
   "{address value} of the constrained entries of `trace` (stream data, the
@@ -159,9 +166,9 @@
   [pairs fail!]
   (let [pairs (vec pairs)]
     (when (seq pairs)
-      (ex/spread! (:executor (:savepoint/world (ffirst pairs))) (count pairs)
-                  (fn [i] (try (let [[sp value] (nth pairs i)] (sp/resume sp value))
-                               (catch #?(:clj Throwable :cljs :default) e (fail! e))))))))
+      (execution/spread! nil (count pairs)
+                         (fn [i] (try (let [[sp value] (nth pairs i)] (sp/resume! sp value))
+                                      (catch #?(:clj Throwable :cljs :default) e (fail! e))))))))
 
 (defn- all-forked
   "Fork each of `sps` (a vector) into a world; resolves the child savepoints
@@ -177,35 +184,35 @@
       (if (zero? n)
         (resolve [])
         (dotimes [i n]
-          ((sp/fork (nth sps i))
+          ((async/now sp/fork! (nth sps i))
            (fn [child]
-             (aset children i child)
+             (aset children i (itrace/inherit-decision! (nth sps i) child))
              (when (zero? (swap! remaining dec))
                (resolve (vec children))))
            (fn [e] (when (compare-and-set! failed? false true) (reject e)))))))))
 
 (defn- all-copied
   "Copy each distinct savepoint of `sps` (a vector) as many times as it
-  occurs (`effects.savepoint/copy`, splitting its world's budget); resolves
-  the copies in `sps`' order. Copying is synchronous."
+  occurs with `org.replikativ.spindel.savepoint/copy!`. Resolves the copies
+  in `sps`' order. Copying is synchronous."
   [sps]
   (fn [resolve reject]
     (try
-      (let [by-world (group-by #(:fork-id (:savepoint/world %)) sps)
+      (let [by-world (group-by :savepoint/world sps)
             copies (into {}
                          (map (fn [[id group]]
                                 (let [out (volatile! nil)]
-                                  ((sp/copy (first group) (count group) {:split? true})
+                                  ((async/now sp/copy! (first group) (count group))
                                    #(vreset! out [:ok %]) #(vreset! out [:error %]))
                                   (case (first @out)
-                                    :ok [id (second @out)]
+                                    :ok [id (mapv #(itrace/inherit-decision! (first group) %) (second @out))]
                                     :error (throw (second @out))
                                     (throw (ex-info "A copy did not settle synchronously"
                                                     {:type ::asynchronous-copy}))))))
                          by-world)
             taken (volatile! {})]
         (resolve (mapv (fn [sp]
-                         (let [id (:fork-id (:savepoint/world sp))
+                         (let [id (:savepoint/world sp)
                                i (get (vswap! taken update id (fnil inc 0)) id)]
                            (nth (get copies id) (dec i))))
                        sps)))
@@ -314,7 +321,7 @@
   to, and after the last barrier on `retained` itself. Keeping the retained
   particle unmoved instead leaves the conditional target off (an exact
   enumeration of one sweep: 2·10⁻⁴ to 3·10⁻³ in total variation)."
-  [model retained policy rejuvenate anchor? lag seed executor]
+  [model retained policy rejuvenate anchor? lag seed executor opts]
   (let [moves (:moves rejuvenate 1)
         move (rejuvenation-move rejuvenate)
         particle-policy (or policy (itrace/policy))
@@ -323,18 +330,15 @@
         ;; has what it needs: (use trace ok fail)
         with-run (fn [path k use]
                    (fn [resolve reject]
-                     (let [session (sp/open! (if executor
-                                               (ctx/create-execution-context :executor executor)
-                                               (ctx/create-execution-context))
-                                             {:purpose :smc-retained
-                                              :seed (sp/derive-seed seed ::retained (or k 0))
-                                              :fork-opts {:systems :none}
-                                              :retain-released? false})
-                           closing (fn [f] (fn [x] ((sp/close! session) (fn [_] (f x)) (fn [_] (f x)))))
+                     (let [seed (sp/derive-seed seed ::retained (or k 0))
+                           root (lt/world opts (when executor {:executor executor}))
+                           session (lt/open-session! root true {:seed seed})
+                           close (lt/close-session-op session root)
+                           closing (fn [f] (fn [x] (close (fn [_] (f x)) (fn [_] (f x)))))
                            ok (closing resolve)
                            fail (closing reject)]
-                       ((trace/run session model (retained-policy path policy)
-                                   (cond-> {:anchor? anchor?} k (assoc :until (until-barrier k))))
+                       ((itrace/run session model (retained-policy path policy)
+                                    (cond-> {:anchor? anchor?} k (assoc :until (until-barrier k))))
                         (fn [t]
                           (try (use t ok fail)
                                (catch #?(:clj Throwable :cljs :default) e (fail e))))
@@ -344,7 +348,7 @@
          (fn [t ok fail]
            (if (:trace/error t)
              (fail (:trace/error t))
-             (ok (or (rtp/get-state (:trace/world t) [:inference :barriers]) 0)))))
+             (ok (or (spindel/get-in-world (:trace/world t) [:inference :barriers]) 0)))))
        (fn [barriers]
          (letfn [(stage [k path paths]
                    (if (zero? k)
@@ -540,11 +544,6 @@
                     (let [policy (or policy (itrace/policy))]
                       (fn [slot] (if (= 0 slot) @retained-now policy)))
                     (constantly (or policy (itrace/policy))))
-        root (cond
-               adopt (:root adopt)
-               root root
-               executor (ctx/create-execution-context :executor executor)
-               :else (ctx/create-execution-context))
         ;; one draw from the process generator per run: the session's seed
         ;; keys every world's streams and every barrier's draws, so runs in
         ;; parallel (IPMCMC's nodes) do not depend on how they interleave
@@ -554,18 +553,18 @@
         ;; last one to finish closes it
         leases (or (:leases adopt) (atom 1))
         forks (atom 0)
-        allocate-session #(sp/open! root (merge {:purpose :smc
-                                                 :seed seed
-                                                 :fork-opts {:systems :none}
-                                                 :retain-released? false}
-                                                (dissoc opts :resample-threshold :policy :executor :retained :enumerate
-                                                        :resampling :genealogy? :smcp3 :batch :retain
-                                                        :ancestor-sampling? :root :copy? :anchors :rejuvenate :adopt
-                                                        :inference-scope ::retained-paths)))
+        ;; the session reads `:seed` and `:handlers`; the run's options may
+        ;; carry its own `:seed`
+        owned-root? (if adopt (:owned-root? adopt) (nil? root))
+        session-opts (select-keys (merge {:seed seed} opts) [:handlers :seed])
+        allocate-session #(lt/open-session! (or root (lt/world opts (when executor {:executor executor})))
+                                            owned-root? session-opts)
+        close-session #(lt/close-session-op % (when owned-root? (sp/root %)))
         session (or (:session adopt)
                     (if-let [resources (:inference-scope opts)]
-                      (scope/acquire! resources allocate-session sp/close!)
+                      (scope/acquire! resources allocate-session close-session)
                       (allocate-session)))
+        root (sp/root session)
         ;; {:parked {slot {:sp sp :value v}}  at an observe (or a supplied stream
         ;;                                    site), resumed with v after the barrier
         ;;  :streaming {slot sp}               at a stream site, waiting for a value
@@ -574,33 +573,45 @@
         state (atom {:parked {} :streaming {} :done {} :log-z 0.0
                      :rejuvenation {:moves 0 :accepted 0}
                      :history []})
-        closed? (atom false)
-        ;; `then` runs once the population's worlds are given back
+        close-waiters (atom [])
+        closed! (fn []
+                  (doseq [then (first (reset-vals! close-waiters nil))]
+                    (binding [pcps/*in-trampoline* false] (then))))
+        ;; The last controller closes the shared session and gives back its
+        ;; owned root. Concurrent closes of this controller join the same work.
         close! (fn close!
                  ([] (close! (fn [])))
                  ([then]
-                  (if-not (compare-and-set! closed? false true)
-                    (then)
-                    (if (zero? (swap! leases dec))
-                      ((sp/close! session)
-                       (fn [_] (then))
-                       (fn [e] (log/warn :smc/close-failed {:error e}) (then)))
-                      ;; a sibling still runs in the session: give back only
-                      ;; this population's worlds
-                      (let [{:keys [parked streaming]} @state]
-                        (doseq [sp (concat (map :sp (vals parked)) (vals streaming))
-                                :when (sp/pending? sp)]
-                          (sp/abandon sp))
-                        (then))))))
+                  (let [[before _] (swap-vals! close-waiters #(when % (conj % then)))]
+                    (cond
+                      (nil? before) (then)
+                      (empty? before)
+                      (if (zero? (swap! leases dec))
+                        ((close-session session)
+                         (fn [_] (closed!))
+                         (fn [e] (log/warn :smc/close-failed {:error e}) (closed!)))
+                        ;; A sibling still runs in the session.
+                        (let [{:keys [parked streaming]} @state]
+                          (doseq [sp (concat (map :sp (vals parked)) (vals streaming))
+                                  :when (sp/pending? sp)]
+                            (sp/abandon! sp))
+                          (closed!)))))))
         ;; the outcome is delivered after the session closed, so a caller
         ;; that stops its executor on it stops no cleanup half-way — unless
         ;; the session lives in the caller's scope, which quiesces only when
         ;; the caller ends it, after the outcome
         finish! (fn [callback outcome]
-                  (when-not (:finished? (first (swap-vals! state assoc :finished? true)))
-                    (if (:scope opts)
-                      (do (callback outcome) (close!))
-                      (close! #(callback outcome)))))
+                  (let [deliver! #(if (:scope opts)
+                                    (do (callback outcome) (close!))
+                                    (close! (fn [] (callback outcome))))
+                        [before _] (swap-vals! state
+                                               (fn [s]
+                                                 (if (:finished? s)
+                                                   s
+                                                   (cond-> (assoc s :finished? true)
+                                                     (:launching? s) (assoc :deliver! deliver!)))))]
+                    (when-not (or (:finished? before) (:launching? before))
+                      (deliver!))))
         fail! #(finish! on-error %)
         ;; without `on-idle` the caller takes no stream: waiting at a
         ;; stream site is a failure, and the session closes with it
@@ -648,7 +659,7 @@
               ;; `:retain`: each waiting particle keeps the sites of its last
               ;; `window` steps, and the measure the last `window` barriers
               (doseq [sp (vals streaming)]
-                (rtp/swap-state! (:savepoint/world sp) [:savepoint/trace] #(windowed window %)))
+                (spindel/update-in-world! (:savepoint/world sp) [:savepoint/trace] #(windowed window %)))
               (swap! state update :history
                      (fn [h] (if (> (count h) window) (into [] (drop (- (count h) window)) h) h))))
 
@@ -669,12 +680,11 @@
                      (fn [policy] (decide-site! sp slot nil policy))
                      fail!)
 
+                    ;; the savepoint is its own anchor: resumed, it stays
+                    ;; forkable until disposed (as `spindel.trace` records)
                     (and anchor? (anchor? sp))
-                    ((sp/fork sp)
-                     (fn [anchor]
-                       (swap! registry assoc (trace/anchor-id anchor) anchor)
-                       (decide-site! sp slot anchor))
-                     fail!)
+                    (do (swap! registry assoc (trace/anchor-id sp) sp)
+                        (decide-site! sp slot sp))
 
                     :else (decide-site! sp slot nil)))
                 (catch #?(:clj Throwable :cljs :default) e (fail! e))))
@@ -683,7 +693,7 @@
               (try
                 (let [{:keys [value]} (decide! (or policy (policy-of slot)) sp anchor)]
                   (cond
-                    (not (itrace/barrier-site? sp)) (sp/resume sp value)
+                    (not (itrace/barrier-site? sp)) (sp/resume! sp value)
                     batch (join-batch! sp slot value)
                     :else (do (swap! state assoc-in [:parked slot] {:sp sp :value value})
                               (arrived!))))
@@ -699,7 +709,7 @@
             ;; expectation whatever decided its membership, so the estimate
             ;; stays unbiased with arrival order depending on the state.
             ;; -----------------------------------------------------------------
-            (stage-of [world] (or (rtp/get-state world [:inference :barriers]) 0))
+            (stage-of [world] (or (spindel/get-in-world world [:inference :barriers]) 0))
 
             (join-batch! [sp slot value]
               (let [k (stage-of (:savepoint/world sp))]
@@ -748,10 +758,10 @@
                      (fn [children]
                        (doseq [[{:keys [slot]} child] (map vector entries children)
                                :let [w (:savepoint/world child)]]
-                         (rtp/swap-state! w [:inference :slot] (constantly slot))
-                         (rtp/swap-state! w [:inference :log-weight] (constantly mean)))
+                         (spindel/update-in-world! w [:inference :slot] (constantly slot))
+                         (spindel/update-in-world! w [:inference :log-weight] (constantly mean)))
                        (doseq [{:keys [sp]} entries :when (sp/pending? sp)]
-                         (sp/abandon sp))
+                         (sp/abandon! sp))
                        (resume-all! (map (fn [child a] [child (:value (nth entries a))]) children ancestors) fail!))
                      fail!)))))
 
@@ -766,18 +776,31 @@
                   (finish! on-done (measure @state)))))
 
             (spawn! [first-sp]
-              ;; the root's first savepoint becomes N particle worlds
-              ((if copy?
-                 (all-copied (vec (repeat n first-sp)))
-                 (all-forked (vec (repeat n first-sp))))
-               (fn [children]
-                 (when-not copy? (sp/abandon first-sp))
-                 (doseq [[slot child] (map-indexed vector children)]
-                   (rtp/swap-state! (:savepoint/world child) [:inference :slot] (constantly slot))
-                   (if (= start-site (:savepoint/site child))
-                     (sp/resume child nil)
-                     (run-site! child))))
-               fail!))
+              ;; A particle can fail during activation. Finish claims the
+              ;; outcome then, but closing the session must wait until the
+              ;; launch is done borrowing the other children.
+              (let [[before _] (swap-vals! state #(if (:finished? %) % (assoc % :launching? true)))]
+                (when-not (:finished? before)
+                  (try
+                    (lt/with-admission
+                      opts
+                      (fn []
+                        (let [sources (vec (repeat n first-sp))]
+                          ((if copy? (all-copied sources) (all-forked sources))
+                           (fn [children]
+                             (when-not copy? (sp/abandon! first-sp))
+                             (doseq [[slot child] (map-indexed vector children)
+                                     :while (not (:finished? @state))]
+                               (lt/check! opts)
+                               (spindel/update-in-world! (:savepoint/world child) [:inference :slot] (constantly slot))
+                               (if (= start-site (:savepoint/site child))
+                                 (sp/resume! child nil)
+                                 (run-site! child))))
+                           fail!))))
+                    (catch #?(:clj Throwable :cljs :default) e (fail! e))
+                    (finally
+                      (let [[before _] (swap-vals! state dissoc :launching? :deliver!)]
+                        (when-let [deliver! (:deliver! before)] (deliver!))))))))
 
             (barrier! []
               (let [k (swap! barriers inc)
@@ -804,7 +827,7 @@
             (smcp3-particle! [slot {:keys [sp value] :as entry} done]
               (try
                 (let [world0 (:savepoint/world sp)
-                      k (rtp/get-state world0 [:inference :barriers])
+                      k (spindel/get-in-world world0 [:inference :barriers])
                       w0 (weight-of world0)
                       t0 (assoc (particle-trace session world0) :trace/pending sp :trace/pending-value value)
                       {:keys [updates log-q reverse log-jacobian]}
@@ -814,10 +837,10 @@
                        "An SMCP3 forward kernel")]
                   (if (empty? updates)
                     ;; staying is a move too: its densities still weigh
-                    (do (rtp/swap-state! world0 [:inference :log-weight]
-                                         (constantly (+ w0 (transport/correction 0.0 (or log-q 0.0)
-                                                                                 ((:backward smcp3) (itrace/choices t0) reverse)
-                                                                                 log-jacobian))))
+                    (do (spindel/update-in-world! world0 [:inference :log-weight]
+                                                  (constantly (+ w0 (transport/correction 0.0 (or log-q 0.0)
+                                                                                          ((:backward smcp3) (itrace/choices t0) reverse)
+                                                                                          log-jacobian))))
                         (done entry))
                     (let [from (trace/earliest t0 (keys updates))
                           _ (when-let [fixed (seq (filter #(let [n (:note (get-in t0 [:trace/entries %]))]
@@ -848,19 +871,18 @@
                              ;; K proposed a state the program cannot reach:
                              ;; the particle stays, with no weight
                              (do (trace/release! t1 t0)
-                                 (rtp/swap-state! world0 [:inference :log-weight] (constantly ##-Inf))
+                                 (spindel/update-in-world! world0 [:inference :log-weight] (constantly ##-Inf))
                                  (done entry))
                              (let [increment (transport/correction (itrace/mh-log-ratio t0 t1 (constantly 0.0) from)
                                                                    log-q ((:backward smcp3) (itrace/choices t1) reverse)
                                                                    log-jacobian)
                                    w1 (:trace/world t1)]
-                               (rtp/swap-state! w1 [:inference :slot] (constantly slot))
-                               (rtp/swap-state! w1 [:inference :log-weight] (constantly (+ w0 increment)))
-                               (rtp/swap-state! w1 [:engine/reuse-source] (constantly nil))
+                               (spindel/update-in-world! w1 [:inference :slot] (constantly slot))
+                               (spindel/update-in-world! w1 [:inference :log-weight] (constantly (+ w0 increment)))
                                (sp/install-handlers! w1 @handler-table)
                                (swap! registry merge (anchors-of t1 k lag))
                                ;; the particle continues in t1's world
-                               (when (sp/pending? sp) (sp/abandon sp))
+                               (when (sp/pending? sp) (sp/abandon! sp))
                                (sp/release-world! session world0)
                                (done {:sp (:trace/pending t1) :value (:trace/pending-value t1)})))
                            (catch #?(:clj Throwable :cljs :default) e (fail! e))))
@@ -905,19 +927,22 @@
                                 (resolve (vec scores))))]
                   (dotimes [i k]
                     (let [{:keys [sp value]} (nth entries i)]
-                      ((sp/fork sp {:handlers
-                                    {sp/any-site (fn [s] (sp/resume s (:value (decide! scoring s))))
-                                     sp/result-site (fn [{w :savepoint/world}]
-                                                      (let [score (weight-of w)]
-                                                        (sp/release-world! session w)
-                                                        (done! i score)))
-                                     sp/error-site (fn [{w :savepoint/world}]
-                                                     (sp/release-world! session w)
-                                                     (done! i ##-Inf))
-                                     sp/abandoned-site (fn [_] nil)}})
+                      ((async/now sp/fork! sp {:handlers
+                                               {sp/any-site (fn [s] (sp/resume! s (:value (decide! scoring s))))
+                                                sp/result-site (fn [{w :savepoint/world}]
+                                                                 (let [score (weight-of w)]
+                                                                   (sp/release-world! session w)
+                                                                   (done! i score)))
+                                                sp/error-site (fn [{w :savepoint/world}]
+                                                                (sp/release-world! session w)
+                                                                (done! i ##-Inf))
+                                     ;; given back by its owner: the inference stops
+                                                sp/abandoned-site (fn [e] (when (lt/released-end? e)
+                                                                            (when (compare-and-set! failed? false true)
+                                                                              (reject (:savepoint/payload e)))))}})
                        (fn [child]
-                         (rtp/swap-state! (:savepoint/world child) [:inference :log-weight] (constantly 0.0))
-                         (sp/resume child value))
+                         (spindel/update-in-world! (:savepoint/world child) [:inference :log-weight] (constantly 0.0))
+                         (sp/resume! child value))
                        (fn [e] (when (compare-and-set! failed? false true) (reject e)))))))))
 
             (resample-with! [k retained-ancestor]
@@ -970,8 +995,8 @@
                              placed (map (fn [slot child]
                                            (let [a (nth ancestors slot)
                                                  w (:savepoint/world child)]
-                                             (rtp/swap-state! w [:inference :slot] (constantly slot))
-                                             (rtp/swap-state! w [:inference :log-weight] (constantly reset-weight))
+                                             (spindel/update-in-world! w [:inference :slot] (constantly slot))
+                                             (spindel/update-in-world! w [:inference :log-weight] (constantly reset-weight))
                                              [slot child (get parked a)]))
                                          forked-slots children)
                              parked' (into {} (keep (fn [[slot child p]]
@@ -981,9 +1006,11 @@
                                               placed)]
                          ;; a copied source continues in its copies; the
                          ;; others end here
-                         (doseq [sp (concat (map :sp (vals parked)) (vals streaming))
-                                 :when (sp/pending? sp)]
-                           (sp/abandon sp))
+                         (doseq [sp (concat (map :sp (vals parked)) (vals streaming))]
+                           (when (sp/pending? sp) (sp/abandon! sp))
+                           ;; the worlds go back at once; anchors in them keep
+                           ;; only their basis
+                           (sp/release-world! session (:savepoint/world sp)))
                          (let [continue!
                                (fn [parked']
                                  (when anchor? (gc! parked' streaming'))
@@ -1004,13 +1031,15 @@
               (let [live (reduce (fn [acc sp]
                                    (let [w (:savepoint/world sp)]
                                      (merge acc (anchors-of (particle-trace session w)
-                                                            (or (rtp/get-state w [:inference :barriers]) 0)
+                                                            (or (spindel/get-in-world w [:inference :barriers]) 0)
                                                             lag))))
                                  {}
                                  (concat (map :sp (vals parked)) (vals streaming)))]
+                ;; an anchor is a resumed latent savepoint: disposing it
+                ;; frees its basis
                 (doseq [[id a] @registry
-                        :when (and (not (contains? live id)) (sp/pending? a))]
-                  (sp/abandon a))
+                        :when (not (contains? live id))]
+                  (sp/dispose! a))
                 (reset! registry live)
                 (swap! state update-in [:rejuvenation :max-anchors] (fnil max 0) (count live))))
 
@@ -1033,7 +1062,7 @@
             (move-retained! [slot {:keys [sp value] :as entry} done]
               (try
                 (let [world0 (:savepoint/world sp)
-                      k (rtp/get-state world0 [:inference :barriers])
+                      k (spindel/get-in-world world0 [:inference :barriers])
                       ;; the path after this barrier's move: the next stage's,
                       ;; or after the last barrier the retained trajectory
                       after (get @stages (inc k) retained)
@@ -1054,12 +1083,11 @@
                            (fail! (ex-info "The retained trajectory cannot be replayed to its moved state"
                                            {:type ::retained-path :barrier k}))
                            (let [w1 (:trace/world t1)]
-                             (rtp/swap-state! w1 [:inference :slot] (constantly slot))
-                             (rtp/swap-state! w1 [:inference :log-weight] (constantly w0))
-                             (rtp/swap-state! w1 [:engine/reuse-source] (constantly nil))
+                             (spindel/update-in-world! w1 [:inference :slot] (constantly slot))
+                             (spindel/update-in-world! w1 [:inference :log-weight] (constantly w0))
                              (sp/install-handlers! w1 @handler-table)
                              (swap! registry merge (anchors-of t1 k lag))
-                             (when (sp/pending? sp) (sp/abandon sp))
+                             (when (sp/pending? sp) (sp/abandon! sp))
                              (sp/release-world! session world0)
                              (done {:sp (:trace/pending t1) :value (:trace/pending-value t1)})))
                          (catch #?(:clj Throwable :cljs :default) e (fail! e))))
@@ -1069,7 +1097,7 @@
             (move-particle! [slot {:keys [sp value]} done]
               (try
                 (let [world0 (:savepoint/world sp)
-                      k (rtp/get-state world0 [:inference :barriers])
+                      k (spindel/get-in-world world0 [:inference :barriers])
                       w0 (weight-of world0)
                       t0 (assoc (particle-trace session world0) :trace/pending sp :trace/pending-value value)
                       ;; stops at this particle's own k-th barrier
@@ -1078,18 +1106,19 @@
                       steps (:moves rejuvenate 1)
                       move (rejuvenation-move rejuvenate)
                       finish (fn [t]
-                               (if (= (:fork-id (:trace/world t)) (:fork-id world0))
+                               (if (identical? (:trace/world t) world0)
                                  (done {:sp sp :value value})
                                  (let [w (:trace/world t)]
                                    ;; the moved particle continues in the
                                    ;; replay's world: it is the slot's now, with
                                    ;; the slot's weight
-                                   (rtp/swap-state! w [:inference :slot] (constantly slot))
-                                   (rtp/swap-state! w [:inference :log-weight] (constantly w0))
+                                   (spindel/update-in-world! w [:inference :slot] (constantly slot))
+                                   (spindel/update-in-world! w [:inference :log-weight] (constantly w0))
                                    ;; and does not keep the displaced world
-                                   ;; alive as the source of reused spins
-                                   (rtp/swap-state! w [:engine/reuse-source] (constantly nil))
+                                   ;; alive as the source of reused tasks
                                    (sp/install-handlers! w @handler-table)
+                                   (when (sp/pending? sp) (sp/abandon! sp))
+                                   (sp/release-world! session world0)
                                    (done {:sp (:trace/pending t) :value (:trace/pending-value t)}))))]
                   (letfn [(step [j t]
                             (if (= j steps)
@@ -1140,21 +1169,25 @@
                   sp/result-site
                   (fn [{world :savepoint/world result :savepoint/payload}]
                     (if-let [slot (slot-of world)]
-                      (do (swap! state assoc-in [:done slot] {:sample (sample-of world result)
-                                                              :log-weight (weight-of world)
-                                                              :stage (stage-of world)})
-                  ;; the Sample holds what the measure needs; give the world
-                  ;; back now instead of holding every finished particle until
-                  ;; the session closes
-                          (sp/release-world! session world)
-                          (if batch
-                            (batch-finished! (stage-of world))
-                            (arrived!)))
+                      (let [stage (stage-of world)]
+                        (swap! state assoc-in [:done slot] {:sample (sample-of world result)
+                                                            :log-weight (weight-of world)
+                                                            :stage stage})
+                        ;; the Sample holds what the measure needs; give the
+                        ;; world back now instead of holding every finished
+                        ;; particle until the session closes
+                        (sp/release-world! session world)
+                        (if batch
+                          (batch-finished! stage)
+                          (arrived!)))
               ;; a program without savepoints: one deterministic particle
                       (finish! on-done (m/empirical (vec (repeat n [(sample-of world result) 0.0]))))))
                   sp/error-site
                   (fn [{error :savepoint/payload}] (fail! error))
-                  sp/abandoned-site (fn [_] nil)})
+                  ;; a particle abandoned by this controller ends quietly; a
+                  ;; world given back by its owner (the inference cancelled)
+                  ;; stops it
+                  sp/abandoned-site (fn [e] (when (lt/released-end? e) (fail! (:savepoint/payload e))))})
         (if adopt
           ;; a copy of another population at a stream barrier: every waiting
           ;; particle's world is forked and continues under this controller
@@ -1163,7 +1196,7 @@
             ((all-forked (mapv streaming slots))
              (fn [children]
                (doseq [[slot child] (map vector slots children)]
-                 (rtp/swap-state! (:savepoint/world child) [:inference :slot] (constantly slot))
+                 (spindel/update-in-world! (:savepoint/world child) [:inference :slot] (constantly slot))
                  (sp/install-handlers! (:savepoint/world child) @handler-table))
                (swap! state assoc
                       :streaming (zipmap slots children)
@@ -1178,7 +1211,7 @@
               ;; for tests that enumerate the two halves of a sweep apart
               ((if-let [paths (::retained-paths opts)]
                  (fn [resolve _] (resolve paths))
-                 (retained-stages model retained policy rejuvenate anchor? lag seed executor))
+                 (retained-stages model retained policy rejuvenate anchor? lag seed executor opts))
                (fn [paths]
                  (try
                    (reset! stages paths)
@@ -1204,22 +1237,22 @@
                                      {:type ::fork-while-running})))
                    (swap! leases inc)
                    (run-particles nil n
-                                  (assoc opts :adopt {:root root :session session :leases leases
+                                  (assoc opts :adopt {:owned-root? owned-root? :session session :leases leases
                                                       :seed (sp/derive-seed seed ::fork (swap! forks inc))
                                                       :barriers @barriers
                                                       :population st})
                                   callbacks))))})))
 
 (defn smc
-  "Run `model` (a spin) with `n` particles. Options: `:resample-threshold`
+  "Run `model` (a function creating a task) with `n` particles. Options: `:resample-threshold`
   (ESS fraction, default 0.5; the ESS never exceeds N, so ##Inf resamples
   at every barrier, as conditional SMC does), `:policy` (an `foerster.runtime.trace/policy`,
   default the prior with no options), `:executor` for the root world,
-  `:root` a world to run in instead of a fresh one, `:copy? true` to make
-  particles by copying worlds (`effects.savepoint/copy`: a world holding a
-  system that may not be copied is refused, each copy gets an even share of
-  its world's budget; the root must be a world of the session's `:scope`),
-  and session options (`effects.savepoint/open!`).
+  `:root` a caller-owned world to run in instead of a fresh one, `:copy? true` to make
+  particles with `org.replikativ.spindel.savepoint/copy!`. A live publication
+  must be armed and its run must hold no other resource. The session opens
+  on the owner world with `org.replikativ.spindel.savepoint/open!` and the
+  session options `:seed` and `:handlers`.
 
   `:retained` {address value} makes it CONDITIONAL SMC (particle Gibbs):
   particle 0 follows those choices, every barrier resamples, and particle 0
@@ -1274,7 +1307,7 @@
   `:batch`.
 
   `:resampling` is `:systematic` (default), `:stratified`, `:residual` or
-  `:multinomial` (`measure/resample`). The measure's `:history` has a map per
+  `:multinomial` (`foerster.weights/resample`). The measure's `:history` has a map per
   barrier: `:ess` before resampling, `:resampled?`, `:log-mean-weight` (the
   barrier's factor of the evidence) and, with `:genealogy? true`, the
   `:ancestors` each slot was resampled from.
@@ -1284,7 +1317,7 @@
   runs with `stream` instead."
   [model n & [opts]]
   (fn [resolve reject]
-    (let [[resolve reject] (sp/in-callers-world resolve reject)]
+    (let [[resolve reject] [resolve reject]]
       (run-particles model n opts
                      {:on-done resolve
                       :on-error reject}))))
@@ -1297,7 +1330,7 @@
   it."
   [start]
   (fn [resolve reject]
-    (let [waiting (atom (sp/in-callers-world resolve reject))
+    (let [waiting (atom [resolve reject])
           ;; {:controller c} once made; {:deferred thunk} a step that came first
           cell (atom {})
           controller #(:controller @cell)
@@ -1312,7 +1345,7 @@
                                   (not done?)
                                   (assoc :push (fn [y]
                                                  (fn [res' rej']
-                                                   (reset! waiting (sp/in-callers-world res' rej'))
+                                                   (reset! waiting [res' rej'])
                                                    ((:supply! (controller)) y)))
                                          :fork (when (:fork (controller))
                                                  (fn []
@@ -1340,7 +1373,9 @@
                the population: every waiting particle's world is forked, and
                the copy is pushed, resampled and closed on its own (absent
                with `:anchors`, `:retained` or copied worlds)
-     :close    (fn []) giving the worlds back}
+     :close    (fn []) requesting cleanup
+     :close-operation CPS operation joining cleanup, including release of
+                a fresh root when its last controller closes}
 
   Each push costs the particles' work up to their next stream site; nothing
   already seen is re-run. `opts` as for `smc`, and

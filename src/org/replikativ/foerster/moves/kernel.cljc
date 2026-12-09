@@ -333,7 +333,8 @@
 (defn proposal-mh-kernel
   "A Markov-chain kernel making `num-iterations` MH moves with the proposal
   program `proposal` (`foerster.runtime.gfi/mh-proposal`: a function of the current
-  choices and `:args` returning a spin that proposes model addresses). It
+  choices and `:args` returning a model (a function creating a task) that
+  proposes model addresses). It
   composes through `cycle` and `mixture`; chains only, as
   `involutive-kernel`. Output options as for every chain kernel."
   [num-iterations proposal & [{:keys [args] :as opts}]]

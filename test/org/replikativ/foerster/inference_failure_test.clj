@@ -6,13 +6,14 @@
   (:refer-clojure :exclude [await])
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [org.replikativ.foerster.core :as infer]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
-            [org.replikativ.spindel.effects.await :refer [await]]
-            [org.replikativ.spindel.engine.context :as ctx]
-            [org.replikativ.spindel.engine.core :as rtc]))
+            [org.replikativ.foerster.dist :as dist]
+            [org.replikativ.foerster.runtime.lifetime :as lifetime]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
+            [org.replikativ.foerster.runtime.async :refer [await-op]]
+            [org.replikativ.spindel.savepoint :as sp]))
 
 (defn clean-context-fixture [f]
-  (binding [rtc/*execution-context* nil]
+  (spindel/with-world nil
     (f)))
 
 (use-fixtures :each clean-context-fixture)
@@ -22,20 +23,20 @@
             the failure to the caller within a bounded time — not hang
             forever waiting for completion notifications that will
             never arrive."
-    (let [context (ctx/create-execution-context)]
+    (let [context (spindel/world)]
       (try
-        (binding [rtc/*execution-context* context]
+        (spindel/with-world context
           (let [;; A model whose spin body throws — every particle fails
             ;; identically. This mirrors the production failure mode
             ;; (a broken model where `sample` runs outside spin context
             ;; and throws on every particle).
-                failing-model (spin
-                               (throw (ex-info "model went boom"
-                                               {:reason :regression-test})))
+                failing-model (fn [] (task
+                                      (throw (ex-info "model went boom"
+                                                      {:reason :regression-test}))))
 
-                outer (spin
+                outer (task
                        (try
-                         (let [m (await (infer/smc-infer failing-model 3))]
+                         (let [m (await-op (infer/smc-infer failing-model 3))]
                         ;; Should never reach here — the inference must
                         ;; throw the InferenceFailure rather than return
                         ;; a measure when every particle errored.
@@ -49,7 +50,7 @@
         ;; would block on the inference forever. 5s is generous — the
         ;; expected path is "fail fast, the moment any particle throws"
         ;; (well under 1s with 3 particles).
-                result (deref outer 5000 ::timed-out)]
+                result (spindel/value outer 5000 ::timed-out)]
             (is (not= ::timed-out result)
                 "smc-infer must NOT hang when particles fail")
             (when (not= ::timed-out result)
@@ -60,4 +61,100 @@
                   "thrown error message identifies it as an inference failure")
               (is (re-find #"boom" (str (:cause-message result)))
                   "the original model error is preserved as the cause"))))
-        (finally (ctx/stop-context! context))))))
+        (finally (spindel/release-world! context))))))
+
+(deftest terminal-particle-does-not-release-worlds-during-launch
+  (let [caller (spindel/world)
+        error (ex-info "first particle failed" {})
+        handled (promise)
+        launch (promise)
+        closed? (atom false)
+        install! sp/install-handlers!
+        resume! sp/resume!
+        close! sp/close-op]
+    (try
+      (with-redefs [sp/install-handlers!
+                    (fn [world handlers]
+                      (install! world
+                                (if-let [on-error (get handlers sp/error-site)]
+                                  (assoc handlers sp/error-site
+                                         (fn [event]
+                                           (on-error event)
+                                           (when (identical? error (:savepoint/payload event))
+                                             (deliver handled true))))
+                                  handlers)))
+                    sp/resume!
+                    (fn [savepoint value]
+                      (let [first-particle? (and (= :first-choice (:savepoint/address savepoint))
+                                                 (zero? (spindel/get-in-world (:savepoint/world savepoint)
+                                                                              [:inference :slot])))]
+                        (resume! savepoint value)
+                        (when first-particle?
+                          (deliver launch [(deref handled 5000 ::timed-out) @closed?]))))
+                    sp/close-op
+                    (fn [session]
+                      (fn [resolve reject]
+                        (reset! closed? true)
+                        ((close! session) resolve reject)))]
+        (let [t (spindel/with-world caller
+                  (infer/smc-infer
+                   (fn [] (task (infer/sample (dist/flip 0.5) :id :first-choice)
+                                (throw error)))
+                   2 {:seed 17}))
+              result (try (spindel/value t 5000 ::timed-out)
+                          (catch Exception e e))]
+          (is (identical? error (ex-cause result)))
+          (is (= [true false] (deref launch 5000 ::timed-out))
+              "the first particle's error is handled while the launch still owns its worlds")
+          (is @closed?)))
+      (finally
+        (spindel/release-world! caller)
+        (is (true? (spindel/await-complete caller 5000 ::timed-out)))))))
+
+(deftest cancellation-waits-for-admitted-particle-setup-before-releasing-worlds
+  (let [caller (spindel/world)
+        admitted (promise)
+        cancelled (promise)
+        updated (promise)
+        release-requested? (atom false)
+        update! spindel/update-in-world!
+        release! spindel/release-world!
+        cancel! lifetime/cancel!]
+    (try
+      (with-redefs [lifetime/cancel!
+                    (fn [l]
+                      (cancel! l)
+                      (deliver cancelled @release-requested?))
+                    spindel/release-world!
+                    (fn [world]
+                      (reset! release-requested? true)
+                      (release! world))
+                    spindel/update-in-world!
+                    (fn [world path f & args]
+                      (if (and (= [:inference :slot] path) (deliver admitted world))
+                        (do
+                          (deref cancelled 5000 ::timed-out)
+                          (try
+                            (let [result (apply update! world path f args)]
+                              (deliver updated :updated)
+                              result)
+                            (catch Exception e
+                              (deliver updated e)
+                              (throw e))))
+                        (apply update! world path f args)))]
+        (let [t (spindel/with-world caller
+                  (infer/smc-infer
+                   (fn [] (task (infer/sample (dist/flip 0.5) :id :first-choice)
+                                (spindel/await (spindel/deferred))))
+                   2 {:seed 17}))
+              particle (deref admitted 5000 ::timed-out)]
+          (is (spindel/world? particle))
+          (spindel/cancel-task! t)
+          (is (false? (deref cancelled 5000 ::timed-out))
+              "cancellation defers requesting world release until admitted setup returns")
+          (is (= :updated (deref updated 5000 ::timed-out)))
+          (when (spindel/world? particle)
+            (is (true? (spindel/await-complete particle 5000 ::timed-out))))))
+      (finally
+        (spindel/release-world! caller)
+        (is (true? (spindel/await-complete caller 5000 ::timed-out)))))))

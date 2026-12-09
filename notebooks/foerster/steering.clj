@@ -9,23 +9,21 @@
 ;; as training data.
 
 (ns foerster.steering
-  (:require [org.replikativ.foerster.core :as infer]
+  (:require [foerster.notebook :as notebook]
+            [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.amortized.learn :as learn]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.inference.steer :as steer]
-            [org.replikativ.spindel.core :as sp]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
+            [org.replikativ.spindel.core :refer [task]]
             [scicloj.kindly.v4.kind :as kind]))
-
-(def world (sp/create-execution-context))
 
 (defn run
   "Run the inference `(make)` returns, seeded."
   [seed make]
   (random/set-seed! seed)
-  (sp/with-context world @(make)))
+  (notebook/run! make))
 
 (defn mean
   "Posterior mean of `f` of the program's value."
@@ -46,7 +44,7 @@
 (def steps 5)
 
 (defn coin-step [heads]
-  (spin (+ heads (if (< (random/uniform01) 0.5) 1 0))))
+  (task (+ heads (if (< (random/uniform01) 0.5) 1 0))))
 
 (def exact
   (let [p (/ (Math/exp lambda) (+ 1 (Math/exp lambda)))]
@@ -71,8 +69,8 @@ exact
 
 (def steered
   (array-map
-   "twisted" (run 41 #(infer/smc-infer (process true) 1000 {:resampling :stratified}))
-   "best-of-N" (run 41 #(infer/smc-infer (process false) 1000 {:resampling :stratified}))))
+   "twisted" (run 41 #(infer/smc-infer (fn [] (process true)) 1000 {:resampling :stratified}))
+   "best-of-N" (run 41 #(infer/smc-infer (fn [] (process false)) 1000 {:resampling :stratified}))))
 
 (kind/table {:column-names ["steering" "mean heads" "log evidence"]
              :row-vectors (into [["exact" (:mean exact) (:log-evidence exact)]]
@@ -91,17 +89,17 @@ exact
 ;; the target. Here the steps come from a coin with heads 0.8:
 
 (defn biased-step [heads]
-  (spin (if (< (random/uniform01) 0.8)
+  (task (if (< (random/uniform01) 0.8)
           (steer/weighted (inc heads) (Math/log (/ 0.5 0.8)))
           (steer/weighted heads (Math/log (/ 0.5 0.2))))))
 
 (def biased
-  (run 43 #(infer/smc-infer (steer/model {:init 0
+  (run 43 #(infer/smc-infer (fn [] (steer/model {:init 0
                                           :step biased-step
                                           :done? (constantly false)
                                           :max-steps steps
                                           :value (fn [heads] (* lambda heads))
-                                          :reward (fn [heads] (* lambda heads))})
+                                          :reward (fn [heads] (* lambda heads))}))
                             1000 {:resampling :stratified})))
 
 {:mean-heads (mean biased identity)

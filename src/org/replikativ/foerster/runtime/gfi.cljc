@@ -12,27 +12,24 @@
     regenerate(t, s)  w = log p(t')/p(t) + log q(t | t')/q(t' | t)
 
   so importance sampling is `generate`, and MH with a selection is
-  `regenerate` accepted on its weight. A model is a spin whose sample sites
-  are named with `:id` (or addressed structurally, see `addressing/site-address!`);
-  constraints are keyed by those addresses.
+  `regenerate` accepted on its weight. A model is a function creating a task
+  (`(fn [] (task …))`) whose sample sites are named with `:id` (or addressed
+  structurally, `[frame key]`); constraints are keyed by those addresses.
 
   Every operation returns a CPS operation `(fn [resolve reject])`.
   `simulate`, `generate` and `assess` run in a root world and savepoint session
   of their own (a session runs one computation, and a world hosts one
-  session); the worlds live until `close!`.
+  session), made when the operation starts, so a task body may call them and
+  `await-op` the result; the worlds live until `close!`.
   `update` and `regenerate` replay inside the session of the trace they are
   given and leave that trace intact: the caller keeps one of the two and gives
   the other back with `spindel.trace/release!`."
   (:refer-clojure :exclude [update await])
   (:require [org.replikativ.foerster.runtime.scope :as scope]
-            [org.replikativ.spindel.effects.savepoint :as sp]
-            [org.replikativ.spindel.engine.context :as ctx]
-            [org.replikativ.spindel.engine.core :as ec]
-            [org.replikativ.spindel.engine.protocols :as rtp]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
-            [org.replikativ.spindel.effects.await :refer [await]]
-            [org.replikativ.spindel.world.scope :as world-scope]
-            [org.replikativ.spindel.select :as sel]
+            [org.replikativ.foerster.runtime.lifetime :as lt]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
+            [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.foerster.select :as sel]
             [org.replikativ.spindel.trace :as trace]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.random :as random]))
@@ -43,13 +40,43 @@
                             (catch #?(:clj Throwable :cljs :default) e (reject e))))
                reject)))
 
+(defn- session-opts
+  "The options of a run's savepoint session: `:handlers` and `:seed` from
+  `opts` (by default `::session-seed`, else a fresh seed)."
+  [opts]
+  (select-keys (merge {:seed (or (::session-seed opts) (random/fresh-seed))} opts)
+               [:handlers :seed]))
+
+;; Ownership follows the session, including traces produced by replay.
+(def ^:private owned-sessions
+  #?(:clj (java.util.Collections/synchronizedSet
+           (java.util.Collections/newSetFromMap (java.util.WeakHashMap.)))
+     :cljs (js/WeakSet.)))
+
+(defn- close-session [session]
+  (lt/close-session-op session
+                       (when #?(:clj (.contains ^java.util.Set owned-sessions session)
+                                :cljs (.has owned-sessions session))
+                         (sp/root session))))
+
+(defn- owned-session [opts allocate-root]
+  (let [session-opts (session-opts opts)
+        allocate (fn []
+                   (let [session (lt/open-session! (allocate-root) true session-opts)]
+                     #?(:clj (.add ^java.util.Set owned-sessions session)
+                        :cljs (.add owned-sessions session))
+                     session))]
+    (if-let [resources (:inference-scope opts)]
+      (scope/acquire! resources allocate close-session)
+      (allocate))))
+
 (defn- deliver-run
   "Run `model` under `policy` in `session`; resolve its trace, or close the
   session and reject when the program throws."
   [session model policy anchor? resolve reject]
   (let [fail (fn [error]
-               ((sp/close! session) (fn [_] (reject error)) (fn [_] (reject error))))]
-    ((trace/run session model policy {:anchor? anchor?})
+               ((close-session session) (fn [_] (reject error)) (fn [_] (reject error))))]
+    ((itrace/run session model policy {:anchor? anchor?})
      (fn [t]
        ;; a program that threw is a failed run, not a trace
        (if-let [error (:trace/error t)]
@@ -59,63 +86,26 @@
 
 (defn- canonical-run*
   "`run*` in a fork of `source`, a frozen fork of the caller's world
-  (`:world-policy :fork`): the run's root is forked from it into a world
-  scope of its own (`:world-opts`, `:executor`), which its session joins and
-  closing it discards. The model runs whole, from a start site its moves can
-  re-execute it from (`itrace/canonical-anchor?`). The session exists once
-  the fork resolves: `:session` is nil, and the run is released through
-  `:inference-scope`, or by closing the trace's session."
-  [model policy source {:keys [executor inference-scope world-opts] :as opts}]
-  (let [scope (world-scope/create {:purpose :gfi :retain-released? false
-                                   :fork-opts (cond-> (or world-opts {})
-                                                executor (assoc :executor executor))})
-        state (atom {:session nil :released? false})
-        release (fn [_]
-                  (fn [resolve reject]
-                    (let [{:keys [session]} (swap! state assoc :released? true)]
-                      (if session
-                        ((sp/close! session) resolve reject)
-                        ((world-scope/discard-when-quiescent! scope) resolve reject)))))
-        session-opts (merge {:purpose :gfi :seed (random/fresh-seed)}
-                            (dissoc opts :executor :inference-scope :world-opts :canonical-source
-                                    :fork-opts :retain-released?)
-                            {:scope scope})]
-    (when inference-scope
-      (scope/acquire! inference-scope (constantly state) release))
-    {:session nil
-     :operation
-     (fn [resolve reject]
-       (let [[resolve reject] (sp/in-callers-world resolve reject)
-             give-up (fn [error]
-                       ((world-scope/discard-when-quiescent! scope)
-                        (fn [_] (reject error)) (fn [_] (reject error))))]
-         (world-scope/fork!
-          scope source nil
-          (fn [{root :child-ctx}]
-            (if (:released? @state)
-              (give-up (ex-info "The run was released before it started" {:type ::released}))
-              (try
-                (itrace/mark-canonical! root)
-                (let [session (sp/open! root session-opts)
-                      after (swap! state #(if (:released? %) % (assoc % :session session)))]
-                  (if (:released? after)
-                    ((sp/close! session)
-                     (fn [_] (reject (ex-info "The run was released before it started" {:type ::released})))
-                     reject)
-                    (deliver-run session
-                                 (binding [ec/*execution-context* root]
-                                   (spin (sp/savepoint :org.replikativ.foerster.inference.smc/start nil)
-                                         (await model)))
-                                 policy itrace/canonical-anchor? resolve reject)))
-                (catch #?(:clj Throwable :cljs :default) error (give-up error)))))
-          give-up)))}))
+  (`:world-policy :fork`): the run's root is a host fork of it. The model
+  runs whole, from a start site its moves can re-execute it from
+  (`itrace/canonical-anchor?`)."
+  [model policy source opts]
+  (let [session (owned-session opts #(lt/fork opts source))
+        _ (itrace/mark-canonical! (sp/root session))]
+    {:session session
+     :operation (fn [resolve reject]
+                  (deliver-run session
+                               (fn [] (task (sp/savepoint :org.replikativ.foerster.inference.smc/start nil)
+                                            (spindel/await (model))))
+                               policy itrace/canonical-anchor? resolve reject))}))
 
 (declare run-fresh*)
 
 (defn- run*
   "{:session s :operation op}: `model` under `policy` in a new root world and
   session `s`, run by the CPS operation `op`. Options: `:executor` for the
-  root world, the rest are session options (`effects.savepoint/open!`). A run
+  fresh JVM root and `:seed` and `:handlers` for
+  `org.replikativ.spindel.savepoint/open!` on the owner world. A run
   that fails — the program throws — closes its session and rejects
   (`::model-failed`, the program's error its cause). With
   `:canonical-source`, a frozen fork of the caller's world, the run forks
@@ -126,29 +116,32 @@
     (run-fresh* model policy opts)))
 
 (defn- run-fresh*
-  [model policy {:keys [executor inference-scope] :as opts}]
-  (let [root (if executor
-               (ctx/create-execution-context :executor executor)
-               (ctx/create-execution-context))
-        allocate #(sp/open! root (merge {:purpose :gfi
-                                         :seed (random/fresh-seed)
-                                         :fork-opts {:systems :none}
-                                         :retain-released? false}
-                                        (dissoc opts :executor :inference-scope)))
-        session (if inference-scope
-                  (scope/acquire! inference-scope allocate sp/close!)
-                  (allocate))]
+  [model policy {:keys [executor] :as opts}]
+  (let [session (owned-session opts #(lt/world opts (when executor {:executor executor})))]
     {:session session
      :operation (fn [resolve reject]
                   (deliver-run session model policy itrace/anchor? resolve reject))}))
 
-(defn- run [model policy opts]
-  (:operation (run* model policy opts)))
+(defn- run
+  "The CPS operation of `run*`. Its root world and session are made when
+  the operation starts, as host code, so a task body may call this and
+  `await-op` the result (a body may not create or open a world, B7). The
+  session's seed is drawn when this is called, from the generator current
+  here, so a seeded program draws the same seeds wherever the operation
+  starts. Failing to make them (a closed lifetime or inference scope)
+  rejects."
+  [model policy opts]
+  (let [opts (assoc opts ::session-seed (random/fresh-seed))]
+    (fn [resolve reject]
+      (when-let [r (try (run* model policy opts)
+                        (catch #?(:clj Throwable :cljs :default) e (reject e) nil))]
+        ((:operation r) resolve reject)))))
 
 (defn run-policy*
   "As `run-policy`, but returns {:session s :operation op}: the session is
   known before the run ends, for a caller that must close it whatever
-  happens to others."
+  happens to others. The root world and session are made when this is
+  called, so call it as host code (a driver), not in a task body."
   ([model policy] (run-policy* model policy nil))
   ([model policy opts] (run* model policy opts)))
 
@@ -159,10 +152,10 @@
   ([model policy opts] (run model policy opts)))
 
 (defn close!
-  "Give back every world of `trace`'s session: the trace and every trace
-  replayed from it. Returns a CPS operation."
+  "Close the session of `trace` and every trace replayed from it. Release
+  and join the root if GFI allocated it. Returns a CPS operation."
   [trace]
-  (sp/close! (:trace/session trace)))
+  (close-session (:trace/session trace)))
 
 (defn- entry-map [trace]
   (into {} (map (juxt :address identity)) (itrace/entries trace)))
@@ -216,8 +209,10 @@
                reject)))
 
 (defn simulate
-  "Run `model` (a spin) drawing every sample site from its prior. Resolves the
-  trace. Options as for `run`: `:executor` and session options."
+  "Run `model` (a function creating a task) under the default trace policy.
+  Fresh latent draws use each site's `:proposal` when present, otherwise
+  its prior. Observations are scored. Resolves the trace. Options as for
+  `run`: `:executor` and session options."
   ([model] (simulate model nil))
   ([model opts]
    (run model (itrace/policy) opts)))
@@ -325,9 +320,10 @@
                         (itrace/reexecute trace (let [existing (filter #(contains? old-by %) (keys constraints))]
                                                   (if (seq existing) (set existing) #{from}))
                                           (itrace/policy {:keep? true :constraints fixed :out-of-support :keep
-                                                          :draw (fn [sp _]
-                                                                  (when-let [[_ v] (find moved (:savepoint/address sp))]
-                                                                    {:value v :symmetric? true}))})
+                                                          :draw (itrace/targeted (keys moved)
+                                                                                 (fn [sp _]
+                                                                                   {:value (get moved (:savepoint/address sp))
+                                                                                    :symmetric? true}))})
                                           {:anchor? itrace/anchor?}))
                       constraints allow-unvisited?
                       (fn [t' done] (trace/release! t' trace) (done))
@@ -359,7 +355,7 @@
 (defn regenerate
   "Draw the selected sample sites afresh from their priors and run the
   computation again from the earliest of them, keeping every other site.
-  `selection` is a set of addresses or a selector (`spindel.select`).
+  `selection` is a set of addresses or a selector (`foerster.select`).
 
   Resolves {:trace t' :weight w}, w = the Metropolis-Hastings log ratio of
   the move without a site-selection term: accepting on it is MH with this
@@ -371,9 +367,7 @@
       (fn [resolve _] (resolve {:trace trace :weight 0.0}))
       (then (itrace/reexecute trace targets
                               (itrace/policy {:keep? true
-                                              :draw (fn [sp old-entry]
-                                                      (when (contains? targets (:savepoint/address sp))
-                                                        (itrace/prior-draw sp old-entry)))})
+                                              :draw (itrace/targeted targets itrace/prior-draw)})
                               {:anchor? itrace/anchor?})
             (fn [t'] {:trace t' :weight (itrace/mh-log-ratio trace t' (constantly 0.0))})))))
 
@@ -398,7 +392,7 @@
 (defn mh-proposal
   "One Metropolis-Hastings move with a custom proposal: `proposal` is a
   function `(fn [choices & args])` of the current choices ({address value})
-  returning a spin whose sample sites are named by the MODEL addresses they
+  returning a model (a function creating a task) whose sample sites are named by the MODEL addresses they
   propose — any number of them jointly, correlated as the proposal program
   likes (Gen's `metropolis_hastings(trace, proposal, args)`).
 
@@ -414,7 +408,7 @@
   [trace proposal & args]
   (fn [resolve reject]
     (let [world (:trace/world trace)
-          move (rtp/swap-state! world [:inference ::proposals] (fnil inc 0))
+          move (get-in (spindel/update-in-world! world [:inference ::proposals] (fnil inc 0)) [:inference ::proposals])
           seed-of (fn [role] (sp/derive-seed (sp/seed world) ::proposal [move role]))]
       ((simulate (apply proposal (itrace/choices trace) args) {:seed (seed-of :forward)})
        (fn [fwd]

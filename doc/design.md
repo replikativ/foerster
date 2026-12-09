@@ -4,8 +4,8 @@ foerster is inference built from one primitive of
 [spindel](https://github.com/replikativ/spindel): the **savepoint**. This
 guide explains how, for readers who want to write an algorithm or understand
 the ones there are. The savepoint itself — its laws, sessions, worlds — is
-described in spindel's
-[savepoints design](https://github.com/replikativ/spindel/blob/main/docs/savepoints.md).
+specified in spindel's engine specification,
+[§8.2 Savepoints](https://github.com/replikativ/spindel/blob/main/docs/engine-spec.md#82-savepoints-r7-r17).
 
 ## Sites are savepoints
 
@@ -99,9 +99,9 @@ under a policy, and `trace/reexecute` re-runs a trace after a move.
   **block Gibbs** selects blocks of sites by a selector and moves each with
   its own kernel. A kept value that fell out of its site's support is drawn
   again; a move whose reverse would keep the new value (overlapping
-  supports) is refused. Limits: the reverse move is scored under the prior,
-  so a custom proposal must be the prior or symmetric, and a block's
-  membership must not depend on the move.
+  supports) is refused. An asymmetric `foerster.proposal` supplies its own reverse log density.
+  Moves that redraw a target from its prior score the reverse draw under
+  that prior. A block move must preserve the block's membership.
   Chain kernels compose: `k/cycle` runs several in turn, `k/mixture` one
   picked at random per iteration; both are kernels again and nest.
 - **HMC-within-Gibbs** moves block sites along the gradient of the block's
@@ -147,7 +147,7 @@ under a policy, and `trace/reexecute` re-runs a trace after a move.
 ## Programmable inference and settled results
 
 `foerster.program` composes initialization, target advancement, resampling,
-Markov moves and scored transport with ordinary `spin` / `await` and Clojure
+Markov moves and scored transport with ordinary `task` / `await-op` and Clojure
 control flow. Value populations and complete-trace populations share normalized
 selection weights and total-mass accounting. Markov transitions are compiled by
 `foerster.moves.transition`; proposals and weighted transport have separate contracts.
@@ -185,12 +185,11 @@ methods that support their stronger ownership contract.
 ## Canonical worlds
 
 With `:world-policy :fork` the model runs in a frozen fork of the caller's
-world, the root, and its session's worlds join the root's scope; every
-particle runs the whole model, is a copy of a world (grades checked, budgets
-split), and every world is discarded before the result is delivered. See
-[worlds](worlds.md). Markov chains, tempered SMC, parallel tempering, PMMH
-and inference programs fork their worlds from one frozen fork of the
-caller's world; SMC² runs in fresh worlds only.
+world. On the JVM canonical SMC can consume a savepoint to create copies;
+Spindel checks that the live publication is armed and its run holds no other
+resource. ClojureScript uses savepoint forks. Inference discards its worlds
+before delivering the result. See [worlds](worlds.md) for the available
+fork paths and the resource rules.
 
 ## Not implemented yet
 
@@ -200,7 +199,6 @@ caller's world; SMC² runs in fresh worlds only.
   amortized inference. (`:proposal`, a guide distribution the program
   computes, is implemented: a fresh draw comes from it and the weight takes
   log p − log q.)
-- Markov chains in canonical worlds.
 - Resample-move inside conditional SMC with ancestor sampling (PGAS),
   refused: PGAS redraws the retained particle's past from the other
   particles' pre-move states, and its exact construction with moves is not
@@ -209,20 +207,16 @@ caller's world; SMC² runs in fresh worlds only.
 ## Incremental re-execution (Gen's combinators and argdiffs)
 
 Gen's `Map`, `Unfold` and argdiffs make incremental work explicit in its
-modeling interface. Foerster supports a narrower route through keyed child
-spins: on a complete trace, an admitted independent region can re-execute
-only selected keys. Ordinary MH and finite-support Gibbs use the shared
-trace re-execution operation; there is no separate incremental acceptance
-algorithm.
+modeling interface. Foerster's route is the tracked region
+(`foerster.tracked`): its sites are recorded in computations instead
+of published as savepoints, and a move on a complete trace re-runs only the
+computations that hold its targets (and what depends on their results), in
+a fork of the completed world. Ordinary MH and finite-support Gibbs use the
+shared trace re-execution operation; there is no separate incremental
+acceptance algorithm. Every other move replays from an anchor, correctly.
 
-Keys are an explicit independence and repeatability contract, not a proof
-that arbitrary application effects are safe to repeat. Partial streaming
-traces and SMC rejuvenation of partial keyed traces are not supported.
-Subsequent probability effects, unsupported control changes or nonlocal
-effects require prefix replay; without a valid preceding anchor the update
-fails rather than returning a stale trace. Trace and ownership bookkeeping
-can still scan the whole trace, so selected-key execution alone does not
-establish constant-time update cost.
+The region's computations must be repeatable: a contract, checked in tests,
+not a proof. A region is one SMC step.
 
 See [incremental trace inference](incremental-inference.org) for the admission
 rules, finite Gibbs contracts and validation fixtures. The same guide

@@ -2,7 +2,7 @@
   "The structure of a model, read from its source: which sites it has, what
   each one reads, and the facts an inference plan can be derived from.
 
-  `analyze` walks the macro-expanded body of a model (a `spin` form, or the
+  `analyze` walks the macro-expanded body of a model (a `task` or `spin` form, or the
   forms inside one) and returns its site graph:
 
     {:sites   {n {:kind :latent | :observed | :factor
@@ -21,7 +21,7 @@
   a call's result as reading everything its arguments read. A loop whose
   recurring values read none of its own sites runs independent iterations (a
   plate); otherwise it is sequential. What the walk cannot see — a site in a
-  closure, which the spin macro cannot see either — is listed under
+  closure, which the task macro cannot see either — is listed under
   `:unknown`, never guessed.
 
   Every value also carries its expression of the model's inputs, constants
@@ -40,8 +40,8 @@
   prints both."
   (:require [clojure.set :as set]
             [clojure.string :as str]
-            ;; `model` expands to a spin
-            [org.replikativ.spindel.spin.cps]))
+            ;; `model` expands to a task
+            [org.replikativ.spindel.core]))
 
 ;; -----------------------------------------------------------------------------
 ;; What the walk recognizes
@@ -57,7 +57,8 @@
     org.replikativ.foerster.core/factor :factor})
 
 (def ^:private spin-macros
-  '#{org.replikativ.spindel.spin.cps/spin})
+  '#{org.replikativ.spindel.core/task org.replikativ.spindel.core/spin
+     org.replikativ.spindel.impl.engine/task org.replikativ.spindel.impl.engine/spin})
 
 (def ^:private dist-ns "org.replikativ.foerster.dist")
 
@@ -204,8 +205,9 @@
                              :else [:loc (:line (meta form)) (:column (meta form))])
               :structural? (nil? id-form)
               ;; where it is written, as a site's runtime payload has it
+              ;; (`:site`: spindel's call-site hash of ns, line and column)
               :loc (when (:line (meta form))
-                     [(str (ns-name (:ns st))) (:line (meta form)) (:column (meta form))])
+                     (bit-and 0x3fffffff (hash [(str (ns-name (:ns st))) (:line (meta form)) (:column (meta form))])))
               :dist (cond-> {:args arg-values}
                       ctor (assoc :ctor ctor)
                       (not ctor) (assoc :expr dist-form))
@@ -488,33 +490,43 @@
                     (some? (:expr result)) {:expr (:expr result)})})))
 
 (defmacro analyze
-  "The site graph of the model `body` (a `spin` form or the forms inside one),
+  "The site graph of the model `body` (a `task` or `spin` form or the forms inside one),
   analyzed where it is written. Locals in scope are its inputs."
   [& body]
   `(quote ~(analyze-form (if (next body) (cons 'do body) (first body))
                          {:ns *ns* :locals (keys &env)})))
 
-(defonce ^:private applications
-  ;; spin -> [model args], weakly: what `applied` answers
-  (java.util.Collections/synchronizedMap (java.util.WeakHashMap.)))
+(def ^:dynamic *probe*
+  "Bound by `applied`: a `model` called under it records [model args] here
+  instead of making a task."
+  nil)
 
 (defn applied
-  "[model args] for a spin a `model` made, or nil."
-  [s]
-  (.get ^java.util.Map applications s))
+  "[model args] when the model thunk `thunk` applies a `model`, or nil. The
+  thunk is called once under a probe, in a world of its own released
+  afterwards: a `model` makes no task then; any other task is given up."
+  [thunk]
+  (let [probe (volatile! nil)
+        w (org.replikativ.spindel.core/world)]
+    (try
+      (org.replikativ.spindel.core/with-world w
+        (binding [*probe* probe]
+          (thunk)))
+      (finally (org.replikativ.spindel.core/release-world! w)))
+    @probe))
 
 (defmacro model
-  "`(fn args (spin body…))`, carrying the site graph of `body` as metadata
-  (`graph-of`): a model whose structure inference can read. The spins it
-  makes remember it and their arguments (`applied`)."
+  "`(fn args (task body…))`, carrying the site graph of `body` as metadata
+  (`graph-of`): a model whose structure inference can read. Called under
+  `applied`'s probe it records itself and its arguments instead."
   [args & body]
   (let [g (analyze-form (cons 'do body) {:ns *ns* :locals (concat (keys &env) (flatten args))})]
     `(let [self# (promise)
-           make# (fn ~args (org.replikativ.spindel.spin.cps/spin ~@body))
+           make# (fn ~args (org.replikativ.spindel.core/task ~@body))
            f# (with-meta (fn [& xs#]
-                           (let [s# (apply make# xs#)]
-                             (.put ^java.util.Map @#'applications s# [@self# (vec xs#)])
-                             s#))
+                           (if-let [probe# *probe*]
+                             (vreset! probe# [@self# (vec xs#)])
+                             (apply make# xs#)))
                 {::graph '~g
                  ::source {:ns '~(ns-name *ns*) :params '~args :body '~body}})]
        (deliver self# f#)

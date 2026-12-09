@@ -18,6 +18,7 @@
   log evidence (q normalized) is the stepping-stone estimate
   Σ_i log mean exp((β_{i+1} − β_i)·V) over chain i's states."
   (:require [org.replikativ.foerster.runtime.scope :as scope]
+            [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.moves.block-mh :as block-mh]
             [org.replikativ.foerster.dist :as dist]
@@ -26,7 +27,7 @@
             [org.replikativ.foerster.population.theta :as pop]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.trace :as itrace]
-            [org.replikativ.spindel.effects.savepoint :as sp]))
+            [org.replikativ.spindel.savepoint :as sp]))
 
 (def ^:private target-acceptance 0.234)
 
@@ -160,7 +161,7 @@
                  (:replicas st) (:labels st)))))))
 
 (defn parallel-tempering
-  "Non-reversible parallel tempering of `model` (a spin) that is one block
+  "Non-reversible parallel tempering of `model` (a function creating a task) that is one block
   with a `:sample` and `:sample-log-density` (the reference). Options:
 
     :chains   N + 1, the number of temperatures (default 10; about twice the
@@ -168,10 +169,11 @@
     :rounds   tuning rounds of 1, 2, 4, … scans (default 10); the last
               round's 2^(rounds−1) target-chain states are the sample
     :steps    random-walk steps per chain per scan (default the dimension)
-    :executor the worlds' executor
+    :executor the executor for fresh JVM roots
     :seed     fixes every draw (default: one from the process generator)
-    :canonical-source, :world-opts  the program runs in a fork of this
-              frozen fork of the caller's world (`foerster.runtime.canonical`)
+    :canonical-source  the program runs from this frozen snapshot of the
+              caller's Spindel-managed state and inherits its executor
+              (`foerster.runtime.canonical`). Fork overrides are refused.
 
   Returns a CPS operation resolving a Markov-chain measure of the target
   chain's `Sample`s (one chain, `:chain-lengths`), each written back to a
@@ -179,7 +181,7 @@
   estimate, which `m/log-marginal` returns; `:temperatures`, `:barrier` Λ, `:local-barrier`
   [[β r] …], `:round-trips` and `:swap-acceptance` diagnose the run."
   [model & [{:keys [chains steps executor seed canonical-source world-opts] n-rounds :rounds
-             :or {chains 10 n-rounds 10}}]]
+             :or {chains 10 n-rounds 10} :as opts}]]
   (when-not (and (int? chains) (>= chains 2))
     (throw (ex-info ":chains is at least 2" {:type ::invalid-chains :chains chains})))
   (when-not (pos-int? n-rounds)
@@ -191,7 +193,7 @@
      (fn [resolve reject]
        (let [seed (or seed (random/fresh-seed))
              {:keys [operation]} (gfi/run-policy* model (itrace/policy {:temperature 0.0})
-                                                  (cond-> {:inference-scope resources :seed (sp/derive-seed seed ::run 0)}
+                                                  (cond-> (lt/carry {:inference-scope resources :seed (sp/derive-seed seed ::run 0)} opts)
                                                     executor (assoc :executor executor)
                                                     canonical-source (assoc :canonical-source canonical-source
                                                                             :world-opts world-opts)))]

@@ -13,26 +13,23 @@
 
 (ns foerster.programmable
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.foerster.dist :as dist]
+  (:require [foerster.notebook :as notebook]
+            [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [sample observe]]
             [org.replikativ.foerster.runtime.gfi :as gfi]
             [org.replikativ.foerster.moves.involutive :as inv]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.trace :as trace]
-            [org.replikativ.spindel.core :as sp]
-            [org.replikativ.spindel.effects.await :refer [await]]
-            [org.replikativ.spindel.select :as select]
-            [org.replikativ.spindel.spin.cps :refer [spin]]))
+            [org.replikativ.spindel.core :refer [task]]
+            [org.replikativ.foerster.select :as select]))
 
-(def world (sp/create-execution-context))
 (random/set-seed! 7)
 
-;; The operations are CPS operations — functions of `resolve` and `reject`,
-;; the shape `await` takes inside a spin, so a spin composes them directly.
-;; At the REPL we deref such a spin:
+;; Trace operations take `resolve` and `reject` callbacks. The notebook's
+;; runner awaits them in a task and reads the result from the host.
 
 (defn run [operation]
-  (sp/with-context world @(spin (await operation))))
+  (notebook/run! (constantly operation)))
 
 ;; ## A model with addresses
 ;;
@@ -40,18 +37,18 @@
 ;; named with `:id`; the posterior of x is N(2/3, 2/3).
 
 (defn model []
-  (sp/with-context world
-    (spin
-     (let [x (sample (dist/normal 0.0 1.0) :id :x)
-           z (sample (dist/normal x 1.0) :id :z)]
-       (observe (dist/normal z 1.0) 2.0 :id :y)
-       x))))
+  (task
+   (let [x (sample (dist/normal 0.0 1.0) :id :x)
+         z (sample (dist/normal x 1.0) :id :z)]
+     (observe (dist/normal z 1.0) 2.0 :id :y)
+     x)))
 
 ;; ## The operations
 ;;
-;; **simulate** runs the program, every choice from its prior:
+;; **simulate** runs the program and scores observations. Here each latent
+;; draws from its prior. A site's `:proposal` would guide its fresh draw.
 
-(def t (run (gfi/simulate (model))))
+(def t (run (gfi/simulate model)))
 
 (trace/choices t)
 
@@ -63,14 +60,14 @@
 ;; observed sites. Averaging `exp(weight)` over runs with no constraints
 ;; estimates the evidence.
 
-(def g (run (gfi/generate (model) {:z 1.5})))
+(def g (run (gfi/generate model {:z 1.5})))
 
 {:choices (trace/choices (:trace g)) :weight (:weight g)}
 
 ;; **assess** scores a complete assignment of the latent sites — the log
 ;; joint density, observations included:
 
-(:weight (run (gfi/assess (model) {:x 0.5 :z 1.5})))
+(:weight (run (gfi/assess model {:x 0.5 :z 1.5})))
 
 ;; **update** changes some choices of an existing trace, keeps the others
 ;; (rescored under their distributions as they are now), and returns the
@@ -94,7 +91,7 @@
 ;; sampler for the posterior of x:
 
 (def xs
-  (loop [t (run (gfi/simulate (model))), i 0, xs []]
+  (loop [t (run (gfi/simulate model)), i 0, xs []]
     (if (= i 4000)
       (do (run (gfi/close! t)) xs)
       (let [{t' :trace} (run (gfi/mh t (if (even? i) #{:x} #{:z})))]
@@ -122,10 +119,9 @@
 ;; and replaces s by 1/s:
 
 (defn gamma-poisson []
-  (sp/with-context world
-    (spin (let [l (sample (dist/gamma 2.0 1.0) :id :l)]
-            (observe (dist/poisson l) 5 :id :y)
-            l))))
+  (task (let [l (sample (dist/gamma 2.0 1.0) :id :l)]
+          (observe (dist/poisson l) 5 :id :y)
+          l)))
 
 (defn scale-move [with-jacobian?]
   (let [log-q (fn [_ s] (- (Math/log (* 2.0 s))))]      ; log s ~ U(−1, 1)
@@ -139,7 +135,7 @@
                     :log-jacobian (if with-jacobian? (- (Math/log s)) 0.0)})}))
 
 (defn chain-mean [move]
-  (loop [t (run (gfi/simulate (gamma-poisson))), i 0, ls []]
+  (loop [t (run (gfi/simulate gamma-poisson)), i 0, ls []]
     (if (= i 4000)
       (do (run (gfi/close! t)) (/ (reduce + ls) (count ls)))
       (let [{t' :trace} (run (inv/step t move))]

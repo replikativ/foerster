@@ -1,6 +1,5 @@
 (ns org.replikativ.foerster.amortized-examples
   "Source-to-GSDM examples: no manual schemas or attention masks."
-  (:refer-clojure :exclude [await])
   (:require [clojure.java.io :as io]
             [org.replikativ.foerster.amortized :as a]
             [org.replikativ.foerster.amortized.compiler :as compiler]
@@ -9,20 +8,18 @@
             [org.replikativ.foerster.effects :refer [sample]]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.causal.counterfactual :as cf]
-            [org.replikativ.spindel.effects.await :refer [await]]
-            [org.replikativ.spindel.engine.context :as context]
-            [org.replikativ.spindel.engine.core :as engine]
-            [org.replikativ.spindel.spin.cps :refer [spin]]))
+            [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn gaussian-simulator []
-  (spin
+  (task
    (let [z (sample (d/normal 0 1) :id :z)
          x (sample (d/normal z 1) :id :x)
          y (sample (d/normal (+ (* 2 x) z) 1) :id :y)]
      {:z z :x x :y y})))
 
 (defn intervention-simulator []
-  (spin
+  (task
    (let [intervention (sample (d/flip 0.5) :id :intervention)
          ;; An explicit prior over two mechanism regimes: baseline versus a
          ;; shift intervention on the root x. This is not selection of an
@@ -37,11 +34,11 @@
     (/ 1.0 (+ 1.0 (Math/exp (- log-odds))))))
 
 (defn gaussian-checks [artifact]
-  (spin
-   (let [joint-conditioned (await (a/infer artifact {:x 1.0 :y 2.5} {:targets [:z] :draws 512 :seed 812}))
-         partial (await (a/infer artifact {:x 1.0} {:targets [:z] :draws 512 :seed 813}))
-         prior (await (a/infer artifact {} {:targets [:z] :draws 512 :seed 814}))
-         worlds (await (a/worlds artifact joint-conditioned {:x 1.0 :y 2.5} [[:z-zero {:z {:do 0.0}}]]))]
+  (task
+   (let [joint-conditioned (await-op (a/infer artifact {:x 1.0 :y 2.5} {:targets [:z] :draws 512 :seed 812}))
+         partial (await-op (a/infer artifact {:x 1.0} {:targets [:z] :draws 512 :seed 813}))
+         prior (await-op (a/infer artifact {} {:targets [:z] :draws 512 :seed 814}))
+         worlds (await-op (a/worlds artifact joint-conditioned {:x 1.0 :y 2.5} [[:z-zero {:z {:do 0.0}}]]))]
      {:x-y {:reference {:mean 0.5 :variance (/ 1.0 3)}
             :learned (select-keys (m/measure-stats joint-conditioned #(get (m/get-value %) :z)) [:mean :variance :std-dev :quantiles])}
       :x-only {:reference {:mean 0.5 :variance 0.5}
@@ -53,11 +50,11 @@
                        :complete? (every? #(= :complete (:status %)) worlds)}})))
 
 (defn intervention-checks [artifact]
-  (spin
+  (task
    (loop [remaining [0.0 2.0 3.0 4.0 6.0] reports []]
      (if (seq remaining)
        (let [y (first remaining)
-             posterior (await (a/infer artifact {:y y} {:targets [:intervention] :draws 512 :seed 911}))
+             posterior (await-op (a/infer artifact {:y y} {:targets [:intervention] :draws 512 :seed 911}))
              stats (m/measure-stats posterior #(if (get (m/get-value %) :intervention) 1.0 0.0))]
          (recur (rest remaining) (conj reports {:y y :reference (intervention-probability y)
                                                 :learned (:mean stats)}))) reports))))
@@ -65,6 +62,27 @@
 (defn save! [path artifact report]
   (io/make-parents path)
   (spit path (pr-str {:artifact (a/freeze (assoc artifact :validation (:checks report))) :report report})))
+
+(defn- value!
+  "The value of `x`, a task or a CPS operation, run in the bound world."
+  [x]
+  (spindel/value (async/as-task x)))
+
+(defn- in-world
+  "`(f)` with a new world bound. The world is then released and must
+  complete within a minute. A failure of `f` is rethrown, with a failed
+  release attached to it as suppressed."
+  [f]
+  (let [world (spindel/world)
+        release! #(do (spindel/release-world! world)
+                      (when-not (spindel/await-complete world 60000 false)
+                        (throw (ex-info "The world did not complete within a minute of its release" {}))))
+        r (try (spindel/with-world world (f))
+               (catch Throwable t
+                 (try (release!) (catch Throwable e (.addSuppressed t e)))
+                 (throw t)))]
+    (release!)
+    r))
 
 (defn -main [& [kind output]]
   (let [interventions? (= kind "interventions")
@@ -74,14 +92,15 @@
                                         :causal? true}
                                  focused? (assoc :targets [:z])))
         backend (gsdm/backend)]
-    (binding [engine/*execution-context* (context/create-execution-context)]
-      (let [artifact @(a/train task backend (if interventions?
-                                              {:simulations 4096 :updates 150000 :rate 0.0001 :seed 911}
-                                              {:simulations 4096 :seed 811
-                                               :stages [{:updates 100000 :rate 0.0003}
-                                                        {:updates 100000 :rate 0.00005}]}))
-            checks @(if interventions? (intervention-checks artifact) (gaussian-checks artifact))
-            report {:compilation (:compilation task) :training (get-in artifact [:payload :training]) :checks checks}]
-        (save! (or output (str "experiments/results/amortized/" (or kind "gaussian") ".edn")) artifact report)
-        (prn report)))
+    (in-world
+     (fn []
+       (let [artifact (value! (a/train task backend (if interventions?
+                                                      {:simulations 4096 :updates 150000 :rate 0.0001 :seed 911}
+                                                      {:simulations 4096 :seed 811
+                                                       :stages [{:updates 100000 :rate 0.0003}
+                                                                {:updates 100000 :rate 0.00005}]})))
+             checks (value! (if interventions? (intervention-checks artifact) (gaussian-checks artifact)))
+             report {:compilation (:compilation task) :training (get-in artifact [:payload :training]) :checks checks}]
+         (save! (or output (str "experiments/results/amortized/" (or kind "gaussian") ".edn")) artifact report)
+         (prn report))))
     (shutdown-agents)))

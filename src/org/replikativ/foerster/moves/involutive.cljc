@@ -25,7 +25,7 @@
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.moves.transport :as transport]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.engine.protocols :as rtp]))
+            [org.replikativ.spindel.core :as spindel]))
 
 (defn- entry-map [t]
   (into {} (map (juxt :address identity)) (itrace/entries t)))
@@ -115,7 +115,7 @@
       (let [x (itrace/choices trace)
             world (:trace/world trace)
             ;; every move from this state draws its own auxiliary variable
-            move (rtp/swap-state! world [:inference ::moves] (fnil inc 0))
+            move (get-in (spindel/update-in-world! world [:inference ::moves] (fnil inc 0)) [:inference ::moves])
             {u :aux lq-fwd :log-q} (random/in-world-stream world [::aux move] #(propose x))
             {x' :choices u' :aux lj :log-jacobian removed :removed}
             (transport/require-jacobian! (involution x u) "An involution")

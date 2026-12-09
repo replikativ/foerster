@@ -11,12 +11,10 @@
             [org.replikativ.foerster.causal.counterfactual :as cf]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [sample]]
-            [org.replikativ.spindel.engine.context :as context]
-            [org.replikativ.spindel.engine.core :as engine]
-            [org.replikativ.spindel.spin.cps :refer [spin]]))
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn scm []
-  (spin
+  (task
    (let [z (sample (dist/normal 0 1) :id :z)
          x (sample (dist/normal z 1) :id :x)
          y (sample (dist/normal (+ (* 2 x) z) 1) :id :y)]
@@ -276,10 +274,15 @@
   "Exercise the actual Foerster CPS world API, comparing every replay with
   the known SCM equation, then report the resulting counterfactual moments."
   [experiment evidence n seed]
-  (let [p (promise)]
-    (binding [engine/*execution-context* (context/create-execution-context)]
-      ((causal-query experiment evidence n seed) #(deliver p [:ok %]) #(deliver p [:error %])))
-    (let [[status population] (deref p 60000 [:timeout nil])]
+  (let [p (promise)
+        world (spindel/world)]
+    (let [[status population] (try
+                                (spindel/with-world world
+                                  ((causal-query experiment evidence n seed) #(deliver p [:ok %]) #(deliver p [:error %])))
+                                (deref p 60000 [:timeout nil])
+                                (finally (spindel/release-world! world)))]
+      (when-not (spindel/await-complete world 60000 false)
+        (throw (ex-info "The query's world did not complete within a minute of its release" {})))
       (when-not (= status :ok)
         (throw (ex-info "Causal replay failed" {:status status} population)))
       (let [errors (for [draw population
@@ -295,7 +298,7 @@
   "CPS query through Foerster, from GSDM's equal-weight approximate abductions.
   Do NOT use Raster's INTERVENED embedding as a substitute for causal replay."
   [experiment evidence n seed]
-  (cf/query (scm)
+  (cf/query scm
             {:abductions (mapv #(abduction evidence %) (posterior-draws experiment evidence n seed))
              :worlds [[:z-zero {:z {:do 0.0}}] [:x-zero {:x {:do 0.0}}]]}))
 

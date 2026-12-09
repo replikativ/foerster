@@ -2,8 +2,8 @@
 
 Contributor notes for foerster. foerster runs on
 [spindel](https://github.com/replikativ/spindel); read spindel's CLAUDE.md
-first — its rules on `await`/`track` in spin bodies, effects in closures,
-protocol-only runtime access and `*in-trampoline*` apply here unchanged.
+first — its rules on `await`/`track` in task and spin bodies, effects in closures
+and `*in-trampoline*` apply here unchanged.
 
 ## Layout
 
@@ -13,6 +13,7 @@ src/org/replikativ/foerster/
 │                       #   errors carry core's keywords wherever raised
 ├── dist.cljc effects.cljc block.cljc   # what models are written with
 ├── proposal.cljc       # where a site's value comes from under inference
+├── select.cljc         # selectors: which sites an operation acts on
 ├── measure.cljc diagnostics.cljc random.cljc weights.cljc
 │                       #   results, checks, seeding, population mass,
 │                       #   resampling
@@ -39,8 +40,8 @@ src/org/replikativ/foerster/
 
 The top level is the public API (what users require to write models and read
 results) and its foundations; folders hold the implementation. Layers, lowest
-first: `random`; `dist`, `weights`, `contract`; `measure`, `effects`, `block`,
-`proposal`;
+first: `random`; `dist`, `weights`, `contract`; `measure`, `select`, `effects`,
+`block`, `proposal`;
 `diagnostics`; `model/`; `runtime/`; `analysis/`; `moves/`; `population/`;
 `inference/`; `causal/`; `core`, `program`; `amortized/`, `sandbox`. A
 namespace requires only its own layer and those below;

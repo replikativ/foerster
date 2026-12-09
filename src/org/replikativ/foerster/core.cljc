@@ -1,27 +1,30 @@
 (ns org.replikativ.foerster.core
-  "The public entry to inference: one call shape for every method (`infer`),
+  "The public entry to inference: a common dispatcher for built-in batch methods (`infer`),
   the methods' own entry points, and the modelling primitives re-exported.
 
-  Every method runs a probabilistic program as a savepoint handler: SMC
+  World-backed inference runs a probabilistic program through savepoint handlers: SMC
   (`foerster.inference.smc`) for the particle methods — smc-infer,
   importance-sampling, pimh-infer, pgibbs-infer, pgas-infer, ipmcmc-infer
   (`foerster.inference.pmcmc`) and bbvi-infer (`foerster.inference.bbvi`),
   whose latent sites a `:proposal` may decide (`foerster.proposal`) — and
   replay plus accept over traces (`foerster.runtime.trace`) for the Markov
-  kernels of kernel-infer.
+  kernels of kernel-infer. Compiled random-walk MH, numeric SCMC and block
+  optimizers run directly.
 
   Pure inference (`:world-policy :fresh`, the default) runs in fresh worlds;
   `:world-policy :fork` in canonical forks of the caller's world
   (`foerster.inference.worlds`; methods that run several times fork the
   caller once, `foerster.runtime.canonical`). Particle measures hold
-  `Sample`s (result, trace, and a canonical particle's world descriptor).
+  `Sample`s with the program result and settled trace.
   Errors keep this namespace's keywords wherever they are raised.
 
-  All functions return Spin<EmpiricalMeasure> for composability;
+  The `-op` functions return CPS operations resolving an EmpiricalMeasure,
+  the others tasks of one;
   post-processing is measure-centric (query, predict:
   `foerster.inference.posterior`)."
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.foerster.measure :as m]
+  (:require [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
+            [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.moves.transition :as transition]
@@ -35,13 +38,12 @@
             [org.replikativ.foerster.inference.parallel-tempering :as parallel-tempering]
             [org.replikativ.foerster.inference.tempering :as tempering]
             [org.replikativ.foerster.runtime.canonical :as canonical :refer [frozen-source with-frozen-caller]]
+            [org.replikativ.foerster.runtime.lifetime :as lt]
             #?(:clj [org.replikativ.foerster.analysis :as analysis])
             #?(:clj [org.replikativ.foerster.inference.compiled :as compiled])
-            [org.replikativ.spindel.spin.cps :refer [spin]]
-            [org.replikativ.spindel.effects.await :refer [await]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.dist :as dist]
-            [org.replikativ.foerster.effects :as effects]
-            [org.replikativ.spindel.engine.effects :as eff]))
+            [org.replikativ.foerster.effects :as effects]))
 
 ;; =============================================================================
 ;; Modelling primitives
@@ -60,20 +62,16 @@
 (def deterministic "See `org.replikativ.foerster.effects/deterministic`." effects/deterministic)
 (def intervene! "See `org.replikativ.foerster.effects/intervene!`." effects/intervene!)
 
-(eff/register-effect-by-symbol!
- 'org.replikativ.foerster.core/sample effects/choose-handler effects/sample-adapter)
-(eff/register-effect-by-symbol!
- 'org.replikativ.foerster.core/observe effects/choose-handler effects/observe-adapter)
-(eff/register-effect-by-symbol!
- 'org.replikativ.foerster.core/factor effects/factor-handler effects/factor-adapter)
-(eff/register-effect-by-symbol!
- 'org.replikativ.foerster.core/deterministic effects/deterministic-handler effects/deterministic-adapter)
+(effects/register-probabilistic-effects! "org.replikativ.foerster.core")
+
+;; Tracked regions (`tracked-model`, `tracked`, `keyed`) are macros of
+;; `org.replikativ.foerster.tracked`, their one home in both runtimes.
 
 ;; =============================================================================
 ;; Markov chains
 ;; =============================================================================
 
-(defn kernel-infer
+(defn kernel-infer-op
   "Run `num-chains` independent Markov chains of `kernel` (a Markov kernel,
   `foerster.moves.kernel`: `single-site-mh-kernel`, `random-walk-mh-kernel`,
   `block-gibbs-kernel`, `hmc-kernel`, `nuts-kernel`, their `cycle` and
@@ -84,14 +82,14 @@
     :seed          the run's seed: the same seed, the same draws, whatever
                    the executor; without it the process generator
                    (`random/set-seed!`) seeds the run
-    :executor      the executor the chains run on
+    :executor      the executor for fresh JVM root worlds
     :world-policy  :fresh (default), or :fork: each chain runs in a fork of
-                   one frozen fork of the caller's world made when inference
-                   starts, reusing work incrementally only for runs that
+                   frozen snapshot of the caller's Spindel-managed state.
+                   Forks inherit the source executor and refuse world overrides.
+                   Chains reuse work incrementally only for runs that
                    wrote no world state (`foerster.runtime.trace/reexecute`)
-    :world-opts    :systems/:rights/:snapshots forwarded to those forks
 
-  Returns: Spin<EmpiricalMeasure>, the chains' draws (`:samples :all`) or
+  Returns: a CPS operation resolving the EmpiricalMeasure, the chains' draws (`:samples :all`) or
   last states (`:samples :final`), as the kernel's output options say."
   [model-task kernel num-chains & [opts]]
   (when-not (k/markov-kernel? kernel)
@@ -109,21 +107,19 @@
 ;; Particle methods (worlds and options: `foerster.inference.worlds`)
 ;; =============================================================================
 
-(defn smc-infer
+(defn smc-infer-op
   "Sequential Monte Carlo: `num-particles` particles run `model-task` (a
-  spin); at every observation the population is resampled when its
-  effective sample size falls below `:resample-threshold`·N. Runs on
-  savepoints (`foerster.inference.smc/smc`); the measure holds `Sample`s, and its
+  function creating a task); at observation and explicit factor barriers
+  the population is resampled when its effective sample size falls below
+  `:resample-threshold`·N. Runs on savepoints (`foerster.inference.smc/smc`); the measure holds `Sample`s, and its
   `m/log-marginal` estimates the evidence.
 
   Options:
     :resample-threshold  ESS fraction below which to resample (default 0.5)
     :world-policy        :fresh (default): fresh worlds; :fork: canonical
-                         forks of the caller's world (doc/worlds.md)
-    :world-opts          fork options for :fork (:systems, :rights, :snapshots)
-    :authority, :grant   a world.scope/PResourceAuthority and the budget the
-                         inference draws from the caller's wallet (:fork)
-    :executor            the executor the worlds run on (default: spindel's)
+                         forks of the caller's Spindel-managed state
+                         (doc/worlds.md). Forks refuse world overrides.
+    :executor            the executor for fresh JVM roots (default: Spindel's)
     :proposal            a `foerster.proposal` the latent sites are drawn
                          from (default the prior); the weights correct for it
     :policy              a `foerster.runtime.trace/policy` deciding the sites
@@ -131,15 +127,15 @@
     :anchors, :rejuvenate  resample-move: after each resampling, MH moves
                          from anchored sites (`foerster.inference.smc/smc`; :fresh only)
 
-  Returns a spin resolving the EmpiricalMeasure.
+  Returns a CPS operation resolving the EmpiricalMeasure.
 
-    (sp/with-context world @(smc-infer (model) 1000))   ; at the REPL
-    (spin (query (await (smc-infer (model) 1000)) identity))"
+    (spindel/with-world world (spindel/value (smc-infer model 1000)))   ; at the REPL
+    (task (query (await-op (smc-infer-op model 1000)) identity))"
   [model-task num-particles & [opts]]
   (check-options! opts (conj (into particle-options smc-options) :batch))
   (particles model-task num-particles opts))
 
-(defn tempered-infer
+(defn tempered-infer-op
   "Tempered SMC (`foerster.inference.tempering`): `num-particles` complete runs of
   `model-task`, moved from the prior to the posterior through the targets
   p(x)·L(x)^β with an adaptive schedule of β. Explores posteriors whose
@@ -149,11 +145,11 @@
   Options: `:ess-target` (0.5), `:moves` (single-site MH moves per particle
   per step; default a sweep), `:kernel` (a Markov kernel that moves the
   particles instead, `foerster.inference.tempering/tempered`), `:scale` (2.38), `:waste-free` P, `:max-steps`,
-  `:executor`, `:seed` (fixes every draw), `:world-policy` (:fork: every
+  `:executor` (fresh JVM roots), `:seed`, and `:world-policy` (:fork: every
   particle in a fork of one frozen fork of the caller's world, without
-  incremental reuse) and `:world-opts`; no `:authority` yet.
+  incremental reuse).
 
-  Returns a spin resolving the EmpiricalMeasure; `:temperatures` holds the
+  Returns a CPS operation resolving the EmpiricalMeasure; `:temperatures` holds the
   schedule."
   [model-task num-particles & [opts]]
   (refuse-authority! opts "Tempered SMC")
@@ -161,7 +157,7 @@
   (with-frozen-caller opts
     #(on-savepoints (tempering/tempered model-task num-particles (canonical/run-options %)))))
 
-(defn parallel-tempering-infer
+(defn parallel-tempering-infer-op
   "Non-reversible parallel tempering (`foerster.inference.parallel-tempering`) of a
   `model-task` that is one block site with a `:sample` and
   `:sample-log-density`: `num-chains` chains on the path from that draw
@@ -169,11 +165,10 @@
   schedule tuned over `:rounds` rounds of doubling length (default 10).
 
   Options: `:rounds`, `:steps` (random-walk steps per chain per scan),
-  `:executor`, `:seed` (fixes every draw), `:world-policy` (:fork: the
-  program runs in a fork of the caller's world) and `:world-opts`; no
-  `:authority` yet.
+  `:executor` (fresh JVM roots), `:seed`, and `:world-policy` (:fork: the
+  program runs in a fork of the caller's world).
 
-  Returns a spin resolving the EmpiricalMeasure of the last round's
+  Returns a CPS operation resolving the EmpiricalMeasure of the last round's
   target-chain states; `m/log-marginal` is the stepping-stone evidence and
   `:temperatures`, `:barrier`, `:local-barrier`, `:round-trips` and
   `:swap-acceptance` diagnose the run."
@@ -184,7 +179,7 @@
     #(on-savepoints (parallel-tempering/parallel-tempering
                      model-task (assoc (canonical/run-options %) :chains num-chains)))))
 
-(defn importance-sampling
+(defn importance-sampling-op
   "Importance sampling: `num-samples` runs of `model-task`, each weighted by
   its observations, never resampled (savepoint SMC with
   `:resample-threshold` 0). Options and result as for `smc-infer`."
@@ -193,23 +188,23 @@
   ;; savepoint SMC that never resamples: ESS never falls below 0
   (particles model-task num-samples (assoc opts :resample-threshold 0.0)))
 
-(def ^{:arglists '([model-task num-particles num-iterations & [opts]])} pimh-infer
+(def ^{:arglists '([model-task num-particles num-iterations & [opts]])} pimh-infer-op
   "Particle independent Metropolis-Hastings. See `org.replikativ.foerster.inference.pmcmc/pimh-infer`."
   pmcmc/pimh-infer)
 
-(def ^{:arglists '([model-task num-particles num-iterations & [opts]])} pgibbs-infer
+(def ^{:arglists '([model-task num-particles num-iterations & [opts]])} pgibbs-infer-op
   "Particle Gibbs (conditional SMC). See `org.replikativ.foerster.inference.pmcmc/pgibbs-infer`."
   pmcmc/pgibbs-infer)
 
-(def ^{:arglists '([model-task num-particles num-iterations & [opts]])} pgas-infer
+(def ^{:arglists '([model-task num-particles num-iterations & [opts]])} pgas-infer-op
   "Particle Gibbs with ancestor sampling. See `org.replikativ.foerster.inference.pmcmc/pgas-infer`."
   pmcmc/pgas-infer)
 
-(def ^{:arglists '([model-task num-particles num-iterations & [opts]])} ipmcmc-infer
+(def ^{:arglists '([model-task num-particles num-iterations & [opts]])} ipmcmc-infer-op
   "Interacting particle MCMC. See `org.replikativ.foerster.inference.pmcmc/ipmcmc-infer`."
   pmcmc/ipmcmc-infer)
 
-(def ^{:arglists '([model-task num-particles num-iterations & [opts]])} bbvi-infer
+(def ^{:arglists '([model-task num-particles num-iterations & [opts]])} bbvi-infer-op
   "Black-box variational inference. See `org.replikativ.foerster.inference.bbvi/bbvi-infer`."
   bbvi/bbvi-infer)
 
@@ -278,8 +273,8 @@
                     (dissoc o :world-policy)))))))
 
 (defn- compiled-rmh
-  "`:rmh` on the model compiled (`foerster.inference.compiled`): the spin must come
-  from an `analysis/model` whose structure is static given its arguments.
+  "`:rmh` on the model compiled (`foerster.inference.compiled`): the thunk must apply
+  an `analysis/model` whose structure is static given its arguments.
   Opt-in and JVM-only; continuous latents, single-site random-walk MH with
   a fixed step; the chains run on `:executor` (see `foerster.inference.compiled`)."
   #?(:clj [model iterations burn step-size chains opts]
@@ -298,19 +293,22 @@
            [m args] (or (analysis/applied model)
                         (throw (ex-info ":compiled? needs a model made by foerster.analysis/model"
                                         {:type ::not-an-analysis-model})))]
-       (on-savepoints (compiled/rmh (apply compiled/compile-model m args)
-                                    (cond-> {:iterations iterations :burn (or burn 0) :chains (or chains 4)
-                                             :seed (:seed opts) :executor (:executor opts)}
-                                      step-size (assoc :step-size step-size)))))
+       (with-frozen-caller (dissoc opts :world-policy)
+         (fn [o]
+           (on-savepoints (compiled/rmh (apply compiled/compile-model m args)
+                                        (cond-> (lt/carry {:iterations iterations :burn (or burn 0) :chains (or chains 4)
+                                                           :seed (:seed opts) :executor (:executor opts)}
+                                                          o)
+                                          step-size (assoc :step-size step-size)))))))
      :cljs (throw (ex-info ":compiled? runs on the JVM" {:type ::compiled-on-cljs}))))
 
-(defn infer
+(defn infer-op
   "Run `model` under the inference method `(:method opts)` — one call shape
   for every method, as Anglican's `doquery`:
 
-    (infer/infer (model) {:method :smc :particles 1000})
-    (infer/infer (model) {:method :mh :iterations 4000 :chains 4 :burn 1000})
-    (infer/infer (model) {:method :pmmh :particles 100 :iterations 2000
+    (infer/infer model {:method :smc :particles 1000})
+    (infer/infer model {:method :mh :iterations 4000 :chains 4 :burn 1000})
+    (infer/infer model {:method :pmmh :particles 100 :iterations 2000
                           :params #{:drift}})
 
   Methods and their sizes:
@@ -340,8 +338,8 @@
                                         kernel) and :chains
     :pmmh                               :particles per SMC, :iterations,
                                         :params (and `smc2/pmmh` options)
-  The other options go to the method (see its function). Returns a spin
-  resolving the measure."
+  The other options go to the method (see its function). Returns a CPS
+  operation resolving the measure."
   [model {:keys [method particles iterations chains burn step-size kernel] :as opts}]
   (when-not (infer-methods method)
     (throw (ex-info (str "Unknown inference method " method)
@@ -356,26 +354,26 @@
         chain-output {:samples :all :burn (or burn 0)}]
     (case method
       :enumerate (enumeration model rest-opts)
-      :importance (importance-sampling model particles rest-opts)
-      :smc (smc-infer model particles rest-opts)
-      :tempered (tempered-infer model particles rest-opts)
-      :parallel-tempering (parallel-tempering-infer model (or chains 10) rest-opts)
-      :pimh (pimh-infer model particles iterations rest-opts)
-      :pgibbs (pgibbs-infer model particles iterations rest-opts)
-      :pgas (pgas-infer model particles iterations rest-opts)
-      :ipmcmc (ipmcmc-infer model particles iterations rest-opts)
-      :bbvi (bbvi-infer model particles iterations rest-opts)
-      :mh (kernel-infer model (k/single-site-mh-kernel iterations chain-output) (or chains 4) rest-opts)
+      :importance (importance-sampling-op model particles rest-opts)
+      :smc (smc-infer-op model particles rest-opts)
+      :tempered (tempered-infer-op model particles rest-opts)
+      :parallel-tempering (parallel-tempering-infer-op model (or chains 10) rest-opts)
+      :pimh (pimh-infer-op model particles iterations rest-opts)
+      :pgibbs (pgibbs-infer-op model particles iterations rest-opts)
+      :pgas (pgas-infer-op model particles iterations rest-opts)
+      :ipmcmc (ipmcmc-infer-op model particles iterations rest-opts)
+      :bbvi (bbvi-infer-op model particles iterations rest-opts)
+      :mh (kernel-infer-op model (k/single-site-mh-kernel iterations chain-output) (or chains 4) rest-opts)
       :rmh (if (:compiled? rest-opts)
              (compiled-rmh model iterations burn step-size chains (dissoc rest-opts :compiled?))
-             (kernel-infer model (k/random-walk-mh-kernel iterations (merge chain-output (when step-size {:step-size step-size})))
-                           (or chains 4) rest-opts))
+             (kernel-infer-op model (k/random-walk-mh-kernel iterations (merge chain-output (when step-size {:step-size step-size})))
+                              (or chains 4) rest-opts))
       :nuts (let [nuts-opts [:target-accept :max-depth :metric :inverse-metric :jitter]]
-              (kernel-infer model (k/within-gibbs
-                                   (k/nuts-kernel iterations (cond-> (merge chain-output (select-keys rest-opts nuts-opts))
-                                                               step-size (assoc :step-size step-size))))
-                            (or chains 4) (apply dissoc rest-opts nuts-opts)))
-      :kernel (kernel-infer model kernel (or chains 4) rest-opts)
+              (kernel-infer-op model (k/within-gibbs
+                                      (k/nuts-kernel iterations (cond-> (merge chain-output (select-keys rest-opts nuts-opts))
+                                                                  step-size (assoc :step-size step-size))))
+                               (or chains 4) (apply dissoc rest-opts nuts-opts)))
+      :kernel (kernel-infer-op model kernel (or chains 4) rest-opts)
       :pmmh (pmmh model particles iterations (cond-> rest-opts burn (assoc :burn burn))))))
 
 ;; =============================================================================
@@ -383,24 +381,25 @@
 ;; =============================================================================
 
 (defn conditional
-  "Nested inference: a spin resolving the posterior of `model`'s value under
+  "Nested inference: a task resolving the posterior of `model`'s value under
   `opts` (as for `infer`) as a distribution — a categorical over the values
   the inner inference found, weighted (Anglican's `conditional`). The outer
   program samples from it, or observes against it:
 
-    (let [guess (await (infer/conditional (inner-model x) {:method :enumerate}))]
+    (let [guess (spindel/await (infer/conditional #(inner-model x) {:method :enumerate}))]
       (sample guess :id :their-guess))
 
-  The inner inference runs in fresh worlds of its own. Under exact
-  enumeration the distribution is exact; otherwise it is the inner measure,
+  The inner inference uses fresh worlds by default. It can use
+  `:world-policy :fork` for methods that support it in `infer`. Under exact
+  enumeration the distribution is exact; otherwise it uses the inner measure,
   so it has as many atoms as distinct values. Memoize it (`process/mem`) when
   the outer program asks the same question repeatedly. A finite inner
   approximation may bias nonlinear outer computations; more outer draws do
   not remove fixed inner error, and memoization does not make it exact. The
   returned distribution carries :inference/nesting provenance metadata."
   [model opts]
-  (spin
-   (let [measure (await (infer model opts))
+  (task
+   (let [measure (await-op (infer-op model opts))
          ps (m/get-particles measure)
          ws (weights/normalize (mapv second ps))
          by-value (reduce (fn [acc [[particle _] w]]
@@ -410,3 +409,27 @@
        {:inference/nesting {:kind :empirical-conditional :method (:method opts)
                             :exact? (= :enumerate (:method opts)) :particles (count ps)
                             :contract (:inference-contract measure)}}))))
+
+;; =============================================================================
+;; Entry points: tasks
+;; =============================================================================
+;; The `-op` functions are the drivers, CPS operations that run as host code;
+;; these return spindel tasks in the current world (a body's, or the one selected with
+;; `spindel/with-world`): `spindel/value` one at the REPL, `await` one in a task.
+
+(defn smc-infer "`smc-infer-op` as a task." [& args] (async/as-task (apply smc-infer-op args)))
+(defn tempered-infer "`tempered-infer-op` as a task." [& args] (async/as-task (apply tempered-infer-op args)))
+(defn kernel-infer "`kernel-infer-op` as a task." [& args] (async/as-task (apply kernel-infer-op args)))
+(defn parallel-tempering-infer "`parallel-tempering-infer-op` as a task." [& args]
+  (async/as-task (apply parallel-tempering-infer-op args)))
+(defn importance-sampling "`importance-sampling-op` as a task." [& args] (async/as-task (apply importance-sampling-op args)))
+(defn infer
+  "`infer-op` as a task: run `model` (a function creating a task) under the
+  inference method `(:method opts)`; see `infer-op`."
+  [model opts]
+  (async/as-task (infer-op model opts)))
+(defn pimh-infer "`pimh-infer-op` as a task." [& args] (async/as-task (apply pimh-infer-op args)))
+(defn pgibbs-infer "`pgibbs-infer-op` as a task." [& args] (async/as-task (apply pgibbs-infer-op args)))
+(defn pgas-infer "`pgas-infer-op` as a task." [& args] (async/as-task (apply pgas-infer-op args)))
+(defn ipmcmc-infer "`ipmcmc-infer-op` as a task." [& args] (async/as-task (apply ipmcmc-infer-op args)))
+(defn bbvi-infer "`bbvi-infer-op` as a task." [& args] (async/as-task (apply bbvi-infer-op args)))

@@ -1,6 +1,6 @@
 ;; # Choosing an Inference Algorithm
 
-;; Every algorithm in foerster runs the same kind of program: a spin with
+;; Every algorithm in foerster runs the same kind of program: a task with
 ;; `sample` and `observe` sites. What differs is what an algorithm does at
 ;; those sites — weigh, resample, move — and so what it is good at. This
 ;; notebook runs them on models whose posteriors are known exactly, shows
@@ -8,25 +8,23 @@
 ;; closes with advice on which to use when.
 
 (ns foerster.algorithms
-  (:require [org.replikativ.foerster.core :as infer]
+  (:require [foerster.notebook :as notebook]
+            [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [sample observe]]
             [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.core :as sp]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
+            [org.replikativ.spindel.core :refer [task]]
             [scicloj.kindly.v4.kind :as kind]))
-
-(def world (sp/create-execution-context))
 
 (defn run
   "Run the inference `(make)` returns, seeded, and time it."
   [seed make]
   (random/set-seed! seed)
   (let [t0 (System/nanoTime)
-        measure (sp/with-context world @(make))]
+        measure (notebook/run! make)]
     {:measure measure
      :ms (long (/ (- (System/nanoTime) t0) 1e6))}))
 
@@ -46,7 +44,7 @@
 ;; N(7.25, 0.913²).
 
 (defn gaussian []
-  (spin
+  (task
    (let [mu (sample (dist/normal 1.0 (Math/sqrt 5.0)) :id :mu)]
      (observe (dist/normal mu (Math/sqrt 2.0)) 9.0)
      (observe (dist/normal mu (Math/sqrt 2.0)) 8.0)
@@ -56,15 +54,15 @@
 
 (def static-runs
   (array-map
-   "importance sampling" #(infer/importance-sampling (gaussian) 4000)
-   "SMC" #(infer/smc-infer (gaussian) 4000)
-   "PIMH" #(infer/pimh-infer (gaussian) 100 40)
-   "particle Gibbs" #(infer/pgibbs-infer (gaussian) 100 40)
-   "PGAS" #(infer/pgas-infer (gaussian) 100 20)
-   "IPMCMC" #(infer/ipmcmc-infer (gaussian) 100 10 {:num-nodes 4})
-   "single-site MH" #(infer/kernel-infer (gaussian) (k/single-site-mh-kernel 2500 {:samples :all :burn 500}) 4)
-   "random-walk MH" #(infer/kernel-infer (gaussian) (k/random-walk-mh-kernel 2500 {:step-size 0.5 :samples :all :burn 500}) 4)
-   "BBVI" #(infer/bbvi-infer (gaussian) 200 40)))
+   "importance sampling" #(infer/importance-sampling gaussian 4000)
+   "SMC" #(infer/smc-infer gaussian 4000)
+   "PIMH" #(infer/pimh-infer gaussian 100 40)
+   "particle Gibbs" #(infer/pgibbs-infer gaussian 100 40)
+   "PGAS" #(infer/pgas-infer gaussian 100 20)
+   "IPMCMC" #(infer/ipmcmc-infer gaussian 100 10 {:num-nodes 4})
+   "single-site MH" #(infer/kernel-infer gaussian (k/single-site-mh-kernel 2500 {:samples :all :burn 500}) 4)
+   "random-walk MH" #(infer/kernel-infer gaussian (k/random-walk-mh-kernel 2500 {:step-size 0.5 :samples :all :burn 500}) 4)
+   "BBVI" #(infer/bbvi-infer gaussian 200 40)))
 
 (def seeds [1 2 3 4])
 
@@ -95,7 +93,7 @@
 ;; matter. The **effective sample size** says so — it is computed from the
 ;; weights, (Σw)² / Σw²:
 
-(m/effective-sample-size (:measure (run 1 #(infer/importance-sampling (gaussian) 4000))))
+(m/effective-sample-size (:measure (run 1 #(infer/importance-sampling gaussian 4000))))
 
 ;; With a few dozen effective samples out of 4000, an estimate moves by
 ;; tenths between seeds. SMC resamples, which copies the heavy particles
@@ -122,7 +120,7 @@
 (def emissions {0 (dist/normal -1 1) 1 (dist/normal 1 1) 2 (dist/normal 0 1)})
 
 (defn hmm []
-  (spin
+  (task
    (loop [os observations
           states [(sample (dist/discrete [1.0 1.0 1.0]))]]
      (if (empty? os)
@@ -152,11 +150,11 @@
 
 (def sequential-runs
   (array-map
-   "importance sampling" #(infer/importance-sampling (hmm) 4000)
-   "SMC" #(infer/smc-infer (hmm) 1000)
-   "particle Gibbs" #(infer/pgibbs-infer (hmm) 50 60)
-   "PGAS" #(infer/pgas-infer (hmm) 50 30)
-   "single-site MH" #(infer/kernel-infer (hmm) (k/single-site-mh-kernel 1000 {:samples :all :burn 200}) 4)))
+   "importance sampling" #(infer/importance-sampling hmm 4000)
+   "SMC" #(infer/smc-infer hmm 1000)
+   "particle Gibbs" #(infer/pgibbs-infer hmm 50 60)
+   "PGAS" #(infer/pgas-infer hmm 50 30)
+   "single-site MH" #(infer/kernel-infer hmm (k/single-site-mh-kernel 1000 {:samples :all :burn 200}) 4)))
 
 (def sequential-results
   (vec (for [[name make] sequential-runs]
@@ -169,7 +167,7 @@
 ;; them once, at the end. With sixteen observations the weight concentrates
 ;; on a few trajectories:
 
-(m/effective-sample-size (:measure (run 2 #(infer/importance-sampling (hmm) 4000))))
+(m/effective-sample-size (:measure (run 2 #(infer/importance-sampling hmm 4000))))
 
 ;; SMC resamples after every observation, so the particles that explain the
 ;; data so far are the ones extended: with a quarter of importance
@@ -190,7 +188,7 @@
 ;; evidence N(1; 0, √1.25).
 
 (defn guided [proposal]
-  (spin
+  (task
    (let [mu (if proposal
               (sample (dist/normal 0.0 1.0) :id :mu :proposal proposal)
               (sample (dist/normal 0.0 1.0) :id :mu))]
@@ -199,8 +197,8 @@
 
 (def guide-runs
   (array-map
-   "prior" (:measure (run 61 #(infer/importance-sampling (guided nil) 1000)))
-   "guide N(0.8, 0.6)" (:measure (run 61 #(infer/importance-sampling (guided (dist/normal 0.8 0.6)) 1000)))))
+   "prior" (:measure (run 61 #(infer/importance-sampling (fn [] (guided nil)) 1000)))
+   "guide N(0.8, 0.6)" (:measure (run 61 #(infer/importance-sampling (fn [] (guided (dist/normal 0.8 0.6))) 1000)))))
 
 (kind/table {:column-names ["proposal" "mean" "sd" "log evidence" "ESS"]
              :row-vectors (into [["exact" 0.8 (Math/sqrt 0.2) (dist/logpdf (dist/normal 0.0 (Math/sqrt 1.25)) 1.0) "–"]]
@@ -224,7 +222,7 @@
 ;; z ~ Bernoulli(0.3), mu ~ N(2z, 1), and 1.5 ~ N(mu, 0.5):
 
 (defn mixed []
-  (spin
+  (task
    (let [z (sample (dist/bernoulli 0.3) :id :z)
          mu (sample (dist/normal (* 2.0 z) 1.0) :id :mu)]
      (observe (dist/normal mu 0.5) 1.5 :id :y)
@@ -249,12 +247,12 @@
 
 (def kernel-runs
   (array-map
-   "random walk" #(infer/kernel-infer (mixed) (k/random-walk-mh-kernel 1500 {:step-size 0.05 :samples :all :burn 200}) 4)
-   "cycle" #(infer/kernel-infer (mixed) (k/cycle 750 [(k/random-walk-mh-kernel 2 {:step-size 0.05})
+   "random walk" #(infer/kernel-infer mixed (k/random-walk-mh-kernel 1500 {:step-size 0.05 :samples :all :burn 200}) 4)
+   "cycle" #(infer/kernel-infer mixed (k/cycle 750 [(k/random-walk-mh-kernel 2 {:step-size 0.05})
                                                       (k/single-site-mh-kernel 1)]
                                                  {:samples :all :burn 100})
                                 4)
-   "mixture" #(infer/kernel-infer (mixed) (k/mixture 1500 [[2 (k/random-walk-mh-kernel 1 {:step-size 0.05})]
+   "mixture" #(infer/kernel-infer mixed (k/mixture 1500 [[2 (k/random-walk-mh-kernel 1 {:step-size 0.05})]
                                                            [1 (k/single-site-mh-kernel 1)]]
                                                      {:samples :all :burn 200})
                                   4)))
@@ -281,10 +279,12 @@
 
 ;; ## Which one to use
 ;;
-;; - **SMC** (`smc-infer`) is the default for most models, and the only
-;;   choice for data that arrives over time (`smc/stream`, see the
-;;   [streaming notebook](foerster.streaming.html)). It also estimates the
-;;   evidence p(data) (`m/log-marginal`), for comparing models.
+;; - **SMC** (`smc-infer`) is the default for most models. It also estimates
+;;   the evidence p(data) (`m/log-marginal`), for comparing models.
+;;   For stream sites, use `smc/stream` (see the
+;;   [streaming notebook](foerster.streaming.html)). SMC² adds an online
+;;   population over static parameters. Numeric SCMC accepts appended data
+;;   batches for a per-datum likelihood model.
 ;; - **Importance sampling** (`importance-sampling`) is enough when the prior
 ;;   already covers the posterior well — few observations, weak evidence. Its
 ;;   effective sample size tells you when it is not. (After resampling, and
@@ -304,16 +304,13 @@
 ;; - **BBVI** (`bbvi-infer`) when you need a fitted approximation q — for
 ;;   example to reuse as a proposal — rather than samples.
 ;;
-;; Every method but SMC² also takes `:world-policy :fork`, to run in
-;; canonical forks of the world it is called from: [Models in
-;; Worlds](foerster.worlds.html). Methods that run several times (Markov
-;; chains, tempering, PMMH, inference programs) fork one frozen fork of the
-;; caller's world.
+;; See the [worlds guide](https://github.com/replikativ/foerster/blob/main/doc/worlds.md#inference-in-forks)
+;; for which methods take `:world-policy :fork`. [Models in
+;; Worlds](foerster.worlds.html) demonstrates isolation of managed state.
 
-;; Every method foerster implements — also tempered SMC, parallel tempering,
-;; NUTS, delayed acceptance, Pathfinder, PMMH, SCMC and the particle cascade
-;; — is described with a run and its papers in [Inference
-;; Methods](foerster.methods.html).
+;; [Inference Methods](foerster.methods.html) includes runs and references
+;; for tempered SMC, parallel tempering, NUTS, delayed acceptance, Pathfinder,
+;; PMMH, SCMC and the particle cascade.
 ;;
 ;; ## References
 ;;

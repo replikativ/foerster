@@ -15,7 +15,8 @@
 
 (ns foerster.composing
   (:refer-clojure :exclude [await])
-  (:require [org.replikativ.foerster.contract :as contract]
+  (:require [foerster.notebook :as notebook]
+            [org.replikativ.foerster.contract :as contract]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [observe sample]]
@@ -26,15 +27,11 @@
             [org.replikativ.foerster.proposal :as proposal]
             [org.replikativ.foerster.runtime.trace :as trace]
             [org.replikativ.foerster.weights :as weights]
-            [org.replikativ.spindel.core :as sp]
-            [org.replikativ.spindel.effects.await :refer [await]]
-            [org.replikativ.spindel.spin.cps :refer [spin]]))
+            [org.replikativ.spindel.core :refer [task]]
+            [org.replikativ.foerster.runtime.async :refer [await-op]]))
 
-(def world (sp/create-execution-context))
-
-;; `run` builds the inference `(make)` returns — its model included — in
-;; that world and waits for the result.
-(defn run [make] (sp/with-context world @(make)))
+;; `run` starts the inference in an owned world and waits for its result.
+(defn run [make] (notebook/run! make))
 
 ;; ## A model with a known posterior
 ;;
@@ -45,7 +42,7 @@
 (def ys-b [-0.4 -1.1 -0.7 -0.2 -0.9 -0.6 -1.3 -0.5])
 
 (defn model []
-  (spin (let [a (sample (dist/normal 0.0 1.0) :id :a)
+  (task (let [a (sample (dist/normal 0.0 1.0) :id :a)
               b (sample (dist/normal 0.0 1.0) :id :b)]
           (doseq [[i y] (map-indexed vector ys-a)] (observe (dist/normal a 1.0) y :id [:ya i]))
           (doseq [[i y] (map-indexed vector ys-b)] (observe (dist/normal b 1.0) y :id [:yb i]))
@@ -78,8 +75,8 @@ exact
                                {:value v :log-q (dist/logpdf q v)}))
                            (fn [{:keys [address]} v] (dist/logpdf (dist/normal (get exact address) 0.5) v)))))
 
-(let [prior (run #(infer/importance-sampling (model) 2000 {:seed 1}))
-      guided (run #(infer/importance-sampling (model) 2000 {:seed 1 :proposal near-data}))]
+(let [prior (run #(infer/importance-sampling model 2000 {:seed 1}))
+      guided (run #(infer/importance-sampling model 2000 {:seed 1 :proposal near-data}))]
   {:prior {:ess (m/effective-sample-size prior) :means (means prior)}
    :guided {:ess (m/effective-sample-size guided) :means (means guided)}})
 
@@ -88,16 +85,16 @@ exact
 ;; proposals (`prior`, `distribution`, `random-walk`) are right by
 ;; construction:
 
-{:from-fn (contract/normalizer-status (run #(infer/importance-sampling (model) 100 {:seed 2 :proposal near-data})))
+{:from-fn (contract/normalizer-status (run #(infer/importance-sampling model 100 {:seed 2 :proposal near-data})))
  :distribution (contract/normalizer-status
-                (run #(infer/importance-sampling (model) 100 {:seed 2 :proposal (proposal/distribution (dist/normal 0.0 2.0))})))}
+                (run #(infer/importance-sampling model 100 {:seed 2 :proposal (proposal/distribution (dist/normal 0.0 2.0))})))}
 
 ;; ## Kernels compose
 ;;
 ;; A kernel moves some sites. `:only` says which; `cycle` runs kernels in
 ;; turn. A chain refuses a kernel that leaves a site unmoved, naming it:
 
-(try (run #(infer/kernel-infer (model) (k/single-site-mh-kernel 100 {:only #{:a}}) 2 {:seed 3}))
+(try (run #(infer/kernel-infer model (k/single-site-mh-kernel 100 {:only #{:a}}) 2 {:seed 3}))
      (catch Exception e (ex-message (or (ex-cause e) e))))
 
 (def per-site
@@ -105,7 +102,7 @@ exact
                  (k/single-site-mh-kernel 1 {:only #{:b}})]
            {:samples :all :burn 200}))
 
-(means (run #(infer/kernel-infer (model) per-site 2 {:seed 4})))
+(means (run #(infer/kernel-infer model per-site 2 {:seed 4})))
 
 ;; ## A kernel of your own
 ;;
@@ -117,7 +114,7 @@ exact
   (k/kernel 1 (fn [t context] (trace/mh-step t (assoc context :propose (proposal/random-walk 0.4))))
             {:retains? true :tempering? true :id :walk}))
 
-(means (run #(infer/kernel-infer (model) (k/cycle 2000 [walk (k/single-site-mh-kernel 1)] {:samples :all :burn 200})
+(means (run #(infer/kernel-infer model (k/cycle 2000 [walk (k/single-site-mh-kernel 1)] {:samples :all :burn 200})
                                  2 {:seed 5})))
 
 ;; ## One kernel, many places
@@ -127,8 +124,8 @@ exact
 
 (def mix (k/cycle 1 [(k/single-site-mh-kernel 1) walk]))
 
-{:smc (means (run #(infer/smc-infer (model) 500 {:seed 6 :anchors :all :rejuvenate {:moves 2 :kernel mix}})))
- :tempered (means (run #(infer/tempered-infer (model) 500 {:seed 7 :kernel mix})))}
+{:smc (means (run #(infer/smc-infer model 500 {:seed 6 :anchors :all :rejuvenate {:moves 2 :kernel mix}})))
+ :tempered (means (run #(infer/tempered-infer model 500 {:seed 7 :kernel mix})))}
 
 ;; ## Pairs: moves with auxiliary randomness
 ;;
@@ -141,11 +138,11 @@ exact
      :log-q (fn [_ u] (dist/logpdf q u))
      :involution (fn [{a :a} u] {:choices {:a (+ a u)} :aux (- u) :log-jacobian 0.0})}))
 
-{:mcmc (means (run #(infer/kernel-infer (model)
+{:mcmc (means (run #(infer/kernel-infer model
                                         (k/cycle 2000 [(k/involutive-kernel 1 shift) (k/single-site-mh-kernel 1 {:only #{:b}})]
                                                  {:samples :all :burn 200})
                                         2 {:seed 8})))
- :smcp3 (means (run #(infer/smc-infer (model) 500 {:seed 9 :anchors #{:a} :smcp3 (pair/from-involution shift)})))}
+ :smcp3 (means (run #(infer/smc-infer model 500 {:seed 9 :anchors #{:a} :smcp3 (pair/from-involution shift)})))}
 
 ;; ## An inference program
 ;;
@@ -157,18 +154,18 @@ exact
 (defn anneal [model]
   (ip/run {:seed 10}
           (fn [scope]
-            (spin
-             (loop [p (await (ip/initialize scope (ip/trace-target model) 400))
+            (task
+             (loop [p (await-op (ip/initialize scope (ip/trace-target model) 400))
                     betas [0.1 0.3 0.6 1.0]]
                (if-not (seq betas)
                  (ip/finish scope p)
                  (let [p (ip/advance scope p (ip/temperature (:target p) (first betas)))
-                       p (if (< (ip/ess p) 200) (await (ip/resample scope p)) p)
-                       p (await (ip/move scope p (k/cycle 3 [(k/single-site-mh-kernel 1 {:only #{:a}})
+                       p (if (< (ip/ess p) 200) (await-op (ip/resample scope p)) p)
+                       p (await-op (ip/move scope p (k/cycle 3 [(k/single-site-mh-kernel 1 {:only #{:a}})
                                                              (k/single-site-mh-kernel 1 {:only #{:b}})])))]
                    (recur p (next betas)))))))))
 
-(let [r (run #(anneal (model)))]
+(let [r (run #(anneal model))]
   {:means (means r) :contract (:inference-contract r)})
 
 ;; Each piece is checked where it is taken: a proposal that does not return

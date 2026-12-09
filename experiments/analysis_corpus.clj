@@ -1,13 +1,13 @@
 (ns analysis-corpus
-  "Run foerster.analysis over every spin form with a site in the given
-  files; print a summary per model and totals.
+  "Run foerster.analysis over every task or spin form with a site in the
+  given files; print a summary per model and totals.
 
     clojure -Sdeps '{:aliases {:corpus {:extra-paths [\"test\" \"experiments\"]}}}' \\
       -M:corpus -m analysis-corpus test/org/replikativ/foerster/*_test.clj"
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [org.replikativ.foerster.analysis :as a]
-            [org.replikativ.spindel.spin.cps]))
+            [org.replikativ.spindel.core]))
 
 (defn- site-call? [ns x]
   (and (seq? x) (symbol? (first x))
@@ -15,14 +15,18 @@
          (and (var? v) (= "org.replikativ.foerster.effects" (str (.-ns ^clojure.lang.Var v)))
               (#{"sample" "observe" "factor" "choose"} (str (.-sym ^clojure.lang.Var v)))))))
 
-(defn- spin? [ns x]
-  (and (seq? x) (symbol? (first x))
-       (= #'org.replikativ.spindel.spin.cps/spin (try (ns-resolve ns (first x)) (catch Exception _ nil)))))
+(def ^:private bodies
+  "The body macros a model is written with: a task, or a spin."
+  #{#'org.replikativ.spindel.core/task #'org.replikativ.spindel.core/spin})
 
-(defn- outermost-spins [ns form]
-  (if (spin? ns form)
+(defn- body? [ns x]
+  (and (seq? x) (symbol? (first x))
+       (contains? bodies (try (ns-resolve ns (first x)) (catch Exception _ nil)))))
+
+(defn- outermost-bodies [ns form]
+  (if (body? ns form)
     [form]
-    (when (coll? form) (mapcat #(outermost-spins ns %) (if (map? form) (concat (keys form) (vals form)) form)))))
+    (when (coll? form) (mapcat #(outermost-bodies ns %) (if (map? form) (concat (keys form) (vals form)) form)))))
 
 (defn- forms [file]
   (with-open [r (java.io.PushbackReader. (io/reader file))]
@@ -40,7 +44,7 @@
       (try
         (let [[ns fs] (forms f)]
           (doseq [form fs
-                  s (outermost-spins ns form)
+                  s (outermost-bodies ns form)
                   :when (some #(site-call? ns %) (tree-seq coll? seq s))]
             (let [g (try (a/analyze-form s {:ns ns}) (catch Throwable t {:error (.getMessage t)}))]
               (if (:error g)

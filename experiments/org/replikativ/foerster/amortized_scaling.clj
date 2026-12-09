@@ -2,7 +2,6 @@
   "Loop-generated linear Gaussian state-space qualification. CPU only.
   Exact Kalman/RTS marginal references; held-out rank/coverage and predictive
   checks are separate from denoising validation and never stop training."
-  (:refer-clojure :exclude [await])
   (:require [clojure.java.io :as io]
             [org.replikativ.foerster.amortized :as a]
             [org.replikativ.foerster.amortized.compiler :as c]
@@ -10,13 +9,11 @@
             [org.replikativ.foerster.dist :as d]
             [org.replikativ.foerster.effects :refer [sample]]
             [org.replikativ.foerster.measure :as m]
-            [org.replikativ.spindel.effects.await :refer [await]]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
-            [org.replikativ.spindel.engine.context :as context]
-            [org.replikativ.spindel.engine.core :as engine]))
+            [org.replikativ.foerster.runtime.async :as async :refer [await-op]]
+            [org.replikativ.spindel.core :as spindel :refer [task]]))
 
 (defn simulator [n]
-  (spin
+  (task
    (loop [i 0 previous 0.0 out {}]
      (if (= i n) out
          (let [x (sample (d/normal (* 0.8 previous) 0.6) :id [:x i])
@@ -50,8 +47,8 @@
     (<= (xs (int (* 0.05 n))) truth (xs (min (dec n) (int (* 0.95 n)))))))
 
 (defn checks [fitted n masks {:keys [cases draws seed] :or {cases 16 draws 128 seed 8301}}]
-  (spin
-   (let [rows (await (a/examples (:task fitted) cases {:seed seed}))]
+  (task
+   (let [rows (await-op (a/examples (:task fitted) cases {:seed seed}))]
      (loop [patterns (map-indexed vector masks) reports []]
        (if (seq patterns)
          (let [[pattern mask] (first patterns)
@@ -59,7 +56,7 @@
                          (if (= i cases) records
                              (let [row (rows i) evidence (select-keys row mask)
                                    exact (reference n evidence)
-                                   posterior (await (a/infer fitted evidence {:draws draws :seed (+ seed 1000 i)}))
+                                   posterior (await-op (a/infer fitted evidence {:draws draws :seed (+ seed 1000 i)}))
                                    samples (mapv (comp m/get-value first) (m/get-particles posterior))
                                    rng (java.util.Random. (+ seed 100000 i))
                                    stats (mapv (fn [j]
@@ -93,10 +90,36 @@
                                    :predictive-coverage-90 (/ (count (filter :predictive-covered? records)) (double total))}))))
          reports)))))
 
+(defn- in-world
+  "`(f)` with a new world bound. The world is then released and must
+  complete within a minute. A failure of `f` is rethrown, with a failed
+  release attached to it as suppressed."
+  [f]
+  (let [world (spindel/world)
+        release! #(do (spindel/release-world! world)
+                      (when-not (spindel/await-complete world 60000 false)
+                        (throw (ex-info "The world did not complete within a minute of its release" {}))))
+        r (try (spindel/with-world world (f))
+               (catch Throwable t
+                 (try (release!) (catch Throwable e (.addSuppressed t e)))
+                 (throw t)))]
+    (release!)
+    r))
+
+(defmacro ^:private with-world
+  "`body` with a world of its own bound (`in-world`)."
+  [& body]
+  `(in-world (fn [] ~@body)))
+
+(defn- value!
+  "The value of `x`, a task or a CPS operation, run in the bound world."
+  [x]
+  (spindel/value (async/as-task x)))
+
 (defn refresh-checks!
   "Re-run posterior and fresh-replicate checks from recorded checkpoints."
   [output]
-  (binding [engine/*execution-context* (context/create-execution-context)]
+  (with-world
     (let [study (clojure.edn/read-string (slurp output))]
       (loop [remaining (:reports study) reports []]
         (if-let [report (first remaining)]
@@ -108,7 +131,7 @@
                 path (str output ".states-" n ".checkpoint.edn")
                 checkpoint (clojure.edn/read-string (slurp path))
                 fitted (a/thaw task (gsdm/backend) checkpoint)
-                checked @(checks fitted n masks {})
+                checked (value! (checks fitted n masks {}))
                 reports (conj reports (assoc report :checks checked))]
             (spit path (pr-str (a/freeze (assoc fitted :validation checked))))
             (prn {:refreshed n :checks checked})
@@ -121,7 +144,7 @@
 (defn run-study! [output updates]
   (let [output (or output "experiments/results/amortized/scaling.edn")
         updates (or updates 30000)]
-    (binding [engine/*execution-context* (context/create-execution-context)]
+    (with-world
       (loop [sizes [2 8 32] reports []]
         (when-let [n (first sizes)]
           (let [all-y (set (map #(vector :y %) (range n)))
@@ -129,15 +152,15 @@
                 masks [all-y partial-y]
                 task (c/compile #'simulator {:args [n] :targets (mapv #(vector :x %) (range n))
                                              :conditionings masks :id (keyword "scaling" (str "states-" n))})
-                fitted @(a/train task (gsdm/backend {:emb-dim 8 :n-layers 2})
-                                 {:simulations 2048 :validation-simulations 128 :updates updates
-                                  :validation-every 1000 :validation-cases 128 :rate 0.0001 :seed 7301
-                                  :on-progress #(prn (assoc (select-keys % [:status :updates :validation-loss :seconds]) :n n))})
+                fitted (value! (a/train task (gsdm/backend {:emb-dim 8 :n-layers 2})
+                                        {:simulations 2048 :validation-simulations 128 :updates updates
+                                         :validation-every 1000 :validation-cases 128 :rate 0.0001 :seed 7301
+                                         :on-progress #(prn (assoc (select-keys % [:status :updates :validation-loss :seconds]) :n n))}))
                 report {:n n :dimension (:dimension task) :source-edges (count (:attention-edges task))
                         :compilation (:compilation task)
                         :backend (dissoc (:backend-info fitted) :training)
                         :training (get-in fitted [:payload :training])
-                        :checks @(checks fitted n masks {})}
+                        :checks (value! (checks fitted n masks {}))}
                 reports (conj reports report)]
             (io/make-parents output)
             (spit output (pr-str {:scope {:backend :cpu-jvm-aot :dtype :double :calibration :exploratory

@@ -17,7 +17,7 @@
             [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.effects :refer [sample]]
-            [org.replikativ.spindel.spin.cps :refer [spin]])
+            [org.replikativ.spindel.core :refer [task]])
   (:import [org.apache.commons.math3.distribution ChiSquaredDistribution]))
 
 (def ^:private alpha 0.01)
@@ -87,7 +87,7 @@
   [{:keys [block hmc]} data init seed]
   (let [iterations (+ burn (* thin draws))
         meas (run-infer seed #(infer/kernel-infer
-                               (spin (sample (block/block-dist block data) :id :theta :init init))
+                               (fn [] (task (sample (block/block-dist block data) :id :theta :init init)))
                                (k/within-gibbs (k/hmc-kernel iterations (assoc hmc :samples :all :burn burn)))
                                1 {}))
         chain (mapv (comp m/get-value first) (m/get-particles meas))]
