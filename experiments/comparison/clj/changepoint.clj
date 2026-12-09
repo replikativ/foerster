@@ -165,5 +165,5 @@
                             (run-case fixture n draws burn executor))
                           sizes)]
           (spit output (str (json/write-str {:system "Foerster" :draws draws :burn burn :seeds seeds
-                                            :java (System/getProperty "java.version") :cases cases}) "\n")))))
+                                             :java (System/getProperty "java.version") :cases cases}) "\n")))))
     (finally (shutdown-agents))))
