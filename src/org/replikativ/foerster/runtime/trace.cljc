@@ -705,17 +705,24 @@
 
 (defn choices
   "{address value} of the sample sites of `trace`."
-  [trace]
-  (into {} (comp (filter #(and (= choose-site (:site %))
-                               (not (:observed? (:note %)))))
-                 (map (juxt :address :value)))
-        (entries trace)))
+  [{order :trace/order entries :trace/entries}]
+  (into {} (keep (fn [address]
+                   (let [entry (get entries address)]
+                     (when (and (= choose-site (:site entry))
+                                (not (:observed? (:note entry))))
+                       [address (:value entry)]))))
+        order))
 
 (defn log-joint
   "log p(choices, observations) of `trace`: the sum of every entry's
   :log-prob."
-  [trace]
-  (transduce (map (comp :log-prob :note)) + 0.0 (entries trace)))
+  [{order :trace/order entries :trace/entries}]
+  (reduce (fn [sum address]
+            (let [{:keys [site note]} (get entries address)]
+              (if (or (= site choose-site) (= site factor-site))
+                (+ sum (:log-prob note))
+                sum)))
+          0.0 order))
 
 (defn log-weight
   "The importance weight the world of `trace` accumulated."

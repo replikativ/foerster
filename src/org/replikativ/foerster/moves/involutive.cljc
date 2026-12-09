@@ -27,8 +27,11 @@
             [org.replikativ.foerster.random :as random]
             [org.replikativ.spindel.core :as spindel]))
 
-(defn- entry-map [t]
-  (into {} (map (juxt :address identity)) (itrace/entries t)))
+(defn- scored-entry [entries address]
+  (let [entry (get entries address)
+        site (:site entry)]
+    (when (or (= site itrace/choose-site) (= site itrace/factor-site))
+      entry)))
 
 (defn- replay-terms
   "log q(old | new) − log q(new | old) for the sites outside the involution:
@@ -39,29 +42,41 @@
   `:proposal` or a block's :sample). −∞ when the replay redrew a value the
   reverse move would keep (`trace/irreversible-redraw?`)."
   [old new removed]
-  (let [old-by (entry-map old)
-        new-by (entry-map new)
-        new-entries (itrace/entries new)
-        fresh (filter (fn [e] (and (itrace/latent? e)
-                                   (not (identical? (:note e) (:note (get old-by (:address e)))))
-                                   (not (:kept? (:note e)))
-                                   (not (:symmetric? (:note e)))))
-                      new-entries)
-        ;; every old latent the reverse replay would draw again: dropped,
-        ;; or redrawn by this replay (a value that left its support), but
-        ;; not set by the involution (symmetric) nor moved into u'
-        stale (filter (fn [e] (and (itrace/latent? e)
-                                   (not (contains? removed (:address e)))
-                                   (let [n (:note (get new-by (:address e)))]
-                                     (or (nil? n)
-                                         (and (not (identical? n (:note e)))
-                                              (not (:kept? n))
-                                              (not (:symmetric? n)))))))
-                      (itrace/entries old))]
-    (if (itrace/irreversible-redraw? old-by new-entries)
+  (let [old-by (:trace/entries old)
+        new-by (:trace/entries new)
+        ;; A replay already carries its address index. Only a support redraw
+        ;; needs the address attached to the entry for the reversibility check.
+        redraws (keep (fn [address]
+                        (let [entry (scored-entry new-by address)]
+                          (when (and (:redrawn? (:note entry)) (scored-entry old-by address))
+                            (assoc entry :address address))))
+                      (:trace/order new))]
+    (if (itrace/irreversible-redraw? old-by redraws)
       ##-Inf
-      (- (reduce + 0.0 (map (fn [{:keys [note value]}] (itrace/redraw-log-density note value)) stale))
-         (reduce + 0.0 (map (comp :log-proposal :note) fresh))))))
+      (let [backward (reduce (fn [sum address]
+                               (let [entry (get old-by address)
+                                     note (:note entry)]
+                                 (if (and (itrace/latent? entry)
+                                          (not (contains? removed address))
+                                          (let [n (:note (scored-entry new-by address))]
+                                            (or (nil? n)
+                                                (and (not (identical? n note))
+                                                     (not (:kept? n))
+                                                     (not (:symmetric? n))))))
+                                   (+ sum (itrace/redraw-log-density note (:value entry)))
+                                   sum)))
+                             0.0 (:trace/order old))
+            forward (reduce (fn [sum address]
+                              (let [entry (get new-by address)
+                                    note (:note entry)]
+                                (if (and (itrace/latent? entry)
+                                         (not (:kept? note))
+                                         (not (:symmetric? note))
+                                         (not (identical? note (:note (scored-entry old-by address)))))
+                                  (+ sum (:log-proposal note))
+                                  sum)))
+                            0.0 (:trace/order new))]
+        (- backward forward)))))
 
 (defn- same-value? [a b]
   (cond (and (number? a) (number? b))
