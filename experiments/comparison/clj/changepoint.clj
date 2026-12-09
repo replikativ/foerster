@@ -7,6 +7,7 @@
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.moves.kernel :as k]
+            [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.execution :as execution]
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.spindel.core :as sp :refer [task]]))
@@ -89,11 +90,92 @@
   (let [{:strs [series split_probability leaf_prior_sd observation_sd]} fixture]
     [(get series (str n)) split_probability leaf_prior_sd observation_sd]))
 
-(defn- run-case [fixture n draws burn executor]
+(defn- leaf-conditionals [ys leaf-sd obs-sd]
+  (let [prior-precision (/ 1.0 (* leaf-sd leaf-sd))
+        obs-precision (/ 1.0 (* obs-sd obs-sd))]
+    (letfn [(nodes [lo hi node]
+              (let [n (- hi lo)
+                    variance (/ 1.0 (+ prior-precision (* n obs-precision)))
+                    center (* variance obs-precision (reduce + (subvec ys lo hi)))
+                    mid (quot (+ lo hi) 2)
+                    entry [node {:law (dist/normal center (Math/sqrt variance))
+                                 :can-split? (> n 1)}]]
+                (if (> n 1)
+                  (into [entry] (concat (nodes lo mid (* 2 node))
+                                        (nodes mid hi (inc (* 2 node)))))
+                  [entry])))]
+      (into (sorted-map) (nodes 0 (count ys) 1)))))
+
+(defn- eligible [conditionals choices]
+  (reduce-kv
+   (fn [eligible node {:keys [can-split?]}]
+     (let [left (* 2 node)
+           right (inc left)]
+       (cond
+         (contains? choices [:mean node])
+         (cond-> (update eligible :leaves conj [:refresh node])
+           can-split? (update :topology conj [:split node]))
+
+         (and (true? (get choices [:split node]))
+              (contains? choices [:mean left])
+              (contains? choices [:mean right]))
+         (update eligible :topology conj [:merge node])
+
+         :else eligible)))
+   {:leaves [] :topology []} conditionals))
+
+(defn- split-merge [ys leaf-sd obs-sd check?]
+  (let [conditionals (leaf-conditionals ys leaf-sd obs-sd)
+        law (fn [node] (get-in conditionals [node :law]))
+        child-flag (fn [node] (when (get-in conditionals [node :can-split?]) [:split node]))
+        scored-nodes (fn [kind node]
+                       (if (= :split kind) [(* 2 node) (inc (* 2 node))] [node]))
+        log-q (fn [{:keys [leaves topology]} [kind node values]]
+                (let [candidates (if (= :refresh kind) leaves topology)
+                      category-p (if (empty? topology) 1.0 0.5)]
+                  (if (some #{[kind node]} candidates)
+                    (+ (Math/log (/ category-p (count candidates)))
+                       (reduce + (map #(dist/logpdf (law %1) %2) (scored-nodes kind node) values)))
+                    ##-Inf)))]
+    {:propose (fn [choices]
+                (let [{:keys [leaves topology] :as moves} (eligible conditionals choices)
+                      [kind node] (random/pick-uniformly
+                                   (if (and (seq topology) (random/below? 0.5)) topology leaves))
+                      values (mapv #(dist/draw (law %)) (scored-nodes kind node))
+                      aux [kind node values]]
+                  {:aux aux :log-q (log-q moves aux)}))
+     :log-q (fn [choices aux] (log-q (eligible conditionals choices) aux))
+     :check? check?
+     :involution
+     (fn [choices [kind node [value other]]]
+       (let [left (* 2 node) right (inc left)
+             mean [:mean node] child-l [:mean left] child-r [:mean right]
+             flags (keep child-flag [left right])]
+         (case kind
+           :split {:choices (into {[:split node] true child-l value child-r other}
+                                  (map #(vector % false)) flags)
+                   :aux [:merge node [(get choices mean)]]
+                   :removed #{mean}
+                   :log-jacobian 0.0}
+           :merge {:choices {[:split node] false mean value}
+                   :aux [:split node [(get choices child-l) (get choices child-r)]]
+                   ;; The reverse deterministically restores eligible child flags as false.
+                   :removed (into #{child-l child-r} flags)
+                   :log-jacobian 0.0}
+           :refresh {:choices {mean value}
+                     :aux [:refresh node [(get choices mean)]]
+                     :log-jacobian 0.0})))}))
+
+(defn- run-case [fixture n draws burn executor method check?]
   (let [args (case-data fixture n)
         _ (assert (= n (count (first args))) "Unknown changepoint data size")
         factory #(apply model args)
-        kernel (k/single-site-mh-kernel (+ draws burn) {:samples :all :burn burn})
+        opts {:samples :all :burn burn}
+        kernel (case method
+                 "prior" (k/single-site-mh-kernel (+ draws burn) opts)
+                 "split-merge" (let [[ys _ leaf-sd obs-sd] args]
+                                 (k/involutive-kernel (+ draws burn)
+                                                      (split-merge ys leaf-sd obs-sd check?) opts)))
         start (System/nanoTime)
         chains
         (mapv (fn [seed]
@@ -142,6 +224,7 @@
         cases #(into (sorted-map) (map (fn [row] [(get row "n") row]) (get % "cases")))]
     (assert (= (select-keys foerster ["draws" "burn" "seeds"])
                (select-keys gen ["draws" "burn" "seeds"])))
+    (assert (= (get foerster "kernel" "prior") (get gen "kernel" "prior")))
     (assert (= (keys (cases foerster)) (keys (cases gen))))
     (let [rows (mapv (fn [[n trial]]
                        (let [reference (apply exact (case-data fixture n))]
@@ -151,19 +234,21 @@
       (spit output (str (json/write-str rows) "\n"))
       (doseq [row rows] (prn (dissoc row :exact))))))
 
-(defn -main [output & [sizes draws burn]]
+(defn -main [output & [sizes draws burn method]]
   (try
     (let [fixture (json/read-str (slurp data-path))
           sizes (mapv parse-long (str/split (or sizes "8,32,128") #","))
           draws (parse-long (or draws "1500"))
-          burn (parse-long (or burn "500"))]
+          burn (parse-long (or burn "500"))
+          method (or method "prior")]
       (with-open [executor (execution/thread-pool-executor {:threads 1})]
-        (run-case fixture 8 250 250 executor)
+        (run-case fixture 8 250 250 executor method true)
         (let [cases (mapv (fn [n]
-                            (println "Foerster changepoints" n)
+                            (println "Foerster changepoints" method n)
                             (flush)
-                            (run-case fixture n draws burn executor))
+                            (run-case fixture n draws burn executor method false))
                           sizes)]
           (spit output (str (json/write-str {:system "Foerster" :draws draws :burn burn :seeds seeds
-                                             :java (System/getProperty "java.version") :cases cases}) "\n")))))
+                                             :kernel method :java (System/getProperty "java.version")
+                                             :cases cases}) "\n")))))
     (finally (shutdown-agents))))

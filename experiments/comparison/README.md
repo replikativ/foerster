@@ -100,4 +100,25 @@ clojure -M:changepoint-bench -i experiments/comparison/clj/changepoint.clj \\
 ```
 
 Each runner accepts an optional comma-separated size list, then retained
-draws and burn-in moves per chain. The defaults are `8,32,128 1500 500`.
+draws and burn-in moves per chain, then the kernel. The defaults are
+`8,32,128 1500 500 prior`. Pass `split-merge` to both runners for the
+data-guided kernel.
+
+The data-guided kernel spends half its iterations attempting a topology
+change and half refreshing one leaf mean. It selects uniformly among leaf
+nodes that can split and split nodes whose two children are leaves. A split
+installs the two child means and any applicable child flags, initially set
+to false. A merge restores a single parent mean. Each new mean is drawn
+from the conditional Normal for the observations in its interval. The
+reverse proposal scores the discarded means under the corresponding
+conditionals. The acceptance ratio includes the change in eligible move
+counts and the full trace joint. Exchanging the old means with the
+auxiliary draws has unit absolute Jacobian.
+
+Foerster uses its public involutive MCMC kernel. Gen applies the same
+proposal through `update`, with all newly reached choices specified. In
+warmup both drivers check the reversal, and Gen also checks its update
+weight against the change in log joint.
+
+The [pilot results](results/changepoint/README.md) include the fixed-budget
+sweep and a longer run at eight observations.
