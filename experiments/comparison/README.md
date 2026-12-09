@@ -63,3 +63,41 @@ W4 tempered SMC golf — time, log evidence (exact −191.932):
 - foerster's NUTS with a hand gradient is 1.5× faster than PyMC warm and 8×
   cold. With the gradient from raster's autodiff it is on par warm (4.4 s vs
   4.1 s, with higher ESS/s) and 3× faster cold.
+
+## Recursive changepoints
+
+[Foerster](clj/changepoint.clj) and [Gen](gen/changepoint.jl) use the same
+[observations and priors](data/changepoint.json). This is a bounded adaptation
+of the [Gen recursive changepoint example](https://www.gen.dev/docs/stable/tutorials/modeling_in_gen/).
+An interval either splits at its midpoint or draws an independent Gaussian
+leaf mean. A split adds random choices and a merge removes them. The report
+standard deviation is fixed. This makes Gaussian integration of every leaf
+possible. A convolution over child changepoint counts gives the exact
+posterior, with a separate tree enumeration check at eight observations.
+
+Both arms run four serial chains of lightweight single-site MH, drawing the
+selected site's value from its conditional prior. The proposal density corrects
+for choices born or removed on the new execution path and for uniform
+selection among a changing number of latent sites. Gen uses its dynamic DSL
+with flat, unique addresses through recursive splices. Foerster uses addressed
+tasks and savepoint replay. Both time their inference driver and draw
+collection after warm-up. The diagnostics are applied to both raw draw arrays
+by the same Clojure code. Bulk and tail ESS and rank-normalized split R-hat
+refer to the **changepoint count**.
+
+From the Foerster root with Java 25 and Julia 1.11.6:
+
+```sh
+mkdir -p target/changepoint
+julia --project=experiments/comparison/gen -e 'using Pkg; Pkg.instantiate()'
+clojure -J-Xmx2g -J-XX:ActiveProcessorCount=1 -M:changepoint-bench \\
+  -i experiments/comparison/clj/changepoint.clj -m comparison.changepoint \\
+  target/changepoint/foerster.json
+JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 julia --project=experiments/comparison/gen \\
+  experiments/comparison/gen/changepoint.jl target/changepoint/gen.json
+clojure -M:changepoint-bench -i experiments/comparison/clj/changepoint.clj \\
+  -e '(comparison.changepoint/compare! "target/changepoint/foerster.json" "target/changepoint/gen.json" "target/changepoint/summary.json")'
+```
+
+Each runner accepts an optional comma-separated size list, then retained
+draws and burn-in moves per chain. The defaults are `8,32,128 1500 500`.
