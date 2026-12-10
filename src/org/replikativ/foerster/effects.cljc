@@ -212,17 +212,40 @@
         (do (spindel/update-in-world! w [:inference :log-weight] (fn [lw] (+ (or lw 0.0) log-weight)))
             [:value nil])))))
 
+(def ^:no-doc choice-required-args {'choose 1 'sample 1 'observe 2})
+
+(defn ^:no-doc prepare-choice
+  "Precompute value offsets when every option key is a known literal."
+  [{:keys [effect form]}]
+  (when-let [option-start (get choice-required-args (symbol (name effect)))]
+    (let [args (rest form)
+          options (nthnext args option-start)
+          keys (take-nth 2 options)]
+      (when (and (<= option-start (count args))
+                 (even? (count options))
+                 (every? site-options keys))
+        {::option-offsets (zipmap keys (range (inc option-start) (count args) 2))}))))
+
+(defn- choice-handler [effect]
+  (let [observe? (= 'observe effect)
+        option-start (get choice-required-args effect)]
+    (fn [args ctx]
+      (let [options (if-let [offsets (get-in ctx [:prepared ::option-offsets])]
+                      (reduce-kv (fn [opts k i] (assoc opts k (nth args i))) {} offsets)
+                      (site-options! (nthnext args option-start)))]
+        (choose-op (first args) (cond-> options observe? (assoc :observe (second args))) ctx)))))
+
 (def handlers
   "The spindel effect handlers `(fn [args ctx] op)` of the probabilistic effects,
   by name; a namespace that re-exports an effect registers its own symbol
   with the same handler (`foerster.core`)."
-  {'choose (fn [[source & opts] ctx] (choose-op source (site-options! opts) ctx))
-   'sample (fn [[source & opts] ctx] (choose-op source (site-options! opts) ctx))
-   'observe (fn [[source value & opts] ctx]
-              (choose-op source (assoc (site-options! opts) :observe value) ctx))
-   'factor (fn [[log-weight & opts] ctx]
-             (factor-op log-weight (boolean (:barrier (apply hash-map opts))) ctx))
-   'deterministic (fn [[value & opts] ctx] (deterministic-op value (apply hash-map opts) ctx))})
+  (let [choose (choice-handler 'choose)]
+    {'choose choose
+     'sample choose
+     'observe (choice-handler 'observe)
+     'factor (fn [[log-weight & opts] ctx]
+               (factor-op log-weight (boolean (:barrier (apply hash-map opts))) ctx))
+     'deterministic (fn [[value & opts] ctx] (deterministic-op value (apply hash-map opts) ctx))}))
 
 (defn register-probabilistic-effects!
   "Registers choose, sample, observe, factor and deterministic in namespace
