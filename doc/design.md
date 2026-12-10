@@ -224,6 +224,23 @@ separates fixed-target trace updates from resumable SCMC over appended data.
 The latter has a manually reviewed reactive telemetry example; a general
 static update-plan validator and live inference controller remain future work.
 
+### Verified terminal continuations
+
+With the JVM `:verified-observations` alias on the classpath when
+`analysis/model` expands, the compiler can verify a final section of a
+model that uses known operations and captures immutable values. Single-site
+and involutive MH chains using `:inline-observations? true` can evaluate
+eligible proposals locally from that section's entrance. A proposal that
+changes the simulator prefix resumes from an earlier Spindel savepoint.
+The section runs against the choices of each proposal, so it can take a
+different branch and visit different addresses.
+
+Both paths go through `reexecute`. A detached candidate records its own
+chosen values, scores, and result while sharing the source's Spindel world
+and anchors. The compiler verifies that the section completes the model
+task before the driver can use its result. Requests for observation
+frontiers use ordinary savepoint execution.
+
 ## What else the same programs admit
 
 | Method | How |

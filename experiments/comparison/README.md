@@ -104,6 +104,24 @@ draws and burn-in moves per chain, then the kernel. The defaults are
 `8,32,128 1500 500 prior`. Pass `split-merge` to both runners for the
 data-guided kernel.
 
+The Foerster runner accepts an additional `inline` argument after
+`split-merge` or `prior`. It passes `:inline-observations? true` to the
+public chain driver. The model, proposal, and pointwise output are shared
+with the default `savepoints` run.
+
+The integrated run uses `analysis/model` with ordinary Spindel `task`
+and `await` in its recursive helper. With the experimental compiler on the
+classpath when the model is defined, `kernel-infer` selects local evaluation
+for eligible moves under `:inline-observations? true`. The harness
+times that dispatch against world-backed replay of the same verified
+region, using four single-worker repetitions per mode.
+
+```sh
+clojure -J-Xmx2g -J-XX:ActiveProcessorCount=1 -M:changepoint-bench:verified-observations \
+  -i experiments/comparison/clj/changepoint_choices.clj -m comparison.changepoint-choices \
+  target/changepoint/integrated.json 128 1500 500
+```
+
 The data-guided kernel spends half its iterations attempting a topology
 change and half refreshing one leaf mean. It selects uniformly among leaf
 nodes that can split and split nodes whose two children are leaves. A split

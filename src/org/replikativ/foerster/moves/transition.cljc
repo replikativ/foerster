@@ -16,6 +16,7 @@
             [org.replikativ.foerster.runtime.gfi :as gfi]
             [org.replikativ.foerster.moves.involutive :as involutive]
             [org.replikativ.foerster.runtime.trace :as itrace]
+            [org.replikativ.foerster.runtime.region :as region]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.spindel.trace :as trace]
             [org.replikativ.spindel.core :as spindel :refer [task]]
@@ -326,12 +327,18 @@
            model-task (if source
                         ;; every chain runs the whole model, from a site a
                         ;; move can re-execute it from (`itrace/reexecute`)
-                        (fn [] (task (sp/savepoint :org.replikativ.foerster.inference.smc/start nil)
-                                     (spindel/await (model-task))))
+                        (let [make-task (if (:inline-observations? opts)
+                                          #(region/start-tail-task! model-task)
+                                          model-task)]
+                          (fn []
+                            (task
+                             (sp/savepoint :org.replikativ.foerster.inference.smc/start nil)
+                             (spindel/await (make-task)))))
                         model-task)]
        (try
          (let [initial (pcps/await (async/op-of (itrace/run session model-task (itrace/policy {:init? true})
-                                                            {:anchor? (if source itrace/canonical-anchor? itrace/anchor?)})))
+                                                            {:anchor? (if source itrace/canonical-anchor? itrace/anchor?)
+                                                             ::itrace/inline-observations? (:inline-observations? opts)})))
                _ (when (contains? initial :trace/error)
                    (throw (ex-info "Inference failed during model execution"
                                    {:type :org.replikativ.foerster.core/inference-failed}
@@ -359,15 +366,23 @@
                step-opts (cond-> step-opts
                            (= :all (:samples kernel))
                            (assoc :on-step
-                                  (let [i (volatile! 0)]
+                                  (let [i (volatile! 0)
+                                        ;; Rejections can reuse a detached pointwise trace.
+                                        projection (volatile! nil)]
                                     (fn [{t :trace :keys [sampler-stats]}]
                                       (when (and (> (vswap! i inc) (:burn kernel 0))
                                                  (not (warming-up?)))
-                                        (vswap! samples conj
-                                                [(cond-> (m/sample-particle (:trace/result t)
-                                                                            (itrace/legacy-trace t))
-                                                   sampler-stats (assoc :sampler-stats sampler-stats))
-                                                 0.0]))))))
+                                        (let [entries (:trace/entries t)
+                                              [previous points] @projection
+                                              points (if (identical? previous entries)
+                                                       points
+                                                       (let [points (itrace/legacy-trace t)]
+                                                         (vreset! projection [entries points])
+                                                         points))]
+                                          (vswap! samples conj
+                                                  [(cond-> (m/sample-particle (:trace/result t) points)
+                                                     sampler-stats (assoc :sampler-stats sampler-stats))
+                                                   0.0])))))))
                {final :trace moves :moves accepted :accepted}
                (pcps/await (async/op-of (itrace/mh-chain initial iterations step-opts)))
                _ (when (warming-up?)
@@ -394,6 +409,10 @@
   Spindel-managed state. Forks inherit the source world's executor.
   Returns a CPS operation resolving the chains' measure."
   [model-task kernel num-chains opts]
+  (when (and (:inline-observations? opts)
+             (not-every? #(#{:single-site-mh :involutive} (k/transition-id %)) (leaves kernel)))
+    (throw (ex-info "Inline observations require single-site MH, involutive MH, or a composition of these kernels"
+                    {:type ::unsupported-inline-observations})))
   (when (and (= :fork (:world-policy opts)) (not (:org.replikativ.foerster.core/source opts)))
     (throw (ex-info "Markov chains under :world-policy :fork need the caller's frozen fork (foerster.core/kernel-infer)"
                     {:type :org.replikativ.foerster.core/invalid-world-policy

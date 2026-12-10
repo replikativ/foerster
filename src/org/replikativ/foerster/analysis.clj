@@ -38,10 +38,12 @@
   distribution's argument or the model's result — an impure call, a
   closure, the next iteration — escapes and is not collapsed. `explain`
   prints both."
-  (:require [clojure.set :as set]
+  (:require [clojure.java.io :as io]
+            [clojure.set :as set]
             [clojure.string :as str]
             ;; `model` expands to a task
-            [org.replikativ.spindel.core]))
+            [org.replikativ.spindel.core]
+            [org.replikativ.foerster.runtime.region :as region]))
 
 ;; -----------------------------------------------------------------------------
 ;; What the walk recognizes
@@ -515,14 +517,27 @@
       (finally (org.replikativ.spindel.core/release-world! w)))
     @probe))
 
+(defn- model-body-compiler []
+  (when (and (io/resource "org/replikativ/foerster/verified_observations.clj")
+             (io/resource "beichte/core.clj"))
+    (requiring-resolve 'org.replikativ.foerster.verified-observations/compile-terminal)))
+
 (defmacro model
   "`(fn args (task body…))`, carrying the site graph of `body` as metadata
   (`graph-of`): a model whose structure inference can read. Called under
   `applied`'s probe it records itself and its arguments instead."
   [args & body]
-  (let [g (analyze-form (cons 'do body) {:ns *ns* :locals (concat (keys &env) (flatten args))})]
+  (let [locals (concat (keys &env) (flatten args))
+        g (analyze-form (cons 'do body) {:ns *ns* :locals locals})
+        token (gensym "terminal__")
+        compiled (when-let [compiler (model-body-compiler)]
+                   (compiler *ns* locals body token))
+        task (if compiled
+               `(let [~token (Object.)]
+                  (region/register-terminal-task! (org.replikativ.spindel.core/task ~@compiled) ~token))
+               `(org.replikativ.spindel.core/task ~@body))]
     `(let [self# (promise)
-           make# (fn ~args (org.replikativ.spindel.core/task ~@body))
+           make# (fn ~args ~task)
            f# (with-meta (fn [& xs#]
                            (if-let [probe# *probe*]
                              (vreset! probe# [@self# (vec xs#)])

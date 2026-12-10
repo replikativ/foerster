@@ -3,6 +3,8 @@
   (:require [is.simm.partial-cps.async :as pcps]
             [org.replikativ.foerster.runtime.async :as async]
             [clojure.test :refer [deftest is testing]]
+            [org.replikativ.foerster.core :as infer]
+            [org.replikativ.foerster.measure :as m]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.spindel.trace :as trace]
@@ -39,6 +41,68 @@
 
 (defn- log-normal [v mean sd]
   (dist/logpdf (dist/normal mean sd) v))
+
+(defn- inline-model []
+  (task
+   (observe (dist/normal 0.0 1.0) 0.3 :id :prefix)
+   (let [branch (sample (dist/flip 0.5) :id :branch)
+         x (spindel/await (task (sample (dist/normal 0.0 1.0) :id :x)))]
+     (when branch
+       (observe (dist/normal x 1.0) 0.5 :id :conditional))
+     (observe (dist/flip 0.5) true :id :discrete)
+     (observe (dist/normal x 1.0) 0.0 :id :y))))
+
+(deftest inline-observations-through-a-public-chain
+  (let [publish sp/publish-op
+        published (atom #{})]
+    (with-redefs [sp/publish-op (fn [site payload address]
+                                  (when (:observed? payload) (swap! published conj address))
+                                  (publish site payload address))]
+      (let [run (fn [inline?]
+                  (let [root (spindel/world)]
+                    (try
+                      (spindel/with-world root
+                        (let [posterior (spindel/value
+                                         (infer/infer inline-model
+                                                      {:method :mh :chains 1 :iterations 40 :seed 17
+                                                       :inline-observations? inline?})
+                                         20000 ::timeout)]
+                          (is (= 40 (count (m/get-contexts posterior))))
+                          (mapv (juxt m/get-value (comp #(into {} %) m/get-trace))
+                                (m/get-contexts posterior))))
+                      (finally (spindel/release-world! root)))))
+            expected (run false)]
+        (is (= #{:prefix :conditional :discrete :y} @published))
+        (reset! published #{})
+        (is (= expected (run true)))
+        (is (= #{:discrete} @published))))))
+
+(deftest inline-recording-preserves-trace-entries-and-replay-frontiers
+  (let [run (fn [inline?]
+              (with-session [root session]
+                (let [opts {:anchor? itrace/anchor? ::itrace/inline-observations? inline?}
+                      policy (itrace/policy {:constraints {:branch true :x 0.3}})
+                      initial (await-cps (itrace/run session inline-model policy opts))
+                      replay (fn [options policy-opts]
+                               (itrace/replay-sound initial :branch
+                                                    (itrace/policy (merge {:constraints {:branch true :x 0.3}}
+                                                                          policy-opts))
+                                                    (merge opts options)))
+                      summary (fn [t]
+                                [(:trace/result t) (itrace/log-weight t)
+                                 (mapv #(dissoc % :savepoint) (itrace/entries t))])
+                      complete (await-cps (replay nil nil))
+                      tempered (await-cps (replay nil {:temperature 0.25}))
+                      intervened (await-cps (replay nil {:interventions {:conditional 0.7}}))
+                      to-frontier (replay {:until #(= :conditional (:savepoint/address %))} nil)
+                      frontiers (repeatedly 2 #(await-cps to-frontier))]
+                  (is (nil? (:trace/error initial)))
+                  (is (nil? (:trace/error complete)))
+                  (doseq [frontier frontiers]
+                    (is (= :conditional (:savepoint/address (:trace/pending frontier))))
+                    (is (= [:prefix :branch :x :conditional] (:trace/order frontier))))
+                  (mapv summary (into [initial complete tempered intervened] frontiers)))))]
+    (is (= (run false) (run true)))))
 
 (deftest assess-is-the-hand-computed-log-joint
   (with-session [root session]

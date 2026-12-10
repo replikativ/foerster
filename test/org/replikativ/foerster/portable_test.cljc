@@ -42,6 +42,21 @@
      :cljs (async done
                   (run-spin #(infer/smc-infer (fn [] (conjugate-model)) 200) check-posterior done))))
 
+(deftest inline-observations-are-portable
+  (let [opts {:method :mh :chains 1 :iterations 20 :seed 17}
+        run (fn []
+              (task
+               (let [ordinary (await-op (infer/infer-op conjugate-model opts))
+                     inline (await-op (infer/infer-op conjugate-model (assoc opts :inline-observations? true)))]
+                 (mapv m/get-contexts [ordinary inline]))))
+        check (fn [[ordinary inline]]
+                (is (= 20 (count inline)))
+                (is (= ordinary inline)))]
+    #?(:clj (let [p (promise)]
+              (run-spin run #(deliver p %) (fn []))
+              (check (deref p 30000 ::timeout)))
+       :cljs (async done (run-spin run check done)))))
+
 (deftest measures-are-portable
   (let [measure (m/empirical [[(m/sample-particle :a {}) (Math/log 1.0)]
                               [(m/sample-particle :b {}) (Math/log 3.0)]])]

@@ -72,6 +72,17 @@
      (swap! log conj :mine)
      @log)))
 
+(deftest inline-observations-compose-with-forked-state
+  (in-root
+   (let [log (spindel/atom [:root])
+         opts (assoc F :method :mh :iterations 15 :chains 1 :seed 17 :inline-observations? true)]
+     (capturing-forks [forks]
+                      (let [posterior (infer! #(inference/infer (fn [] (writer log)) opts))]
+                        (is (= (repeat 15 [:root :mine])
+                               (map measure/get-value (measure/get-contexts posterior))))
+                        (is (= [:root] @log))
+                        (is (all-released? @forks)))))))
+
 (def ^:private particle-methods
   {:smc #(inference/smc-infer %1 4 (assoc %2 :resample-threshold 2.0))
    :importance #(inference/importance-sampling %1 4 %2)
