@@ -1,0 +1,61 @@
+{
+  "execution_samples": 715,
+  "classified": {
+    "other": 19,
+    "choose and score": 106,
+    "Spindel / CPS runtime": 474,
+    "trace finalization / release": 51,
+    "MH score/redraw accounting": 42,
+    "eligible-node enumeration / proposal": 23
+  },
+  "top_leaf_frames": [
+    {
+      "frame": "clojure/lang/KeywordLookupSite$1.get",
+      "count": 34
+    },
+    {
+      "frame": "clojure/lang/RT.seqFrom",
+      "count": 25
+    },
+    {
+      "frame": "org/replikativ/spindel/impl/engine$first_at_least.invokeStatic",
+      "count": 24
+    },
+    {
+      "frame": "clojure/lang/PersistentArrayMap.indexOf",
+      "count": 23
+    },
+    {
+      "frame": "clojure/lang/Util.equiv",
+      "count": 21
+    },
+    {
+      "frame": "clojure/lang/Util.dohasheq",
+      "count": 19
+    },
+    {
+      "frame": "org/replikativ/spindel/impl/engine$fork_world_STAR_.invokeStatic",
+      "count": 15
+    },
+    {
+      "frame": "clojure/lang/RT.first",
+      "count": 14
+    },
+    {
+      "frame": "clojure/lang/RT.nthFrom",
+      "count": 13
+    },
+    {
+      "frame": "java/util/HashMap.putMapEntries",
+      "count": 12
+    },
+    {
+      "frame": "clojure/lang/PersistentHashMap$BitmapIndexedNode.assoc",
+      "count": 12
+    },
+    {
+      "frame": "clojure/lang/RT.nth",
+      "count": 11
+    }
+  ]
+}

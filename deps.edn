@@ -101,6 +101,9 @@
   :incremental {:extra-paths ["experiments"]
                 :main-opts ["-m" "org.replikativ.foerster.incremental-baseline"]}
 
+  ;; Shared fixtures and receipts for the matched Gen changepoint benchmark.
+  :changepoint-bench {:extra-deps {org.clojure/data.json {:mvn/version "2.5.1"}}}
+
   ;; Experiment E1 of the SCMC review: per-update cost and quadrature error
   ;; of SCMC, full-history resample-move and a reservoir on a long
   ;; continuous-load telemetry stream. Not part of the suite; the defaults
