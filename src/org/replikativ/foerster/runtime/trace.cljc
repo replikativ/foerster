@@ -28,6 +28,7 @@
   (:require [is.simm.partial-cps.async :as pcps]
             [replikativ.logging :as log]
             [org.replikativ.foerster.runtime.trace-owner :as owner]
+            [org.replikativ.foerster.runtime.choice :as choice]
             [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.spindel.core :as spindel]
@@ -297,11 +298,12 @@
       decision)))
 
 (defn- decide-choose*
-  [{:keys [constraints keep? draw init?] :as opts} sp old-entry]
+  [{:keys [constraints draw] :as opts} sp old-entry]
   (let [{:keys [dist observed? value]} (:savepoint/payload sp)
         world (:savepoint/world sp)
         address (:savepoint/address sp)
-        intervention (when-not (::no-interventions opts) (intervention-for opts sp))]
+        intervention (when-not (::no-interventions opts)
+                       (intervention-for opts sp))]
     (cond
       ;; Pearl's do-operator and its soft/shift/policy variants
       intervention
@@ -333,10 +335,9 @@
         {:value v :note {:dist dist :log-prob (dist/logpdf dist v) :simulated? true}})
 
       observed?
-      (let [lp (dist/logpdf dist value)
-            tp (tempered opts lp)]
-        (add-weight! world tp)
-        {:value value :note {:dist dist :log-prob tp :log-lik lp :observed? true}})
+      (let [decision (choice/observed dist value (:temperature opts))]
+        (add-weight! world (get-in decision [:note :log-prob]))
+        decision)
 
       (contains? constraints address)
       (let [v (get constraints address)
@@ -345,69 +346,11 @@
         {:value v :note {:dist dist :log-prob lp :constrained? true}})
 
       :else
-      (let [drawn (when draw ((as-draw draw) sp old-entry))
-            old-note (:note old-entry)
-            kept-lp (when (and (not drawn) keep? old-entry
-                               (not (:observed? old-note)))
-                      (dist/logpdf dist (:value old-entry)))
-            ;; a site a constraint fixed stays fixed across replays: a move
-            ;; never turns conditioning into a latent choice
-            was-constrained? (and (:constrained? old-note) (not (:intervened? old-note)))]
-        (cond
-          (and (some? kept-lp) was-constrained?)
-          (do (add-weight! world kept-lp)
-              {:value (:value old-entry)
-               :note {:dist dist :log-prob kept-lp :constrained? true}})
-
-          ;; Gen's update: a kept value stays even outside the new support,
-          ;; and the trace has density zero
-          (and (some? kept-lp) (= :keep (:out-of-support opts)) (not (finite? kept-lp)))
-          {:value (:value old-entry)
-           :note {:dist dist :log-prob kept-lp :kept? true :out-of-support? true}}
-
-          drawn
-          (let [_ (when-not (or (:symmetric? drawn) (number? (:log-proposal drawn)))
-                    (throw (ex-info "A proposal returns :log-proposal or :symmetric? true"
-                                    {:type ::malformed-proposal
-                                     :address address
-                                     :proposal (dissoc drawn :value)})))
-                lp (dist/logpdf dist (:value drawn))]
-            (when-not (:symmetric? drawn)
-              (add-weight! world (- lp (:log-proposal drawn))))
-            {:value (:value drawn)
-             :note (cond-> {:dist dist :log-prob lp
-                            :log-proposal (:log-proposal drawn)
-                            :moved? true}
-                     (:symmetric? drawn) (assoc :symmetric? true)
-                     (:reverse-log-proposal drawn) (assoc :reverse-log-proposal (:reverse-log-proposal drawn)))})
-
-          ;; A kept value outside the new distribution's support is drawn
-          ;; again instead (the site's parents moved it out from under it).
-          (finite? kept-lp)
-          {:value (:value old-entry)
-           :note {:dist dist :log-prob kept-lp :kept? true}}
-
-          :else
-          (let [{:keys [init proposal]} (:options (:savepoint/payload sp))
-                init (when init? init)
-                v (cond (some? init) init
-                        proposal (dist/draw proposal)
-                        :else (dist/draw dist))
-                lp (dist/logpdf dist v)
-                ;; a draw from something other than the site's law (the
-                ;; site's `:proposal`, a block's :sample) is weighed by the
-                ;; difference
-                lq (cond (some? init) lp
-                         proposal (dist/logpdf proposal v)
-                         :else (or (dist/-draw-logpdf dist v) lp))]
-            (when (not= lp lq)
-              (add-weight! world (- lp lq)))
-            {:value v
-             :note (cond-> {:dist dist :log-prob lp :log-proposal lq}
-                     ;; The old value was there and could not be kept. The
-                     ;; reverse move must be able to do the same; see
-                     ;; `mh-log-ratio`.
-                     (and keep? old-entry) (assoc :redrawn? true))}))))))
+      (let [{:keys [weight] :as decision}
+            (choice/latent dist address (:options (:savepoint/payload sp)) opts old-entry
+                           (when draw ((as-draw draw) sp old-entry)) dist/draw)]
+        (when (some? weight) (add-weight! world weight))
+        (dissoc decision :weight)))))
 
 (defn policy
   "The scoring policy.
@@ -658,8 +601,8 @@
 
 (defn latent-addresses
   "Addresses of the sample sites of `trace` that inference may move."
-  [trace]
-  (into [] (comp (filter latent?) (map :address)) (entries trace)))
+  [{order :trace/order entries :trace/entries}]
+  (into [] (filter #(latent? (get entries %))) order))
 
 (defn latent-index
   "{:addresses [address …] :position {address i}} of the latent sites of
@@ -668,6 +611,11 @@
   [trace]
   (or (::latent trace)
       (let [v (latent-addresses trace)] {:addresses v :position (zipmap v (range))})))
+
+(defn ^:no-doc ordered-latent-addresses [trace]
+  ;; A tracked edit can patch the index out of program order.
+  (or (when-not (::keyed-from trace) (get-in trace [::latent :addresses]))
+      (latent-addresses trace)))
 
 (defn- with-latent
   "`t` carrying its latent index, so the moves made from it do not rebuild
@@ -705,17 +653,24 @@
 
 (defn choices
   "{address value} of the sample sites of `trace`."
-  [trace]
-  (into {} (comp (filter #(and (= choose-site (:site %))
-                               (not (:observed? (:note %)))))
-                 (map (juxt :address :value)))
-        (entries trace)))
+  [{order :trace/order entries :trace/entries}]
+  (into {} (keep (fn [address]
+                   (let [entry (get entries address)]
+                     (when (and (= choose-site (:site entry))
+                                (not (:observed? (:note entry))))
+                       [address (:value entry)]))))
+        order))
 
 (defn log-joint
   "log p(choices, observations) of `trace`: the sum of every entry's
   :log-prob."
-  [trace]
-  (transduce (map (comp :log-prob :note)) + 0.0 (entries trace)))
+  [{order :trace/order entries :trace/entries}]
+  (reduce (fn [sum address]
+            (let [{:keys [site note]} (get entries address)]
+              (if (or (= site choose-site) (= site factor-site))
+                (+ sum (:log-prob note))
+                sum)))
+          0.0 order))
 
 (defn log-weight
   "The importance weight the world of `trace` accumulated."
@@ -1266,22 +1221,20 @@
   ([trace n] (mh-chain trace n nil))
   ([trace n {:keys [on-step first-iteration iteration-stride] move :step
              :or {move mh-step iteration-stride 1} :as opts}]
-   (fn [resolve reject]
-     (let [span (* n iteration-stride)
-           first-iteration (or first-iteration
-                               (- (get-in (spindel/update-in-world! (:trace/world trace) [:inference ::chain-moves] #(+ (or % 0) span)) [:inference ::chain-moves])
-                                  span))]
-       (letfn [(step [current i moves accepted]
-                 (if (= i n)
-                   (resolve {:trace current :moves moves :accepted accepted})
-                   ((move current (assoc opts :iteration (+ first-iteration (* i iteration-stride))))
-                    (fn [{:keys [accepted?] next-trace :trace :as result}]
-                      (when on-step (on-step result))
-                      (step next-trace (inc i)
-                            (+ moves (:moves result 1))
-                            (+ accepted (:accepted-moves result (if accepted? 1 0)))))
-                    reject)))]
-         (step trace 0 0 0))))))
+   (pcps/async
+    (let [span (* n iteration-stride)
+          first-iteration (or first-iteration
+                              (- (get-in (spindel/update-in-world! (:trace/world trace) [:inference ::chain-moves] #(+ (or % 0) span)) [:inference ::chain-moves])
+                                 span))]
+      (loop [current trace, i 0, moves 0, accepted 0]
+        (if (= i n)
+          {:trace current :moves moves :accepted accepted}
+          (let [{:keys [accepted?] next-trace :trace :as result}
+                (pcps/await (move current (assoc opts :iteration (+ first-iteration (* i iteration-stride)))))]
+            (when on-step (on-step result))
+            (recur next-trace (inc i)
+                   (+ moves (:moves result 1))
+                   (+ accepted (:accepted-moves result (if accepted? 1 0)))))))))))
 
 (defn- legacy-entry
   "A trace entry in the legacy shape, or nil for a site that has none (a

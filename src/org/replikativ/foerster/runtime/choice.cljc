@@ -1,0 +1,57 @@
+(ns org.replikativ.foerster.runtime.choice
+  "Pointwise scoring and latent decisions for inference executors."
+  (:require [org.replikativ.foerster.dist :as dist]))
+
+(defn observed [law value temperature]
+  (let [score (dist/logpdf law value)
+        target (cond (nil? temperature) score
+                     (zero? temperature) 0.0
+                     :else (* temperature score))]
+    {:value value :note {:dist law :log-prob target :log-lik score :observed? true}}))
+
+(defn- finite-score? [x]
+  (and (number? x) #?(:clj (Double/isFinite (double x)) :cljs (js/isFinite x))))
+
+(defn latent
+  "Decide a latent choice. The caller supplies any proposal decision and
+  the draw function. A returned :weight is the contribution to a weighted run."
+  [law address {:keys [init proposal]} {:keys [keep? init? out-of-support]} old drawn draw!]
+  (let [old-note (:note old)
+        old-value (:value old)
+        kept-score (when (and (not drawn) keep? old (not (:observed? old-note)))
+                     (dist/logpdf law old-value))]
+    (cond
+      (and (some? kept-score) (:constrained? old-note) (not (:intervened? old-note)))
+      {:value old-value :note {:dist law :log-prob kept-score :constrained? true}
+       :weight kept-score}
+
+      (and (some? kept-score) (= :keep out-of-support) (not (finite-score? kept-score)))
+      {:value old-value :note {:dist law :log-prob kept-score :kept? true :out-of-support? true}}
+
+      drawn
+      (let [{:keys [value log-proposal symmetric? reverse-log-proposal]} drawn
+            _ (when-not (or symmetric? (number? log-proposal))
+                (throw (ex-info "A proposal returns :log-proposal or :symmetric? true"
+                                {:type :org.replikativ.foerster.runtime.trace/malformed-proposal
+                                 :address address :proposal (dissoc drawn :value)})))
+            score (dist/logpdf law value)]
+        (cond-> {:value value
+                 :note (cond-> {:dist law :log-prob score :log-proposal log-proposal :moved? true}
+                         symmetric? (assoc :symmetric? true)
+                         reverse-log-proposal (assoc :reverse-log-proposal reverse-log-proposal))}
+          (not symmetric?) (assoc :weight (- score log-proposal))))
+
+      (finite-score? kept-score)
+      {:value old-value :note {:dist law :log-prob kept-score :kept? true}}
+
+      :else
+      (let [initial (when init? init)
+            value (if (some? initial) initial (draw! (or proposal law)))
+            score (dist/logpdf law value)
+            proposal-score (cond (some? initial) score
+                                 proposal (dist/logpdf proposal value)
+                                 :else (or (dist/-draw-logpdf law value) score))]
+        (cond-> {:value value
+                 :note (cond-> {:dist law :log-prob score :log-proposal proposal-score}
+                         (and keep? old) (assoc :redrawn? true))}
+          (not= score proposal-score) (assoc :weight (- score proposal-score)))))))
