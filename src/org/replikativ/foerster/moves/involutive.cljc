@@ -21,7 +21,7 @@
   dropped. A site the replay reaches afresh without the involution setting
   it is drawn from its prior, and one it no longer reaches and that is not
   `:removed` is dropped, both scored as in single-site MH."
-  (:require [org.replikativ.spindel.trace :as trace]
+  (:require [is.simm.partial-cps.async :as pcps]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.moves.transport :as transport]
             [org.replikativ.foerster.random :as random]
@@ -33,7 +33,7 @@
     (when (or (= site itrace/choose-site) (= site itrace/factor-site))
       entry)))
 
-(defn- replay-terms
+(defn ^:no-doc replay-terms
   "log q(old | new) − log q(new | old) for the sites outside the involution:
   Σ, over the latents of `old` the replay dropped (and the involution did not
   move into its auxiliaries, `removed`), of the density a reverse replay
@@ -44,20 +44,21 @@
   [old new removed]
   (let [old-by (:trace/entries old)
         new-by (:trace/entries new)
+        old-latents (itrace/ordered-latent-addresses old)
+        new-latents (itrace/ordered-latent-addresses new)
         ;; A replay already carries its address index. Only a support redraw
         ;; needs the address attached to the entry for the reversibility check.
         redraws (keep (fn [address]
                         (let [entry (scored-entry new-by address)]
                           (when (and (:redrawn? (:note entry)) (scored-entry old-by address))
                             (assoc entry :address address))))
-                      (:trace/order new))]
+                      new-latents)]
     (if (itrace/irreversible-redraw? old-by redraws)
       ##-Inf
       (let [backward (reduce (fn [sum address]
                                (let [entry (get old-by address)
                                      note (:note entry)]
-                                 (if (and (itrace/latent? entry)
-                                          (not (contains? removed address))
+                                 (if (and (not (contains? removed address))
                                           (let [n (:note (scored-entry new-by address))]
                                             (or (nil? n)
                                                 (and (not (identical? n note))
@@ -65,17 +66,16 @@
                                                      (not (:symmetric? n))))))
                                    (+ sum (itrace/redraw-log-density note (:value entry)))
                                    sum)))
-                             0.0 (:trace/order old))
+                             0.0 old-latents)
             forward (reduce (fn [sum address]
                               (let [entry (get new-by address)
                                     note (:note entry)]
-                                (if (and (itrace/latent? entry)
-                                         (not (:kept? note))
+                                (if (and (not (:kept? note))
                                          (not (:symmetric? note))
                                          (not (identical? note (:note (scored-entry old-by address)))))
                                   (+ sum (:log-proposal note))
                                   sum)))
-                            0.0 (:trace/order new))]
+                            0.0 new-latents)]
         (- backward forward)))))
 
 (defn- same-value? [a b]
@@ -106,6 +106,19 @@
                        :choices wrong
                        :aux {:expected u :actual u''}})))))
 
+(defn ^:no-doc log-acceptance-ratio
+  "Common score and proposal accounting for an involutive transition."
+  [old-joint new-joint replay-correction backward forward jacobian]
+  (+ (- new-joint old-joint)
+     replay-correction
+     (- backward forward)
+     jacobian))
+
+(defn ^:no-doc accept? [ratio uniform!]
+  (and (not (#?(:clj Double/isNaN :cljs js/isNaN) ratio))
+       (or (>= ratio 0.0)
+           (< (Math/log (uniform!)) ratio))))
+
 (defn step
   "One involutive MH move on `trace`.
 
@@ -125,58 +138,44 @@
   Resolves {:trace t :accepted? b :log-ratio r}; the loser's worlds are
   given back."
   [trace {:keys [propose log-q involution check?]}]
-  (fn [resolve reject]
-    (try
-      (let [x (itrace/choices trace)
-            world (:trace/world trace)
-            ;; every move from this state draws its own auxiliary variable
-            move (get-in (spindel/update-in-world! world [:inference ::moves] (fnil inc 0)) [:inference ::moves])
-            {u :aux lq-fwd :log-q} (random/in-world-stream world [::aux move] #(propose x))
-            {x' :choices u' :aux lj :log-jacobian removed :removed}
-            (transport/require-jacobian! (involution x u) "An involution")
-            changed (into {} (filter (fn [[a v]] (or (not (contains? x a)) (not= v (get x a))))) x')
-            ;; an involution names the sites it sets, so it may set one that
-            ;; `generate` fixed (it is latent afterwards); data it cannot
-            ;; change: a replay would keep the observation and drop the move
-            observed (filter #(:observed? (:note (get-in trace [:trace/entries %]))) (keys changed))
-            _ (when (seq observed)
-                (throw (ex-info "An involution cannot change an observed site"
-                                {:type ::observed-site :addresses (vec observed)})))
-            from (trace/earliest trace (keys changed))]
-        (if-not from
-          (resolve {:trace trace :accepted? false :log-ratio 0.0})
-          ;; adopting the replayed world's computations only when sound
-          ;; (`itrace/replay-sound`)
-          ((itrace/replay-sound trace from
-                                (itrace/policy {:keep? true
-                                                :draw (fn [sp _]
-                                                        (let [a (:savepoint/address sp)]
-                                                          (when (contains? changed a)
-                                                            {:value (get changed a) :symmetric? true})))})
-                                {:anchor? (if (itrace/canonical? trace) itrace/canonical-anchor? itrace/anchor?)})
-           (fn [t']
-             (try
-               (when (and check? (not (:trace/error t')))
-                 (try (check-involution! involution x u (itrace/choices t') u')
-                      (catch #?(:clj Throwable :cljs :default) e
-                        (trace/release! t' trace)
-                        (throw e))))
-               (let [ratio (if (:trace/error t')
-                             ##-Inf
-                             (+ (- (itrace/log-joint t') (itrace/log-joint trace))
-                                (replay-terms trace t' (set removed))
-                                (- (log-q (itrace/choices t') u') lq-fwd)
-                                lj))
-                     accept? (and (not (#?(:clj Double/isNaN :cljs js/isNaN) ratio))
-                                  (or (>= ratio 0.0)
-                                      (< (Math/log (random/in-world-stream (:trace/world t') ::accept
-                                                                           random/uniform01))
-                                         ratio)))]
-                 (if accept? (trace/release! trace t') (trace/release! t' trace))
-                 (resolve {:trace (if accept? t' trace) :accepted? accept? :log-ratio ratio}))
-               (catch #?(:clj Throwable :cljs :default) e (reject e))))
-           reject)))
-      (catch #?(:clj Throwable :cljs :default) e (reject e)))))
+  (pcps/async
+   (let [x (itrace/choices trace)
+         world (:trace/world trace)
+         move (get-in (spindel/update-in-world! world [:inference ::moves] (fnil inc 0)) [:inference ::moves])
+         {u :aux lq-fwd :log-q} (random/in-world-stream world [::aux move] #(propose x))
+         {x' :choices u' :aux lj :log-jacobian removed :removed}
+         (transport/require-jacobian! (involution x u) "An involution")
+         changed (into {} (remove (fn [[a v]] (and (contains? x a) (= v (get x a))))) x')
+         entries (:trace/entries trace)
+         observed (filter #(:observed? (:note (get entries %))) (keys changed))
+         targets (set (filter #(contains? entries %) (keys changed)))]
+     (when (seq observed)
+       (throw (ex-info "An involution cannot change an observed site"
+                       {:type ::observed-site :addresses (vec observed)})))
+     (if (empty? targets)
+       {:trace trace :accepted? false :log-ratio 0.0}
+       (let [policy (itrace/policy {:keep? true
+                                    :draw (fn [site _]
+                                            (when-let [forced (find changed (:savepoint/address site))]
+                                              {:value (val forced) :symmetric? true}))})
+             candidate (pcps/await (itrace/reexecute trace targets policy {}))]
+         (try
+           (let [next-choices (when-not (:trace/error candidate) (itrace/choices candidate))
+                 _ (when (and check? next-choices)
+                     (check-involution! involution x u next-choices u'))
+                 ratio (if (:trace/error candidate)
+                         ##-Inf
+                         (log-acceptance-ratio (itrace/log-joint trace) (itrace/log-joint candidate)
+                                               (replay-terms trace candidate (set removed))
+                                               (log-q next-choices u') lq-fwd lj))
+                 accepted? (accept? ratio #(random/in-world-stream (:trace/world candidate) ::accept random/uniform01))]
+             (if accepted?
+               (itrace/release-against! trace candidate)
+               (itrace/release-against! candidate trace))
+             {:trace (if accepted? candidate trace) :accepted? accepted? :log-ratio ratio})
+           (catch #?(:clj Throwable :cljs :default) error
+             (itrace/release-against! candidate trace)
+             (throw error))))))))
 
 ;; =============================================================================
 ;; Numerical Jacobian
