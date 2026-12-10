@@ -88,6 +88,11 @@
                    Forks inherit the source executor and refuse world overrides.
                    Chains reuse work incrementally only for runs that
                    wrote no world state (`foerster.runtime.trace/reexecute`)
+    :inline-observations?  true lets single-site and involutive MH chains
+                   score ordinary scalar Normal observations in place.
+                   With the experimental compiler available at model
+                   definition, eligible terminal continuations can also
+                   be evaluated locally. Defaults to false.
 
   Returns: a CPS operation resolving the EmpiricalMeasure, the chains' draws (`:samples :all`) or
   last states (`:samples :final`), as the kernel's output options say."
@@ -97,7 +102,7 @@
                          "importance-sampling as :proposal")
                     {:type ::not-a-markov-kernel :kernel kernel})))
   (refuse-authority! opts "A Markov chain")
-  (check-options! opts #{:executor :world-policy :world-opts :seed})
+  (check-options! opts #{:executor :world-policy :world-opts :seed :inline-observations?})
   ;; Markov-chain kernels are replay plus accept over traces; each chain is
   ;; independent. Under :fork every chain forks the inference's one frozen
   ;; fork of the caller's world.
@@ -365,7 +370,11 @@
       :bbvi (bbvi-infer-op model particles iterations rest-opts)
       :mh (kernel-infer-op model (k/single-site-mh-kernel iterations chain-output) (or chains 4) rest-opts)
       :rmh (if (:compiled? rest-opts)
-             (compiled-rmh model iterations burn step-size chains (dissoc rest-opts :compiled?))
+             (do
+               (when (:inline-observations? rest-opts)
+                 (throw (ex-info "Inline observations require a world-backed MH kernel"
+                                 {:type ::unknown-options :options [:inline-observations?]})))
+               (compiled-rmh model iterations burn step-size chains (dissoc rest-opts :compiled? :inline-observations?)))
              (kernel-infer-op model (k/random-walk-mh-kernel iterations (merge chain-output (when step-size {:step-size step-size})))
                               (or chains 4) rest-opts))
       :nuts (let [nuts-opts [:target-accept :max-depth :metric :inverse-metric :jitter]]

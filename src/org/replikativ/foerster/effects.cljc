@@ -6,10 +6,11 @@
 
   A choose site is a savepoint when its world handles `:inference/choose`
   (inference: `foerster.inference.smc`, `foerster.runtime.trace`); otherwise it is forward
-  simulation. Inside a tracked region (`foerster.tracked`) a site is
-  recorded instead of published."
+  simulation. Tracked regions and eligible inline observations record their
+  sites in the current world."
   (:require [org.replikativ.spindel.core :as spindel]
             [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.foerster.runtime.observation :as observation]
             [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.foerster.dist :as dist])
   ;; the task macro knows sample/observe/factor only once this namespace has
@@ -89,11 +90,9 @@
       :else [:value (dist/draw source)])))
 
 (defn- choose-op
-  "A choose site is a savepoint when its world handles `:inference/choose`: it
-  is published, and a trace policy decides and scores it (`foerster.runtime.trace`).
-  Otherwise it is forward simulation. `:site` (the call site, as spindel hashes
-  it) matches it to its static site (`foerster.analysis`). In a tracked
-  region (`foerster.tracked`) the site is decided and recorded there."
+  "Dispatch a site to the tracked region, the inline observation recorder,
+  the published inference policy, or forward simulation. `:site` (the call
+  site, as spindel hashes it) matches it to its static site (`foerster.analysis`)."
   [source options ctx]
   (let [address (sp/address (:id options) ctx)
         w (spindel/current-world)
@@ -108,7 +107,8 @@
                    (tracked/tracked-op ctx :inference/choose address payload
                                        #(tracked/forward-choose w source options address)))
       (if (sp/handled? w :inference/choose)
-        (sp/publish-op :inference/choose payload address)
+        (or (observation/record-inline! w address payload)
+            (sp/publish-op :inference/choose payload address))
         (forward-choose source options address)))))
 
 ;; =============================================================================

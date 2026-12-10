@@ -166,7 +166,7 @@
                      :aux [:refresh node [(get choices mean)]]
                      :log-jacobian 0.0})))}))
 
-(defn- run-case [fixture n draws burn executor method check?]
+(defn- run-case [fixture n draws burn executor method check? & [chain-opts]]
   (let [args (case-data fixture n)
         _ (assert (= n (count (first args))) "Unknown changepoint data size")
         factory #(apply model args)
@@ -182,7 +182,8 @@
                 (let [root (sp/world)]
                   (try
                     (sp/with-world root
-                      (let [measure (sp/value (infer/kernel-infer factory kernel 1 {:seed seed :executor executor})
+                      (let [measure (sp/value (infer/kernel-infer factory kernel 1
+                                                                  (assoc chain-opts :seed seed :executor executor))
                                               180000 nil)]
                         (when-not measure (throw (ex-info "Changepoint chain timed out" {:n n :seed seed})))
                         (mapv m/get-value (m/get-contexts measure))))
@@ -234,21 +235,24 @@
       (spit output (str (json/write-str rows) "\n"))
       (doseq [row rows] (prn (dissoc row :exact))))))
 
-(defn -main [output & [sizes draws burn method]]
+(defn -main [output & [sizes draws burn method observation-mode]]
   (try
     (let [fixture (json/read-str (slurp data-path))
           sizes (mapv parse-long (str/split (or sizes "8,32,128") #","))
           draws (parse-long (or draws "1500"))
           burn (parse-long (or burn "500"))
-          method (or method "prior")]
+          method (or method "prior")
+          _ (assert (contains? #{nil "inline" "savepoints"} observation-mode) "Unknown observation mode")
+          opts {:inline-observations? (= "inline" observation-mode)}]
       (with-open [executor (execution/thread-pool-executor {:threads 1})]
-        (run-case fixture 8 250 250 executor method true)
+        (run-case fixture 8 250 250 executor method true opts)
         (let [cases (mapv (fn [n]
                             (println "Foerster changepoints" method n)
                             (flush)
-                            (run-case fixture n draws burn executor method false))
+                            (run-case fixture n draws burn executor method false opts))
                           sizes)]
           (spit output (str (json/write-str {:system "Foerster" :draws draws :burn burn :seeds seeds
-                                             :kernel method :java (System/getProperty "java.version")
+                                             :kernel method :observation-mode (or observation-mode "savepoints")
+                                             :java (System/getProperty "java.version")
                                              :cases cases}) "\n")))))
     (finally (shutdown-agents))))

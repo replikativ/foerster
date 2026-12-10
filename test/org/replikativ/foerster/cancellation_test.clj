@@ -66,6 +66,8 @@
    :importance #(inference/importance-sampling %1 2000 %2)
    :tempered #(inference/tempered-infer %1 100 %2)
    :mh #(inference/kernel-infer %1 (kernel/single-site-mh-kernel 100000 {:samples :final}) 2 %2)
+   :inline-mh #(inference/kernel-infer %1 (kernel/single-site-mh-kernel 100000 {:samples :final}) 2
+                                       (assoc %2 :inline-observations? true))
    :pimh #(inference/pimh-infer %1 10 10000 %2)
    :pgibbs #(inference/pgibbs-infer %1 10 10000 %2)
    :pgas #(inference/pgas-infer %1 10 10000 %2)

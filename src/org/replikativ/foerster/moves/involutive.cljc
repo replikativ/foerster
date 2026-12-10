@@ -23,6 +23,7 @@
   `:removed` is dropped, both scored as in single-site MH."
   (:require [is.simm.partial-cps.async :as pcps]
             [org.replikativ.foerster.runtime.trace :as itrace]
+            [org.replikativ.foerster.runtime.region :as region]
             [org.replikativ.foerster.moves.transport :as transport]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.spindel.core :as spindel]))
@@ -88,7 +89,7 @@
         (and (= (count a) (count b)) (every? true? (map same-value? a b)))
         :else (= a b)))
 
-(defn- check-involution!
+(defn ^:no-doc check-involution!
   "Apply `involution` to the new state (x', u') and require it to give back
   the old one: every address it sets must take its value in `x`, and the
   auxiliaries must come back as `u` (Gen's `check=true`)."
@@ -155,10 +156,13 @@
      (if (empty? targets)
        {:trace trace :accepted? false :log-ratio 0.0}
        (let [policy (itrace/policy {:keep? true
+                                    ::region/trusted-draw? (every? region/immutable-value? (vals changed))
                                     :draw (fn [site _]
                                             (when-let [forced (find changed (:savepoint/address site))]
                                               {:value (val forced) :symmetric? true}))})
-             candidate (pcps/await (itrace/reexecute trace targets policy {}))]
+             candidate (pcps/await (itrace/reexecute trace targets policy
+                                                     {::itrace/allow-local? true
+                                                      ::itrace/attempt move}))]
          (try
            (let [next-choices (when-not (:trace/error candidate) (itrace/choices candidate))
                  _ (when (and check? next-choices)
@@ -168,7 +172,7 @@
                          (log-acceptance-ratio (itrace/log-joint trace) (itrace/log-joint candidate)
                                                (replay-terms trace candidate (set removed))
                                                (log-q next-choices u') lq-fwd lj))
-                 accepted? (accept? ratio #(random/in-world-stream (:trace/world candidate) ::accept random/uniform01))]
+                 accepted? (accept? ratio #(itrace/candidate-stream candidate ::accept random/uniform01))]
              (if accepted?
                (itrace/release-against! trace candidate)
                (itrace/release-against! candidate trace))
