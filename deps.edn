@@ -105,9 +105,9 @@
   :effect-compiler {:extra-paths ["experiments"]
                     :extra-deps {org.replikativ/beichte {:mvn/version "0.2.10"}}
                     :override-deps {org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel.git"
-                                                            :git/sha "5e5236d2e6cca2142de25b446704a04c41a8d342"}
+                                                            :git/sha "07769b42587a60b8bf198478adec8b7bf9d7e4c9"}
                                     org.replikativ/partial-cps {:git/url "https://github.com/replikativ/partial-cps.git"
-                                                               :git/sha "ca0083f7b3a2b19689bca257ecc624e3db721b79"}}}
+                                                               :git/sha "d38a7ec6fa96b2ab41aae46dff98c1ce7fcf6187"}}}
 
   ;; Shared fixtures and receipts for the matched Gen changepoint benchmark.
   :changepoint-bench {:extra-deps {org.clojure/data.json {:mvn/version "2.5.1"}}}
