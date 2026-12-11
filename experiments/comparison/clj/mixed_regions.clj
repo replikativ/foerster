@@ -27,9 +27,28 @@
 (def forms
   {:async-prefix `(analysis/model [~'counts] (let [~'prefix ~before ~'x ~prior] ~observations ~'x))
    :async-in-suffix `(analysis/model [~'counts] (let [~'prefix ~before ~'x ~prior] ~after ~observations ~'x))})
-(defn- compile-one [form prepared?]
-  (if prepared? (terminal/install!) (analysis/register-terminal-compiler! nil))
-  (try (eval form)
+
+(defn- simulator-source [independent? steps]
+  `(analysis/model [~'counts]
+                   (let [~'start (sp/await (sp/task (sp/sleep 1) (swap! ~'counts update :prefix inc) 1.0))
+                         ~'x ~prior
+                         ~'rate (if ~'x 1.001 1.0)]
+                     (letfn [(~'forecast [~'id ~'rate]
+                               (sp/task
+                                (let [~'out (loop [~'i 0 ~'position (double ~'start) ~'velocity 0.0]
+                                              (if (< ~'i ~steps)
+                                                (recur (inc ~'i)
+                                                       (+ ~'position (* 0.03 ~'velocity))
+                                                       (+ (* 0.999 ~'velocity) (* -0.03 ~'rate ~'position)))
+                                                ~'position))]
+                                  (observe (dist/normal ~'out 2.0) 0.0 :id ~'id)
+                                  ~'out)))]
+                       [(sp/await (~'forecast :control ~(if independent? 1.0 'rate)))
+                        (sp/await (~'forecast :treatment ~'rate))]))))
+
+(defn- compile-one [form mode]
+  (if (= :baseline mode) (analysis/register-terminal-compiler! nil) (terminal/install!))
+  (try (binding [terminal/*reuse-subcalls* (= :selective mode)] (eval form))
        (finally (analysis/register-terminal-compiler! nil))))
 (def ^ThreadMXBean allocation-bean (ManagementFactory/getThreadMXBean))
 (.setThreadAllocatedMemoryEnabled allocation-bean true)
@@ -61,33 +80,38 @@
 (defn- median [values]
   (let [xs (vec (sort values)) n (count xs)]
     (/ (+ (xs (quot (dec n) 2)) (xs (quot n 2))) 2.0)))
-(defn- run-case [shape form executor world-policy]
+(defn- run-case [shape form executor world-policy modes detached? reused?]
   (let [models (binding [*ns* (the-ns 'comparison.mixed-regions)]
-                 {:baseline (compile-one form false) :compiler (compile-one form true)})
+                 (into {} (map (fn [mode] [mode (compile-one form mode)])) modes))
         counts-expected {:prefix 1 :downstream (if (= shape :async-in-suffix) (inc moves) 0)}
         run! (fn [mode]
                (let [r (trial (models mode) executor world-policy)]
                  (assert (= counts-expected (:counts r)) [shape mode (:counts r)])
                  (assoc r :mode mode)))
-        pair (fn [i] (mapv run! (if (even? i) [:baseline :compiler] [:compiler :baseline])))
+        round (fn [i]
+                (let [[head tail] (split-at (mod i (count modes)) modes)]
+                  (mapv run! (concat tail head))))
         offer region/candidate
         fork savepoint/fork!
         coverage (into {}
                        (map (fn [mode]
-                              (let [forks (atom 0) detached (atom 0)]
+                              (let [forks (atom 0) detached (atom 0) reused (atom 0)]
                                 (with-redefs [savepoint/fork! (fn [& args] (swap! forks inc) (apply fork args))
                                               region/candidate (fn [& args]
                                                                  (when-let [outcome (apply offer args)]
                                                                    (swap! detached inc)
+                                                                   (swap! reused + (region/reused-observations outcome))
                                                                    outcome))]
                                   (run! mode))
-                                [mode {:forks @forks :detached @detached}])))
-                       [:baseline :compiler])]
-    (assert (= (if (and (= shape :async-prefix) (= world-policy :fresh)) moves 0)
-               (get-in coverage [:compiler :detached])))
-    (doseq [i (range 2)]
-      (pair i))
-    (let [samples (vec (mapcat pair (range 7)))
+                                [mode {:forks @forks :detached @detached :reused-observations @reused}])))
+                       modes)]
+    (assert (= (if detached? moves 0) (get-in coverage [:compiler :detached])) [shape coverage])
+    (when (contains? models :selective)
+      (assert (= (if detached? moves 0) (get-in coverage [:selective :detached])) [shape coverage])
+      (assert (= (if reused? moves 0) (get-in coverage [:selective :reused-observations])) [shape coverage]))
+    (doseq [i (range (if (contains? models :selective) 6 2))]
+      (round i))
+    (let [samples (vec (mapcat round (range 9)))
           _ (assert (apply = (map :draws samples)) [shape world-policy])
           summary (into {} (map (fn [[mode trials]]
                                   [mode {:ms (/ (median (map :ns trials)) 1e6)
@@ -97,11 +121,17 @@
                :fixed-seed-draws-equal true :counts counts-expected :summary summary
                :samples (mapv #(dissoc % :draws) samples)}]
       (prn (dissoc row :samples)) (flush) row)))
-(defn -main [out]
+(defn -main [out & [selection]]
   (try
     (with-open [executor (execution/thread-pool-executor {:threads 1})]
-      (let [rows [(run-case :async-prefix (:async-prefix forms) executor :fresh)
-                  (run-case :async-in-suffix (:async-in-suffix forms) executor :fresh)
-                  (run-case :async-prefix (:async-prefix forms) executor :fork)]]
+      (let [ordinary [:baseline :compiler]
+            simulator [:baseline :compiler :selective]
+            rows (if (= "simulator" selection)
+                   [(run-case :independent-short (simulator-source true 20) executor :fresh simulator true true)
+                    (run-case :independent-long (simulator-source true 50000) executor :fresh simulator true true)
+                    (run-case :coupled-long (simulator-source false 50000) executor :fresh simulator true false)]
+                   [(run-case :async-prefix (:async-prefix forms) executor :fresh ordinary true false)
+                    (run-case :async-in-suffix (:async-in-suffix forms) executor :fresh ordinary false false)
+                    (run-case :async-prefix (:async-prefix forms) executor :fork ordinary false false)])]
         (spit out (str (pr-str rows) "\n"))))
     (finally (shutdown-agents))))

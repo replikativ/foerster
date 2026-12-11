@@ -19,6 +19,8 @@
 (defn ^:no-doc task-expression [_]
   (throw (IllegalStateException. "A compiler marker escaped terminal lowering")))
 
+(def ^:dynamic *reuse-subcalls* true)
+
 (defn- refuse! [form]
   (throw (ex-info "Unsupported terminal compilation" {:type ::unsupported :form form})))
 
@@ -83,7 +85,8 @@
                 (when (and (= :binding (:op node)) (= :letfn (:local node))
                            (contains? tasks (:name node)))
                   (update-in node [:init :methods]
-                             #(mapv (fn [method] (assoc method :body (task-body method))) %)))
+                             #(mapv (fn [method]
+                                      (assoc method :body (task-body method) ::fused-task (gensym "task"))) %)))
                 node)))))
 
 (defn- qualified [^Var v]
@@ -139,6 +142,41 @@
 (defn- local-node [s]
   {:op :local :name s :form s :children []})
 
+(defn- vector-node [items]
+  {:op :vector :items (vec items) :children [:items]})
+
+(defn- repeatable-region? [nodes]
+  ;; Scalar equality can substitute for an allocation only when the region
+  ;; cannot inspect its identity. Formatting can read locale or print state.
+  (not-any? (fn [{:keys [var class method]}]
+              (or (#{#'identical? #'format #'pr-str #'prn-str #'print-str #'with-out-str} var)
+                  (some-> var meta :dynamic)
+                  (and (= class clojure.lang.Util) (= method 'identical))
+                  (and (= class String) (#{'format 'toLowerCase 'toUpperCase} method))))
+            nodes))
+
+(defn- observation-call [method]
+  (when (::fused-task method)
+    (let [nodes (ast/nodes (:body method))
+          effects (into #{} (keep #(effect-kind (invocation-var %))) nodes)]
+      (when (and (= #{:observe} effects)
+                 (not-any? #(and (= :recur (:op %)) (= (:loop-id method) (:loop-id %))) nodes))
+        (let [args (mapv :name (:params method))
+              bound (into (set args) (keep #(when (= :binding (:op %)) (:name %))) nodes)
+              captures (distinct (keep #(when (and (= :local (:op %)) (not (bound (:name %))))
+                                          (:name %))
+                                       nodes))]
+          [args captures])))))
+
+(defn- wrap-observations [method memo id args captures]
+  (let [run {:op :fn
+             :methods [{:op :fn-method :params [] :body (:body method) :children [:body]}]
+             :children [:methods]}]
+    (assoc method :body {:op :invoke :fn (local-node memo)
+                         :args [(const-node id) (vector-node (map local-node args))
+                                (vector-node (map local-node captures)) run]
+                         :children [:fn :args]})))
+
 (defn- lower-choice [ns-name emitter node]
   (let [v (invocation-var node)
         kind (effect-kind v)
@@ -174,7 +212,8 @@
 
 (defn- compile-body [ns inputs forms]
   (let [record (gensym "decision")
-        tree (jvm/analyze (list* 'fn (into [record] inputs) forms)
+        memo (gensym "memo")
+        tree (jvm/analyze (list* 'fn (into [record memo] inputs) forms)
                           (assoc (jvm/empty-env) :ns (ns-name ns))
                           {:bindings {#'analyzer/macroexpand-1 expand}})
         tree (fuse-awaited-tasks tree)
@@ -184,9 +223,9 @@
         references (keep #(when (= :var (:op %)) (:var %)) nodes)
         targets (vec (distinct (remove site-vars references)))
         params (:params (first (:methods tree)))
-        record (:name (first params))
+        [record memo] (map :name (take 2 params))
         used (into #{} (keep #(when (= :local (:op %)) (:name %))) nodes)
-        captures (into [] (filter #(contains? used (:name %))) (rest params))
+        captures (into [] (filter #(contains? used (:name %))) (drop 2 params))
         bindings (zipmap targets (repeatedly #(gensym "linked")))
         registry (beichte/extend-registry runtime-registry
                                           (zipmap site-vars (repeat {:effect :pure :flags #{::choice}})))
@@ -197,15 +236,24 @@
                (every? #(or (structural-ops (:op %)) (runtime-calls (:op %))) nodes)
                (= {:effect :pure :flags #{::choice}}
                   (effects-analysis/infer-descriptor analysis tree)))
-      (let [tree (assoc-in tree [:methods 0 :params] (into [(first params)] captures))
+      (let [calls (when (and *reuse-subcalls* (repeatable-region? nodes))
+                    (into {} (keep (fn [node]
+                                     (when-let [call (observation-call node)]
+                                       [(::fused-task node) call])))
+                          nodes))
+            tree (assoc-in tree [:methods 0 :params] (into (vec (take 2 params)) captures))
             tree (ast/postwalk tree
                                (fn [n]
                                  (cond
                                    (effect-kind (invocation-var n)) (lower-choice (ns-name ns) record n)
+                                   (::fused-task n) (if-let [[args captures] (get calls (::fused-task n))]
+                                                      (wrap-observations n memo (keyword (name (::fused-task n))) args captures)
+                                                      n)
                                    (and (= :var (:op n)) (contains? bindings (:var n)))
                                    (local-node (bindings (:var n)))
                                    :else n)))]
         {:captures (mapv :form captures)
+         :reuse? (boolean (seq calls))
          :sites (mapv qualified site-vars)
          :targets (mapv qualified targets)
          :bindings (mapv bindings targets)
@@ -215,7 +263,7 @@
   (try (compile-body ns inputs forms)
        (catch Exception _ nil)))
 
-(defn- emit-region [token fallback {:keys [captures sites targets bindings native]}]
+(defn- emit-region [token fallback {:keys [captures sites targets bindings native reuse?]}]
   (let [values (gensym "links")
         begin (with-meta `(region/begin ~token) {::compiler/site-salt ::begin})
         ready (gensym "ready")
@@ -223,8 +271,8 @@
               `(region/run-region
                 (let [~@(mapcat (fn [i binding] [binding `(nth ~values ~i)]) (range) bindings)
                       native# ~native]
-                  (fn [decide#] (native# decide# ~@captures)))
-                ~ready (engine/isolated-task-turn?))
+                  (fn [decide# memo#] (native# decide# memo# ~@captures)))
+                ~ready (engine/isolated-task-turn?) ~reuse?)
               {::compiler/site-salt ::run})]
     `(let [result# (when (and (engine/isolated-task-turn?) (region/eligible? ~token [~@captures]))
                      (let [vars# [~@(map #(list 'var %) targets)]

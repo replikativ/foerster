@@ -41,11 +41,14 @@
                              (sp/task
                               (if (zero? n)
                                 (sample (dist/normal 0.0 1.0) :id :leaf)
-                                (sp/await (draw-node (dec n))))))]
+                                (sp/await (draw-node (dec n))))))
+                           (read-values [x]
+                             (sp/task
+                              (doseq [i (range 4)]
+                                (observe (dist/normal x 1.0) 0.0 :id [:y i]))))]
                      (let [split? (sample (dist/flip 0.45) :id :split :init false)
                            x (if split? (sp/await (draw-node 3)) 0.0)]
-                       (doseq [i (range 4)]
-                         (observe (dist/normal x 1.0) 0.0 :id [:y i]))
+                       (sp/await (read-values x))
                        [split? x]))))
 
 (defn- initial [s model]
@@ -91,10 +94,13 @@
            (is (= [:y 1] (get-in parked [:trace/pending :savepoint/address]))))
          (trace/release-against! forked t))))))
 
+(defn- async-prefix [runs]
+  (sp/task (sp/sleep 1) (swap! runs inc) 0.5))
+
 (deftest mixed-prefix-is-retained-while-region-replays
   (let [model (compile-model
                '(analysis/model [prefix-runs]
-                                (let [mu (sp/await (sp/task (sp/sleep 1) (swap! prefix-runs inc) 0.5))
+                                (let [mu (sp/await (async-prefix prefix-runs))
                                       x (sample (dist/flip 0.5) :id :x :init false)]
                                   (observe (dist/normal mu 1.0) 0.25 :id :y)
                                   [x mu]))
@@ -108,6 +114,24 @@
          (is (= 1 @prefix))
          (is (some? (region/pending-seed candidate)))
          (is (= [true 0.5] (:trace/result candidate))))))))
+
+(deftest opaque-namespace-helper-inside-the-move-uses-ordinary-replay
+  (let [model (compile-model
+               '(analysis/model [runs]
+                                (let [x (sample (dist/flip 0.5) :id :x :init false)
+                                      y (sp/await (async-prefix runs))]
+                                  (observe (dist/normal y 1.0) (if x 1.0 0.0) :id :y)
+                                  x))
+               true)
+        runs (atom 0)]
+    (in-session
+     (fn [_ session]
+       (let [t (initial session #(model runs))
+             candidate (replay t :x {:x true} {})]
+         (is (not (region/terminal? t)))
+         (is (not (region/terminal? candidate)))
+         (is (= 2 @runs))
+         (is (= true (:trace/result candidate))))))))
 
 (deftest changed-observations-preserve-signed-zero
   (let [model (compile-model
@@ -140,6 +164,46 @@
          (is (region/terminal? t))
          (is (= [:initial :address :x] (:order expected)))
          (is (= expected (pointwise t))))))))
+
+(def observation-calls-source
+  '(analysis/model []
+                   (let [open? (sample (dist/flip 0.5) :id :open :init false)
+                         shifted? (sample (dist/flip 0.5) :id :shifted :init false)
+                         mean (if shifted? 1.0 0.0)]
+                     (letfn [(reading [id y] (sp/task (observe (dist/normal mean 1.0) y :id id)))]
+                       (when open? (sp/await (reading :left 0.25)))
+                       (sp/await (reading :right 0.5))))))
+
+(deftest selective-replay-rebases-retained-observations-and-checks-closure-values
+  (let [model (compile-model observation-calls-source true)]
+    (in-session
+     (fn [_ session]
+       (let [initial (initial session model)
+             offer region/candidate
+             check (fn [state target value reused]
+                     (let [candidate (replay state target {target value} {})
+                           full (with-redefs [region/candidate (fn [old & args]
+                                                                 (apply offer (dissoc old ::region/calls) args))]
+                                  (replay state target {target value} {}))
+                           detail #(mapv (juxt :address :seq (comp :barrier :note)) (trace/entries %))]
+                       (is (some? (region/pending-seed candidate)))
+                       (is (= reused (region/reused-observations candidate)))
+                       (is (= (pointwise candidate) (pointwise full)))
+                       (is (= (detail candidate) (detail full)))
+                       candidate))
+             born (check initial :open true 1)
+             shifted (check initial :shifted true 0)
+             removed (check (region/accept! born) :open false 1)]
+         (is (= [:open :shifted :left :right] (:order (pointwise born))))
+         (is (= 1.0 (get-in shifted [:trace/entries :right :note :dist :mu])))
+         (is (= [:open :shifted :right] (:order (pointwise removed))))
+         (is (= 1 (count (::region/calls removed))))
+         (loop [state (region/accept! removed), i 0]
+           (when (< i 80)
+             (let [open? (even? i)
+                   next (region/accept! (replay state :open {:open open?} {}))]
+               (is (= (if open? 2 1) (count (::region/calls next))))
+               (recur next (inc i))))))))))
 
 (deftest inconclusive-analysis-and-unsupported-values-use-ordinary-tasks
   (let [source '(analysis/model [id]

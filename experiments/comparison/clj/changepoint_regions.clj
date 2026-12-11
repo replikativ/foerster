@@ -1,5 +1,5 @@
 (ns comparison.changepoint-regions
-  "Matched ordinary, forked-region, and detached-region split/merge runs.
+  "Matched ordinary, forked, detached and selective region split/merge runs.
 
   clojure -M:effect-compiler:changepoint-bench -i experiments/comparison/clj/changepoint_regions.clj -e '(comparison.changepoint-regions/-main \"target/changepoint-regions.edn\")'"
   (:require [clojure.data.json :as json]
@@ -7,13 +7,17 @@
             [org.replikativ.foerster.choice-compiler :as sites]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [observe sample]]
+            [org.replikativ.foerster.moves.involutive :as involutive]
+            [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.execution :as execution]
             [org.replikativ.foerster.runtime.region :as region]
+            [org.replikativ.foerster.runtime.trace :as trace]
             [org.replikativ.foerster.terminal-compiler :as terminal]
             [org.replikativ.spindel.core :as sp]
             [org.replikativ.spindel.savepoint :as savepoint])
   (:import [com.sun.management ThreadMXBean]
-           [java.lang.management ManagementFactory]))
+           [java.lang.management ManagementFactory]
+           [java.util.concurrent.atomic LongAdder]))
 
 (sites/install!)
 (load-file "experiments/comparison/clj/changepoint.clj")
@@ -29,12 +33,15 @@
                                         left (sp/await (segments lo mid (* 2 node)))
                                         right (sp/await (segments mid hi (inc (* 2 node))))]
                                     (into left right))
-                                  [[lo hi (sample leaf-prior :id [:mean node])]])))]
+                                  [[lo hi (sample leaf-prior :id [:mean node])]])))
+                             (score-leaf [lo hi mean]
+                               (sp/task
+                                (let [likelihood (dist/normal mean obs-sd)]
+                                  (doseq [i (range lo hi)]
+                                    (observe likelihood (nth ys i) :id [:y i])))))]
                        (let [leaves (sp/await (segments 0 (count ys) 1))]
                          (doseq [[lo hi mean] leaves]
-                           (let [likelihood (dist/normal mean obs-sd)]
-                             (doseq [i (range lo hi)]
-                               (observe likelihood (nth ys i) :id [:y i]))))
+                           (sp/await (score-leaf lo hi mean)))
                          (dec (count leaves)))))))
 
 (defn- compile-models []
@@ -42,15 +49,78 @@
     (analysis/register-terminal-compiler! nil)
     (let [ordinary (eval model-source)]
       (terminal/install!)
-      (try {:ordinary ordinary :compiled (eval model-source)}
+      (try {:ordinary ordinary
+            :compiled (binding [terminal/*reuse-subcalls* false] (eval model-source))
+            :selective (eval model-source)}
            (finally (analysis/register-terminal-compiler! nil))))))
 
 (defn- median [values]
   (let [sorted (vec (sort values)), n (count sorted)]
     (/ (+ (sorted (quot n 2)) (sorted (quot (dec n) 2))) 2.0)))
 
+(defn- timed [f [^LongAdder calls ^LongAdder ns]]
+  (fn [& args]
+    (let [start (System/nanoTime)]
+      (try (apply f args)
+           (finally
+             (.add ns (- (System/nanoTime) start))
+             (.increment calls))))))
+
+(defn costs!
+  "Instrument the 8-observation kernel. Timers are inclusive and can overlap."
+  [out]
+  (try
+    (let [fixture (json/read-str (slurp "experiments/comparison/data/changepoint.json"))
+          model-var (ns-resolve 'comparison.changepoint 'model)
+          split-merge-var (ns-resolve 'comparison.changepoint 'split-merge)
+          split-merge @split-merge-var
+          run-case (ns-resolve 'comparison.changepoint 'run-case)
+          stages {:candidate #'region/candidate :rng-generator #'random/generator
+                  :derive-seed #'savepoint/derive-seed :trace-output #'trace/legacy-trace
+                  :replay-terms #'involutive/replay-terms :summarize #'trace/with-proposal-summary}
+          kernel-stages [:propose :involution :log-q]]
+      (with-open [executor (execution/thread-pool-executor {:threads 1})]
+        (with-redefs-fn
+          {model-var (:compiled (compile-models))}
+          #(let [rows (mapv
+                       (fn [method]
+                         (let [run (fn [] (run-case fixture 8 320 80 executor method false))
+                               profiles (into {} (map (fn [name] [name [(LongAdder.) (LongAdder.)]]))
+                                              (concat (keys stages) kernel-stages))
+                               reset! (fn [] (doseq [^LongAdder x (mapcat val profiles)] (.reset x)))
+                               wrap-kernel (fn [& args]
+                                             (reduce (fn [kernel name]
+                                                       (update kernel name timed (get profiles name)))
+                                                     (apply split-merge args) kernel-stages))
+                               links (into {split-merge-var wrap-kernel}
+                                           (map (fn [[name v]] [v (timed @v (get profiles name))])) stages)]
+                           (dotimes [_ 8] (run))
+                           (let [trials (mapv (fn [_]
+                                                (let [baseline (run)
+                                                      _ (reset!)
+                                                      measured (with-redefs-fn links run)]
+                                                  (assert (= (:chains baseline) (:chains measured)))
+                                                  {:baseline-ms (* 1000 (:seconds baseline))
+                                                   :instrumented-ms (* 1000 (:seconds measured))
+                                                   :stages (into {} (map (fn [[k [^LongAdder calls ^LongAdder ns]]]
+                                                                           [k {:calls (.sum calls) :ms (/ (.sum ns) 1e6)}]))
+                                                                 profiles)}))
+                                              (range 6))]
+                             {:method method :observations 8 :proposals 1600
+                              :median-ms (median (map :baseline-ms trials))
+                              :median-stage-ms (into {} (map (fn [s] [s (median (map (fn [trial] (get-in trial [:stages s :ms])) trials))]))
+                                                     (keys profiles))
+                              :trials trials})))
+                       ["refresh" "split-merge"])]
+             (spit out (str (pr-str rows) "\n"))
+             (doseq [row rows] (prn (dissoc row :trials)))))))
+    (finally (shutdown-agents))))
+
 (defn- trials [run! n draws burn warmups repeats]
-  (let [orders [[:ordinary :forked :detached] [:detached :ordinary :forked] [:forked :detached :ordinary]]
+  (let [orders [[:ordinary :forked :detached :selective]
+                [:forked :selective :ordinary :detached]
+                [:detached :ordinary :selective :forked]
+                [:selective :detached :forked :ordinary]]
         signatures (volatile! {})
         run-round (fn [i]
                     (mapv (fn [mode]
@@ -83,7 +153,7 @@
           fixture (assoc-in fixture ["series" "512"] (vec (apply concat (repeat 4 (get-in fixture ["series" "128"])))))
           model-var (ns-resolve 'comparison.changepoint 'model)
           run-case (ns-resolve 'comparison.changepoint 'run-case)
-          {:keys [ordinary compiled]} (compile-models)
+          {:keys [ordinary compiled selective]} (compile-models)
           offer region/candidate
           fork savepoint/fork!
           ^ThreadMXBean bean (ManagementFactory/getThreadMXBean)
@@ -92,30 +162,35 @@
                      "smoke" [[8 32 8 1 2]]
                      "large" [[512 120 30 2 3]]
                      "historical" [[128 1500 500 2 4]]
+                     "selective" [[8 320 80 6 6] [32 320 80 3 5] [128 320 80 3 6] [512 120 30 2 4]]
                      [[8 320 80 6 6] [32 320 80 3 5] [128 320 80 3 6]])]
       (with-open [executor (execution/thread-pool-executor {:threads 1})]
         (let [run! (fn [mode n draws burn]
                      (let [before (.getTotalThreadAllocatedBytes bean)
                            result (with-redefs-fn
-                                    (cond-> {model-var (if (= mode :ordinary) ordinary compiled)}
+                                    (cond-> {model-var (case mode :ordinary ordinary :selective selective compiled)}
                                       (= mode :forked) (assoc #'region/candidate (constantly nil)))
                                     #(run-case fixture n draws burn executor "split-merge" false))]
                        (assoc result :mode mode :bytes (- (.getTotalThreadAllocatedBytes bean) before))))
               coverage (into {}
                              (map (fn [mode]
                                     (let [forks (volatile! 0)
-                                          detached (volatile! 0)]
+                                          detached (volatile! 0)
+                                          reused (volatile! 0)]
                                       (with-redefs [savepoint/fork! (fn [& args] (vswap! forks inc) (apply fork args))
                                                     region/candidate (fn [& args]
                                                                        (when-let [outcome (apply offer args)]
                                                                          (vswap! detached inc)
+                                                                         (vswap! reused + (region/reused-observations outcome))
                                                                          outcome))]
                                         (run! mode 8 40 20))
-                                      [mode {:forks @forks :detached @detached}])))
-                             [:ordinary :forked :detached])]
+                                      [mode {:forks @forks :detached @detached :reused-observations @reused}])))
+                             [:ordinary :forked :detached :selective])]
           (prn :coverage coverage)
           (assert (= 240 (get-in coverage [:detached :detached])) "Expected the native path to evaluate every proposal")
           (assert (zero? (get-in coverage [:detached :forks])) "A detached proposal unexpectedly forked")
+          (assert (= 240 (get-in coverage [:selective :detached])) "Expected selective replay for every proposal")
+          (assert (pos? (get-in coverage [:selective :reused-observations])) "Expected unchanged observations to be reused")
           (let [rows (mapv #(apply trials run! %) selected)]
             (spit out (str (pr-str {:java (System/getProperty "java.version")
                                     :workers 1 :coverage coverage :results rows}) "\n"))))))

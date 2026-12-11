@@ -81,10 +81,10 @@
 (defn- enter! [world token address sequence options old]
   (let [session (savepoint/session world)
         inherited (::terminal old)
-        permitted? (or (identical? token (descriptor world))
-                       (and (identical? token (:token inherited))
+        same-entrance? (and (identical? token (:token inherited))
                             (identical? session (:trace/session old))
-                            (= address (:address inherited))))]
+                            (= address (:address inherited)))
+        permitted? (or same-entrance? (identical? token (descriptor world)))]
     ;; The task may have published its entrance before its factory returned
     ;; the handle. The frozen basis then predates authorization. A replay of
     ;; the certified entrance can restore it from the settled trace.
@@ -92,7 +92,9 @@
                (empty? (sp/get-in-world world [:inference :interventions])))
       (sp/swap-world! world assoc
                       ::authorization [session token]
-                      ::controller [address sequence options (:trace/entries old)]))))
+                      ::controller [address sequence options
+                                    (select-keys old (cond-> [:trace/order :trace/entries]
+                                                       same-entrance? (conj ::calls)))]))))
 
 (defn entry-decision
   "Finish a region entrance after the factory has identified its root. A
@@ -152,6 +154,18 @@
          (and (same-scalar? (:mu a) (:mu b)) (same-scalar? (:sigma a) (:sigma b)))
          (same-scalar? (:p a) (:p b)))))
 
+(defn- same-inputs? [previous current same?]
+  (let [n (count current)]
+    (and (= n (count previous))
+         (loop [i 0]
+           (or (= i n)
+               (and (same? (nth previous i) (nth current i))
+                    (recur (inc i))))))))
+
+(defn- same-capture? [a b]
+  (or (identical? a b)
+      (and (scalar? a) (scalar? b) (same-scalar? a b))))
+
 (defn- reusable-observation? [entry law value site index sequence address]
   (let [note (:note entry)]
     (and (= address (::restart entry))
@@ -182,10 +196,14 @@
              {:joint 0.0 :choices {} :latents []}
              order)}))
 
-(defn- evaluate [{:keys [trace weight barriers summary] initial-sequence :seq} {:keys [address build ready? path]}
-                 options old seed]
+(defn- evaluate [{:keys [trace weight barriers summary] initial-sequence :seq} {:keys [address build ready? path reuse?]}
+                 options {:trace/keys [entries order] previous-calls ::calls} seed]
   (when (and (some? seed) (ready?))
-    (let [sequence (volatile! initial-sequence)
+    (let [old entries
+          old-order order
+          calls (when reuse? (volatile! (transient {})))
+          reused (when reuse? (volatile! 0))
+          sequence (volatile! initial-sequence)
           barrier (volatile! barriers)
           weight (volatile! weight)
           joint (volatile! (:joint summary))
@@ -230,33 +248,78 @@
                                  {:site :inference/choose :seq sequence
                                   :payload payload :value v :note (assoc note :barrier index)
                                   :savepoint nil ::restart address})
-                         v))))]
+                         v))))
+          copy-observation! (when reuse?
+                              (fn [id]
+                                (when (contains? @entries id) (refuse!))
+                                (let [{:keys [seq note] :as entry} (get old id)
+                                      position (vswap! sequence inc)
+                                      index (vswap! barrier inc)
+                                      score (:log-prob note)]
+                                  (when-not (:observed? note) (refuse!))
+                                  (vswap! entries assoc! id
+                                          (if (and (= position seq) (= index (:barrier note)))
+                                            entry
+                                            (assoc entry :seq position :note (assoc note :barrier index))))
+                                  (vswap! order conj! id)
+                                  (vswap! weight + score)
+                                  (vswap! joint + score))))
+          memo (when reuse?
+                 (fn [site args captures run]
+                   (if-not (and (every? scalar? args)
+                                (every? #(or (scalar? %) (inert-vector? %) (supported-law? %)) captures))
+                     (run)
+                     (let [key [site args]
+                           start (count @order)
+                           barrier-start @barrier
+                           previous (get previous-calls key)
+                           hit? (and previous
+                                     (same-inputs? (:args previous) args same-scalar?)
+                                     (same-inputs? (:captures previous) captures same-capture?))
+                           result (if hit?
+                                    (do (loop [i (:start previous)]
+                                          (when (< i (:end previous))
+                                            (copy-observation! (nth old-order i))
+                                            (recur (inc i))))
+                                        (vswap! reused + (- (:end previous) (:start previous)))
+                                        (:result previous))
+                                    (run))
+                           end (count @order)]
+                       ;; A barrier at every position certifies an observed span.
+                       ;; Offsets point into this run's order, so a cache entry
+                       ;; does not retain the previous accepted trace.
+                       (when (and (< start end) (= (- end start) (- @barrier barrier-start))
+                                  (inert? result))
+                         (vswap! calls assoc! key {:start start :end end :args args
+                                                   :captures captures :result result}))
+                       result))))]
       (try
-        (let [result (build decide)]
+        (let [result (build decide memo)]
           (when-not (inert? result) (refuse!))
           {:result result :seq @sequence :weight @weight :barriers @barrier
+           :calls (when reuse? (persistent! @calls)) :reused (if reuse? @reused 0)
            :summary {:joint @joint :choices (persistent! @choices) :latents (persistent! @latents)}
            :trace (assoc trace :trace/order (persistent! @order) :trace/entries (persistent! @entries))})
         (catch #?(:clj Exception :cljs :default) _ nil)
         #?(:clj (catch StackOverflowError _ nil))))))
 
-(defn- apply-outcome [state {:keys [trace seq weight barriers]}]
+(defn- apply-outcome [state {:keys [trace seq weight barriers calls]}]
   (-> state
-      (assoc :savepoint/trace trace :savepoint/seq seq)
+      (assoc :savepoint/trace trace :savepoint/seq seq ::calls calls)
       (assoc-in [:inference :log-weight] weight)
       (assoc-in [:inference :barriers] barriers)))
 
 (sp/defeffect begin [[token] ctx]
   (savepoint/publish-op entry-site [token *register-task*] (savepoint/address nil ctx)))
 
-(sp/defeffect run-region [[build ready? isolated?] ctx]
+(sp/defeffect run-region [[build ready? isolated? reuse?] ctx]
   (let [world (sp/current-world)
         state (sp/world-state world)
         [address sequence options old] (::controller state)]
     [:value
      (when sequence
        (let [plan (when isolated?
-                    {:address address :build build :ready? ready? :path (:path ctx)
+                    {:address address :build build :ready? ready? :path (:path ctx) :reuse? reuse?
                      :token (descriptor world)
                      :prefix (prefix state sequence)})]
          (if-let [outcome (when plan (evaluate (:prefix plan) plan options old (savepoint/seed world)))]
@@ -268,7 +331,8 @@
 (defn attach [trace]
   (if (contains? trace :trace/result)
     (if-let [plan (sp/get-in-world (:trace/world trace) [::terminal])]
-      (assoc trace ::terminal plan ::state-seed (savepoint/seed (:trace/world trace)))
+      (assoc trace ::terminal plan ::state-seed (savepoint/seed (:trace/world trace))
+             ::calls (sp/get-in-world (:trace/world trace) [::calls]))
       trace)
     trace))
 
@@ -283,10 +347,11 @@
 (defn candidate [old from options seed]
   (when-let [plan (::terminal old)]
     (when (and (= from (:address plan)) (policy-supported? options))
-      (when-let [outcome (evaluate (:prefix plan) plan options (:trace/entries old) seed)]
+      (when-let [outcome (evaluate (:prefix plan) plan options old seed)]
         (-> old
             (merge (:trace outcome))
-            (assoc :trace/result (:result outcome) ::pending-outcome outcome ::seed seed))))))
+            (assoc :trace/result (:result outcome) ::calls (:calls outcome)
+                   ::pending-outcome outcome ::seed seed))))))
 
 (defn accept!
   "Publish the accepted candidate's trace into the chain-owned world. The
@@ -310,4 +375,5 @@
 (defn pending-seed [trace] (::seed trace))
 (defn pending-weight [trace] (get-in trace [::pending-outcome :weight]))
 (defn pending-summary [trace] (get-in trace [::pending-outcome :summary]))
+(defn ^:no-doc reused-observations [trace] (get-in trace [::pending-outcome :reused] 0))
 (defn terminal? [trace] (some? (::terminal trace)))
