@@ -244,7 +244,8 @@
           decide (fn [site observed? law value id init]
                    ;; False IDs are implicit in Spindel. Let the ordinary
                    ;; continuation allocate the actual occurrence for them.
-                   (when-not (and id (inert? id) (supported-law? law) (inert? value) (inert? init))
+                   (when-not (and id (inert? id) (supported-law? law) (inert? value) (inert? init)
+                                  (or observed? (dist/standard-draw-density? law)))
                      (refuse!))
                    (let [id (if (seq path) (savepoint/address id {:path path}) id)
                          old-entry (get old id)

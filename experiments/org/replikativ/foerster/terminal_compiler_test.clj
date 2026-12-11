@@ -397,6 +397,24 @@
              (is (= [false 0.0] (:trace/result t)))
              (is (not (region/terminal? t))))))))))
 
+(deftest user-draw-density-uses-ordinary-execution
+  (let [model (compile-model '(analysis/model [] (sample (dist/normal 0.0 1.0) :id :x)) true)
+        law-type (class (dist/normal 0.0 1.0))
+        previous (get-in dist/DrawDensity [:impls law-type])
+        calls (atom 0)]
+    (try
+      (extend law-type dist/DrawDensity
+              {:-draw-logpdf (fn [law value]
+                               (swap! calls inc)
+                               (dist/logpdf law value))})
+      (in-session
+       (fn [_ s]
+         (let [t (initial s model)]
+           (is (not (region/terminal? t)))
+           (is (number? (:trace/result t)))
+           (is (= 1 @calls)))))
+      (finally (extend law-type dist/DrawDensity previous)))))
+
 (deftest region-entry-can-arrive-before-the-model-factory-returns
   (let [model (compile-model branch-source true)
         entry (promise)
