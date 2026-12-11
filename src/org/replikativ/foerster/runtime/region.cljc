@@ -166,6 +166,20 @@
   (or (identical? a b)
       (and (scalar? a) (scalar? b) (same-scalar? a b))))
 
+(defn- reusable-input? [x]
+  (or (scalar? x) (inert-vector? x) (supported-law? x)))
+
+(defn- argument-key [args]
+  ;; Compare vectors and laws by identity on a hit without hashing their contents.
+  (let [n (count args)]
+    (loop [i 0, k args]
+      (if (= i n)
+        k
+        (let [x (nth args i)]
+          (cond
+            (scalar? x) (recur (inc i) k)
+            (or (inert-vector? x) (supported-law? x)) (recur (inc i) (assoc k i nil))))))))
+
 (defn- reusable-observation? [entry law value site index sequence address]
   (let [note (:note entry)]
     (and (= address (::restart entry))
@@ -266,15 +280,13 @@
                                   (vswap! joint + score))))
           memo (when reuse?
                  (fn [site args captures run]
-                   (if-not (and (every? scalar? args)
-                                (every? #(or (scalar? %) (inert-vector? %) (supported-law? %)) captures))
-                     (run)
-                     (let [key [site args]
+                   (if-let [arguments (when (every? reusable-input? captures) (argument-key args))]
+                     (let [key [site arguments]
                            start (count @order)
                            barrier-start @barrier
                            previous (get previous-calls key)
                            hit? (and previous
-                                     (same-inputs? (:args previous) args same-scalar?)
+                                     (same-inputs? (:args previous) args same-capture?)
                                      (same-inputs? (:captures previous) captures same-capture?))
                            result (if hit?
                                     (do (loop [i (:start previous)]
@@ -292,7 +304,8 @@
                                   (inert? result))
                          (vswap! calls assoc! key {:start start :end end :args args
                                                    :captures captures :result result}))
-                       result))))]
+                       result)
+                     (run))))]
       (try
         (let [result (build decide memo)]
           (when-not (inert? result) (refuse!))

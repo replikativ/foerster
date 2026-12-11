@@ -44,14 +44,25 @@
                            (sp/await (score-leaf lo hi mean)))
                          (dec (count leaves)))))))
 
+(def named-model-source
+  '(analysis/model [ys p leaf-sd obs-sd]
+                   (let [split-prior (dist/flip p)
+                         leaf-prior (dist/normal 0.0 leaf-sd)
+                         leaves (sp/await (comparison.changepoint-helpers/segments 0 (count ys) 1 split-prior leaf-prior))]
+                     (doseq [[lo hi mean] leaves]
+                       (sp/await (comparison.changepoint-helpers/score-leaf lo hi mean ys obs-sd)))
+                     (dec (count leaves)))))
+
 (defn- compile-models []
   (binding [*ns* (the-ns 'comparison.changepoint-regions)]
     (analysis/register-terminal-compiler! nil)
     (let [ordinary (eval model-source)]
       (terminal/install!)
-      (try {:ordinary ordinary
+      (try (load-file "experiments/comparison/clj/changepoint_helpers.clj")
+           {:ordinary ordinary
             :compiled (binding [terminal/*reuse-subcalls* false] (eval model-source))
-            :selective (eval model-source)}
+            :selective (eval model-source)
+            :named (eval named-model-source)}
            (finally (analysis/register-terminal-compiler! nil))))))
 
 (defn- median [values]
@@ -116,22 +127,19 @@
              (doseq [row rows] (prn (dissoc row :trials)))))))
     (finally (shutdown-agents))))
 
-(defn- trials [run! n draws burn warmups repeats]
-  (let [orders [[:ordinary :forked :detached :selective]
-                [:forked :selective :ordinary :detached]
-                [:detached :ordinary :selective :forked]
-                [:selective :detached :forked :ordinary]]
-        signatures (volatile! {})
+(defn- trials [run! modes n draws burn warmups repeats]
+  (let [signatures (volatile! {})
         run-round (fn [i]
-                    (mapv (fn [mode]
-                            (let [row (run! mode n draws burn)
-                                  chains (:chains row)
-                                  group (if (= :ordinary mode) :ordinary :region)]
-                              (if-some [expected (get @signatures group)]
-                                (assert (= expected chains) (str "Fixed-seed replay differs for " [n mode]))
-                                (vswap! signatures assoc group chains))
-                              (dissoc row :chains)))
-                          (nth orders (mod i (count orders)))))]
+                    (let [[head tail] (split-at (mod i (count modes)) modes)]
+                      (mapv (fn [mode]
+                              (let [row (run! mode n draws burn)
+                                    chains (:chains row)
+                                    group (if (= :ordinary mode) :ordinary :region)]
+                                (if-some [expected (get @signatures group)]
+                                  (assert (= expected chains) (str "Fixed-seed replay differs for " [n mode]))
+                                  (vswap! signatures assoc group chains))
+                                (dissoc row :chains)))
+                            (concat tail head))))]
     (clojure.core/run! run-round (range warmups))
     (let [samples (mapcat (fn [i]
                             (let [rows (run-round i)]
@@ -153,12 +161,17 @@
           fixture (assoc-in fixture ["series" "512"] (vec (apply concat (repeat 4 (get-in fixture ["series" "128"])))))
           model-var (ns-resolve 'comparison.changepoint 'model)
           run-case (ns-resolve 'comparison.changepoint 'run-case)
-          {:keys [ordinary compiled selective]} (compile-models)
+          {:keys [ordinary compiled selective named]} (compile-models)
+          edits? (contains? #{"edits" "edits-smoke" "edits-long"} selection)
+          modes (if edits? [:selective :indexed :named :named-indexed] [:ordinary :forked :detached :selective])
           offer region/candidate
           fork savepoint/fork!
           ^ThreadMXBean bean (ManagementFactory/getThreadMXBean)
           _ (.setThreadAllocatedMemoryEnabled bean true)
           selected (case selection
+                     "edits" [[8 320 80 6 6] [32 320 80 3 6] [128 320 80 3 6] [512 120 30 3 6]]
+                     "edits-smoke" [[8 32 8 1 2]]
+                     "edits-long" [[128 1500 500 2 4]]
                      "smoke" [[8 32 8 1 2]]
                      "large" [[512 120 30 2 3]]
                      "historical" [[128 1500 500 2 4]]
@@ -168,9 +181,12 @@
         (let [run! (fn [mode n draws burn]
                      (let [before (.getTotalThreadAllocatedBytes bean)
                            result (with-redefs-fn
-                                    (cond-> {model-var (case mode :ordinary ordinary :selective selective compiled)}
+                                    (cond-> {model-var (case mode :ordinary ordinary (:selective :indexed) selective
+                                                             (:named :named-indexed) named compiled)}
                                       (= mode :forked) (assoc #'region/candidate (constantly nil)))
-                                    #(run-case fixture n draws burn executor "split-merge" false))]
+                                    #(run-case fixture n draws burn executor
+                                               (if (#{:indexed :named-indexed} mode) "indexed" "split-merge") false
+                                               {:pointwise? (= "edits-smoke" selection)}))]
                        (assoc result :mode mode :bytes (- (.getTotalThreadAllocatedBytes bean) before))))
               coverage (into {}
                              (map (fn [mode]
@@ -185,13 +201,14 @@
                                                                          outcome))]
                                         (run! mode 8 40 20))
                                       [mode {:forks @forks :detached @detached :reused-observations @reused}])))
-                             [:ordinary :forked :detached :selective])]
+                             modes)]
           (prn :coverage coverage)
-          (assert (= 240 (get-in coverage [:detached :detached])) "Expected the native path to evaluate every proposal")
-          (assert (zero? (get-in coverage [:detached :forks])) "A detached proposal unexpectedly forked")
-          (assert (= 240 (get-in coverage [:selective :detached])) "Expected selective replay for every proposal")
-          (assert (pos? (get-in coverage [:selective :reused-observations])) "Expected unchanged observations to be reused")
-          (let [rows (mapv #(apply trials run! %) selected)]
+          (doseq [mode (remove #{:ordinary :forked} modes)]
+            (assert (= 240 (get-in coverage [mode :detached])) [mode coverage])
+            (assert (zero? (get-in coverage [mode :forks])) [mode coverage]))
+          (doseq [mode (if edits? modes [:selective])]
+            (assert (pos? (get-in coverage [mode :reused-observations])) [mode coverage]))
+          (let [rows (mapv #(apply trials run! modes %) selected)]
             (spit out (str (pr-str {:java (System/getProperty "java.version")
                                     :workers 1 :coverage coverage :results rows}) "\n"))))))
     (finally (shutdown-agents))))

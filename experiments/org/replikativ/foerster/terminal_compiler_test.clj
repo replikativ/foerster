@@ -133,6 +133,54 @@
          (is (= 2 @runs))
          (is (= true (:trace/result candidate))))))))
 
+(deftest namespace-models-link-by-the-original-definition
+  (let [ns-name (gensym "linked-helper-")
+        helper-ns (create-ns ns-name)
+        helper (symbol (str ns-name) "reading")
+        source `(analysis/model []
+                                (let [x# (sample (dist/flip 0.5) :id :x :init false)]
+                                  [(sp/await (~helper 2)) x#]))]
+    (try
+      (binding [*ns* helper-ns]
+        (refer 'clojure.core)
+        (alias 'laws 'org.replikativ.foerster.dist)
+        (compiler/install!)
+        (try
+          (eval '(def leaf
+                   (org.replikativ.foerster.analysis/model []
+                                                           (org.replikativ.foerster.effects/observe (laws/normal 0.0 1.0) 0.25 :id :y))))
+          (eval '(declare reading))
+          (eval '(def reading
+                   (org.replikativ.foerster.analysis/model [n]
+                                                           (if (zero? n)
+                                                             (org.replikativ.spindel.core/await (leaf))
+                                                             (org.replikativ.spindel.core/await (reading (dec n)))))))
+          (finally (analysis/register-terminal-compiler! nil)))
+        ;; The imported form reflects resolution at the definition site.
+        (ns-unalias helper-ns 'laws)
+        (alias 'laws 'clojure.core))
+      (let [v (ns-resolve helper-ns 'reading)
+            ordinary (compile-model source false)
+            model (compile-model source true)
+            pointwise-ordinary (in-session (fn [_ s] (pointwise (initial s ordinary))))]
+        (is (some? (analysis/model-definition @v)))
+        (is (nil? (analysis/model-definition (with-meta (constantly nil) (meta @v)))))
+        (in-session
+         (fn [_ s]
+           (let [t (initial s model)
+                 candidate (replay t :x {:x true} {})]
+             (is (region/terminal? t))
+             (is (= pointwise-ordinary (pointwise t)))
+             (is (= 1 (region/reused-observations candidate)))
+             (with-redefs-fn {v (fn [_] (sp/task (observe (dist/normal 2.0 1.0) 3.0 :id :replacement)))}
+               (fn []
+                 (let [t' (replay t :x {:x true} {})]
+                   (is (nil? (region/pending-seed t')))
+                   (is (= [3.0 true] (:trace/result t')))
+                   (is (= [:x :replacement] (:order (pointwise t'))))
+                   (trace/release-against! t' t))))))))
+      (finally (remove-ns ns-name)))))
+
 (deftest changed-observations-preserve-signed-zero
   (let [model (compile-model
                '(analysis/model []

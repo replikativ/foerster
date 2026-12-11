@@ -65,13 +65,17 @@
                           bindings)))
         (filter #(= :letfn (:op %)) (ast/nodes tree))))
 
-(defn- awaited-call [tasks node]
+(defn- awaited-invocation [node]
   (when (and (#{#'sp/await #'org.replikativ.spindel.impl.engine/await} (invocation-var node))
              (= 1 (count (:args node))))
     (let [arg (first (:args node))]
-      (when (and (invokes (:op arg)) (= :local (get-in arg [:fn :op]))
-                 (contains? tasks (get-in arg [:fn :name])))
+      (when (invokes (:op arg))
         arg))))
+
+(defn- awaited-call [tasks node]
+  (when-let [call (awaited-invocation node)]
+    (when (and (= :local (get-in call [:fn :op])) (contains? tasks (get-in call [:fn :name])))
+      call)))
 
 (defn- fuse-awaited-tasks [tree]
   (let [tasks (task-functions tree)
@@ -119,9 +123,11 @@
   (mapv linked-runtime vars))
 
 (defn ^:no-doc linked? [vars values]
-  (every? true? (map (fn [v expected]
-                       (and (some? expected) (identical? expected @v)))
-                     vars values)))
+  (let [n (count vars)]
+    (loop [i 0]
+      (or (= i n)
+          (let [expected (nth values i)]
+            (and (some? expected) (identical? expected @(nth vars i)) (recur (inc i))))))))
 
 (defn ^:no-doc linked-effects? [effects]
   (every? (fn [sym]
@@ -141,6 +147,64 @@
 
 (defn- local-node [s]
   {:op :local :name s :form s :children []})
+
+(defn- analyze-in [ns-name form]
+  (jvm/analyze form (assoc (jvm/empty-env) :ns ns-name)
+               {:bindings {#'analyzer/macroexpand-1 expand}}))
+
+(defn- prepare-definition [ns params forms]
+  (try
+    (emit/emit-form (analyze-in (ns-name ns) (list* 'fn params forms)) #{:hygienic :qualified-symbols})
+    (catch Exception _ nil)))
+
+(defn- linked-definition [^Var v]
+  (when (and v (.hasRoot v) (not (.isDynamic v)))
+    (analysis/model-definition (.getRawRoot v))))
+
+(defn ^:no-doc model-links [vars definitions]
+  (mapv (fn [v id]
+          (let [f @v]
+            (when (= id (:id (analysis/model-definition f))) f)))
+        vars definitions))
+
+(defn- model-graph [root]
+  (loop [pending [root], models {}]
+    (if-let [tree (peek pending)]
+      (let [new-models (into {}
+                             (keep (fn [v]
+                                     (when-let [{:keys [id ns form]} (linked-definition v)]
+                                       [v {:id id :name (gensym "model")
+                                           :tree (ast/postwalk (fuse-awaited-tasks (analyze-in ns form))
+                                                               #(if (effect-kind (invocation-var %))
+                                                                  (assoc % ::source-ns ns) %))}])))
+                             (into #{} (comp (keep awaited-invocation) (keep invocation-var) (remove models)) (ast/nodes tree)))]
+        (recur (into (pop pending) (map :tree) (vals new-models)) (into models new-models)))
+      models)))
+
+(defn- lower-model-calls [models tree]
+  (let [nodes (ast/nodes tree)
+        calls (frequencies (keep #(let [v (some-> % awaited-invocation invocation-var)] (when (contains? models v) v)) nodes))
+        uses (frequencies (keep #(when (and (= :var (:op %)) (contains? models (:var %))) (:var %)) nodes))]
+    (when-not (= calls uses) (refuse! (:form tree)))
+    (ast/postwalk tree
+                  (fn [node]
+                    (if-let [name (some-> node awaited-invocation invocation-var models :name)]
+                      (assoc (awaited-invocation node) :op :invoke :fn (assoc (local-node name) :local :letfn))
+                      node)))))
+
+(defn- import-models [tree models]
+  (if (empty? models)
+    tree
+    (let [tree (lower-model-calls models tree)
+          bindings (mapv (fn [{:keys [name tree]}]
+                           {:op :binding :name name
+                            :init (-> (lower-model-calls models tree)
+                                      (update :methods #(mapv (fn [method]
+                                                                (assoc method ::fused-task (gensym "model-task"))) %)))
+                            :children [:init]})
+                         (vals models))]
+      (update-in tree [:methods 0 :body]
+                 (fn [body] {:op :letfn :bindings bindings :body body :children [:bindings :body]})))))
 
 (defn- vector-node [items]
   {:op :vector :items (vec items) :children [:items]})
@@ -196,7 +260,7 @@
           init (get pairs :init (const-node nil))
           decide (fn [law init]
                    (assoc node :op :invoke :fn (local-node emitter)
-                          :args [(const-node (compiler/site-id ns-name (:form node)))
+                          :args [(const-node (compiler/site-id (or (::source-ns node) ns-name) (:form node)))
                                  (const-node observed?) law
                                  (if observed? (nth args 1) (const-node nil))
                                  (:id pairs) init]
@@ -213,10 +277,9 @@
 (defn- compile-body [ns inputs forms]
   (let [record (gensym "decision")
         memo (gensym "memo")
-        tree (jvm/analyze (list* 'fn (into [record memo] inputs) forms)
-                          (assoc (jvm/empty-env) :ns (ns-name ns))
-                          {:bindings {#'analyzer/macroexpand-1 expand}})
-        tree (fuse-awaited-tasks tree)
+        tree (fuse-awaited-tasks (analyze-in (ns-name ns) (list* 'fn (into [record memo] inputs) forms)))
+        models (model-graph tree)
+        tree (import-models tree models)
         nodes (ast/nodes tree)
         site-uses (frequencies (keep #(let [v (invocation-var %)] (when (effect-kind v) v)) nodes))
         site-vars (set (keys site-uses))
@@ -255,6 +318,7 @@
         {:captures (mapv :form captures)
          :reuse? (boolean (seq calls))
          :sites (mapv qualified site-vars)
+         :models (mapv (fn [[v {:keys [id]}]] [(qualified v) id]) models)
          :targets (mapv qualified targets)
          :bindings (mapv bindings targets)
          :native (emit/emit-form tree #{:hygienic :qualified-symbols})}))))
@@ -263,8 +327,10 @@
   (try (compile-body ns inputs forms)
        (catch Exception _ nil)))
 
-(defn- emit-region [token fallback {:keys [captures sites targets bindings native reuse?]}]
+(defn- emit-region [token fallback {:keys [captures sites targets models bindings native reuse?]}]
   (let [values (gensym "links")
+        helper-vars (gensym "helper-vars")
+        helpers (gensym "helpers")
         begin (with-meta `(region/begin ~token) {::compiler/site-salt ::begin})
         ready (gensym "ready")
         run (with-meta
@@ -277,7 +343,12 @@
     `(let [result# (when (and (engine/isolated-task-turn?) (region/eligible? ~token [~@captures]))
                      (let [vars# [~@(map #(list 'var %) targets)]
                            ~values (links vars#)
-                           ~ready (fn [] (and (linked? vars# ~values) (linked-effects? '~sites)))]
+                           ~@(when (seq models)
+                               [helper-vars (mapv #(list 'var (first %)) models)
+                                helpers `(model-links ~helper-vars '~(mapv second models))])
+                           ~ready (fn [] (and (linked? vars# ~values) (linked-effects? '~sites)
+                                              ~@(when (seq models)
+                                                  [`(nil? analysis/*probe*) `(linked? ~helper-vars ~helpers)])))]
                        (when (~ready)
                          ~begin
                          ~run)))]
@@ -303,5 +374,7 @@
                 (when-let [tail (compile-tail ns (conj inputs name) nested token)]
                   [(list* head [name value] tail)])))))))))
 
-(defn install! []
-  (analysis/register-terminal-compiler! compile-tail))
+(defn install!
+  "Install terminal lowering and record closed model definitions for direct calls from other models."
+  []
+  (analysis/register-terminal-compiler! (with-meta compile-tail {::analysis/prepare-definition prepare-definition})))
