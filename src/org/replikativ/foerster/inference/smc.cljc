@@ -175,7 +175,7 @@
   in order. The forks are issued together and counted in, not chained: a
   fork may resolve inline, and a chain of a few hundred would exhaust the
   stack."
-  [sps]
+  [fork! sps]
   (fn [resolve reject]
     (let [n (count sps)
           children (object-array n)
@@ -184,7 +184,7 @@
       (if (zero? n)
         (resolve [])
         (dotimes [i n]
-          ((async/now sp/fork! (nth sps i))
+          ((async/now fork! (nth sps i))
            (fn [child]
              (aset children i (itrace/inherit-decision! (nth sps i) child))
              (when (zero? (swap! remaining dec))
@@ -565,6 +565,19 @@
                       (scope/acquire! resources allocate-session close-session)
                       (allocate-session)))
         root (sp/root session)
+        forkable? (not (or anchors retained copy?))
+        ;; Sibling stream controllers share the session. Each also joins the
+        ;; worlds it admitted, including particles running between barriers.
+        particles (when (and on-idle forkable?) (lt/create #(sp/release-world! session %)))
+        particle-opts (when particles (lt/with {} particles))
+        fork-particle! (if particles
+                         (fn [site & [fork-opts]]
+                           (lt/with-admission
+                             particle-opts
+                             #(let [child (sp/fork! site fork-opts)]
+                                (lt/own! particle-opts (:savepoint/world child))
+                                child)))
+                         sp/fork!)
         ;; {:parked {slot {:sp sp :value v}}  at an observe (or a supplied stream
         ;;                                    site), resumed with v after the barrier
         ;;  :streaming {slot sp}               at a stream site, waiting for a value
@@ -575,6 +588,7 @@
                      :history []})
         close-waiters (atom [])
         closed! (fn []
+                  (when particles (lt/finish! particles))
                   (doseq [then (first (reset-vals! close-waiters nil))]
                     (binding [pcps/*in-trampoline* false] (then))))
         ;; The last controller closes the shared session and gives back its
@@ -590,12 +604,11 @@
                         ((close-session session)
                          (fn [_] (closed!))
                          (fn [e] (log/warn :smc/close-failed {:error e}) (closed!)))
-                        ;; A sibling still runs in the session.
-                        (let [{:keys [parked streaming]} @state]
-                          (doseq [sp (concat (map :sp (vals parked)) (vals streaming))
-                                  :when (sp/pending? sp)]
-                            (sp/abandon! sp))
-                          (closed!)))))))
+                        ;; Keep the shared session open for the other controllers.
+                        (do (lt/cancel! particles)
+                            ((lt/finish-op particles)
+                             (fn [_] (closed!))
+                             (fn [e] (log/warn :smc/close-failed {:error e}) (closed!)))))))))
         ;; the outcome is delivered after the session closed, so a caller
         ;; that stops its executor on it stops no cleanup half-way — unless
         ;; the session lives in the caller's scope, which quiesces only when
@@ -676,7 +689,7 @@
 
                     (and enumerate (derive/enumerated enumerate sp)
                          (derive/enumerable? sp (policy-of slot)))
-                    ((derive/enumerate-site sp (derive/enumerated enumerate sp) (policy-of slot) session)
+                    ((derive/enumerate-site sp (derive/enumerated enumerate sp) (policy-of slot) session fork-particle!)
                      (fn [policy] (decide-site! sp slot nil policy))
                      fail!)
 
@@ -754,7 +767,7 @@
                   (let [ancestors (random/with-stream* seed [::batch k index]
                                     #(weights/resample resampling weights size))
                         sources (mapv #(:sp (nth entries %)) ancestors)]
-                    ((if copy? (all-copied sources) (all-forked sources))
+                    ((if copy? (all-copied sources) (all-forked fork-particle! sources))
                      (fn [children]
                        (doseq [[{:keys [slot]} child] (map vector entries children)
                                :let [w (:savepoint/world child)]]
@@ -786,7 +799,7 @@
                       opts
                       (fn []
                         (let [sources (vec (repeat n first-sp))]
-                          ((if copy? (all-copied sources) (all-forked sources))
+                          ((if copy? (all-copied sources) (all-forked fork-particle! sources))
                            (fn [children]
                              (when-not copy? (sp/abandon! first-sp))
                              (doseq [[slot child] (map-indexed vector children)
@@ -986,7 +999,7 @@
                              (fn [h] (update h (dec (count h)) assoc :ancestors ancestors))))
                     ((if copy?
                        (all-copied (mapv #(source (nth ancestors %)) forked-slots))
-                       (all-forked (mapv #(source (nth ancestors %)) forked-slots)))
+                       (all-forked fork-particle! (mapv #(source (nth ancestors %)) forked-slots)))
                      (fn [children]
                        (let [carried (into {} (keep (fn [slot]
                                                       (when-let [d (get done (nth ancestors slot))]
@@ -1193,7 +1206,7 @@
           ;; particle's world is forked and continues under this controller
           (let [{:keys [streaming done log-z history]} (:population adopt)
                 slots (vec (keys streaming))]
-            ((all-forked (mapv streaming slots))
+            ((all-forked fork-particle! (mapv streaming slots))
              (fn [children]
                (doseq [[slot child] (map vector slots children)]
                  (spindel/update-in-world! (:savepoint/world child) [:inference :slot] (constantly slot))
@@ -1229,7 +1242,7 @@
        ;; a controller of its own in the same session
        ;; not with anchors (siblings would share them), a retained path (two
        ;; conditional filters on one reference) or copied worlds
-       :fork (when-not (or anchors retained copy?)
+       :fork (when forkable?
                (fn [callbacks]
                  (let [st @state]
                    (when-not (:idle? st)
@@ -1331,22 +1344,37 @@
   [start]
   (fn [resolve reject]
     (let [waiting (atom [resolve reject])
+          take-waiting! (fn []
+                          (let [[before _] (swap-vals! waiting #(when (= :closed %) :closed))]
+                            (when (vector? before) before)))
           ;; {:controller c} once made; {:deferred thunk} a step that came first
           cell (atom {})
           controller #(:controller @cell)
+          close! (fn [then]
+                   (let [[pending _] (reset-vals! waiting :closed)]
+                     ((:close! (controller))
+                      (fn []
+                        (try
+                          (when (vector? pending)
+                            (binding [pcps/*in-trampoline* false]
+                              (pcps/invoke-continuation (second pending) (lt/cancelled-ex))))
+                          (finally
+                            (binding [pcps/*in-trampoline* false]
+                              (pcps/invoke-continuation then))))))))
           step (fn [done? m]
                  (let [deliver
                        (fn []
-                         (let [[res _] @waiting]
+                         (when-let [[res _] (take-waiting!)]
                            (res (cond-> {:measure m :done? done?
-                                         :close (fn [] ((:close! (controller))))
-                                         :close-operation (fn [resolve _]
-                                                            ((:close! (controller)) #(resolve nil)))}
+                                         :close (fn [] (close! (fn [])))
+                                         :close-operation (fn [resolve _] (close! #(resolve nil)))}
                                   (not done?)
                                   (assoc :push (fn [y]
                                                  (fn [res' rej']
-                                                   (reset! waiting [res' rej'])
-                                                   ((:supply! (controller)) y)))
+                                                   (let [[before _] (swap-vals! waiting #(if (= :closed %) % [res' rej']))]
+                                                     (if (= :closed before)
+                                                       (rej' (lt/cancelled-ex))
+                                                       ((:supply! (controller)) y)))))
                                          :fork (when (:fork (controller))
                                                  (fn []
                                                    (stream-steps (fn [callbacks]
@@ -1355,7 +1383,7 @@
                    (when (:controller before) (deliver))))
           made (start {:on-idle #(step false %)
                        :on-done #(step true %)
-                       :on-error (fn [e] ((second @waiting) e))})
+                       :on-error (fn [e] (when-let [[_ reject] (take-waiting!)] (reject e)))})
           [before _] (swap-vals! cell assoc :controller made)]
       (when-let [deferred (:deferred before)] (deferred)))))
 
