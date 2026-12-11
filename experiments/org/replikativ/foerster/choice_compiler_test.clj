@@ -4,11 +4,14 @@
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :as effects :refer [sample]]
+            [org.replikativ.foerster.inference.smc :as smc]
+            [org.replikativ.foerster.measure :as measure]
             [org.replikativ.foerster.runtime.async :as async]
             [org.replikativ.foerster.runtime.trace :as trace]
             [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.spindel.core :as sp]
-            [org.replikativ.spindel.savepoint :as savepoint]))
+            [org.replikativ.spindel.savepoint :as savepoint]
+            [org.replikativ.spindel.trace :as sp-trace]))
 
 (defmacro sample-via-macro [distribution & options]
   (with-meta `(sample ~distribution ~@options) (meta &form)))
@@ -101,3 +104,68 @@
     (is (empty? (:anchors prepared)))
     (is (= ::effects/invalid-site-options (get-in error [:error :type])))
     (is (= error (run (compile-model invalid false) {})))))
+
+(deftest prepared-observations-follow-the-current-inference-policy
+  (let [body '(fn []
+                (sp/task
+                 (let [x (sample (dist/flip 0.4) :id :x :init false)
+                       center (if x 1.0 0.0)]
+                   (infer/observe (dist/normal center 1.0) 0.5 :id :before)
+                   (let [v (sp/await (sp/task 0.25))]
+                     (infer/observe (dist/flip 0.7) x :id :boolean)
+                     (infer/observe (dist/normal center 1.0) v :id :after)
+                     x))))
+        ordinary (compile-model body false)
+        prepared (compile-model body true)
+        inlined (atom [])
+        inline-op sp-trace/inline-op
+        capture (fn [site payload address]
+                  (when-let [op (inline-op site payload address)]
+                    (swap! inlined conj address)
+                    op))
+        replay (fn [model opts]
+                 (let [root (sp/world)
+                       session (savepoint/open! root {:seed [13 37]})]
+                   (try
+                     (let [initial (await-op (trace/run session model (trace/policy {:init? true})
+                                                        {:anchor? trace/anchor?}))
+                           move (trace/policy {:keep? true :constraints {:x true}})
+                           candidate (await-op (trace/reexecute initial #{:x} move
+                                                                (assoc opts ::trace/inline-observations? true)))]
+                       {:result (:trace/result candidate)
+                        :weight (trace/log-weight candidate)
+                        :pending (get-in candidate [:trace/pending :savepoint/address])
+                        :restart (::trace/restart candidate)
+                        :entries (mapv #(dissoc % :savepoint) (trace/entries candidate))})
+                     (finally
+                       (await-op (savepoint/close-op session))
+                       (sp/release-world! root)
+                       (is (sp/await-complete root 15000 false))))))
+        particle-run (fn [model]
+                       (let [root (sp/world)]
+                         (try
+                           (let [m (sp/with-world root
+                                     (await-op (smc/smc model 8 {:seed [13 37]})))]
+                             {:barriers (count (:history m))
+                              :evidence (measure/log-marginal m)
+                              :particles (mapv (fn [[p weight]] [(measure/get-value p) weight])
+                                               (measure/get-particles m))})
+                           (finally
+                             (sp/release-world! root)
+                             (is (sp/await-complete root 15000 false))))))]
+    (with-redefs [sp-trace/inline-op capture]
+      (let [baseline (replay ordinary {})]
+        (is (true? (:result baseline)))
+        (is (= :x (:restart baseline)))
+        (is (= baseline (replay prepared {})))
+        (is (= [:before :after] @inlined)))
+      (reset! inlined [])
+      (let [opts {:until #(= :before (:savepoint/address %))}
+            parked (replay prepared opts)]
+        (is (= :before (:pending parked)))
+        (is (= (replay ordinary opts) parked))
+        (is (empty? @inlined)))
+      (let [baseline (particle-run ordinary)]
+        (is (= 3 (:barriers baseline)))
+        (is (= baseline (particle-run prepared)))
+        (is (empty? @inlined))))))

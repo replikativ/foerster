@@ -158,7 +158,7 @@
                                     :draw (fn [site _]
                                             (when-let [forced (find changed (:savepoint/address site))]
                                               {:value (val forced) :symmetric? true}))})
-             candidate (pcps/await (itrace/reexecute trace targets policy {}))]
+             candidate (pcps/await (itrace/reexecute trace targets policy {::itrace/inline-observations? true}))]
          (try
            (let [next-choices (when-not (:trace/error candidate) (itrace/choices candidate))
                  _ (when (and check? next-choices)

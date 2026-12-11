@@ -839,22 +839,53 @@
          w (sp/fork-world! s (:trace/world t))]
      (assoc t :trace/world w ::latent (latent-index t)))))
 
+(defn- inline-observation
+  "An ordinary Normal score can run in the replay's current world turn.
+  Other observations still reach the regular policy through a savepoint."
+  [temperature state site {:keys [dist observed? value options]} _address]
+  (when (and (= choose-site site) observed? (empty? options)
+             (empty? (get-in state [:inference :interventions]))
+             (instance? #?(:clj org.replikativ.foerster.dist.Normal :cljs dist/Normal) dist)
+             #?(:clj (and (double? value) (double? (:mu dist)) (double? (:sigma dist)))
+                :cljs (and (number? value) (number? (:mu dist)) (number? (:sigma dist)))))
+    (let [decision (choice/observed dist value temperature)
+          score (get-in decision [:note :log-prob])
+          inference (:inference state)
+          barrier (inc (or (:barriers inference) 0))
+          updated (-> inference
+                      (assoc :barriers barrier)
+                      (update :log-weight (fnil + 0.0) score))]
+      (-> decision
+          (assoc-in [:note :barrier] barrier)
+          (assoc :state (assoc state :inference updated))))))
+
+(defn- inline-observation-policy [move {:keys [until] :as opts}]
+  (let [{:keys [interventions noise simulate-observed? temperature]} (policy-options move)]
+    (when (and (contains? (meta move) ::options)
+               (nil? until)
+               (or (identical? (:anchor? opts) anchor?)
+                   (identical? (:anchor? opts) canonical-anchor?))
+               (empty? interventions) (nil? noise) (not simulate-observed?)
+               (or (nil? temperature) (number? temperature)))
+      (partial inline-observation temperature))))
+
 (defn- replay-move
   "Rewrite `targets` by replaying from the latest anchor at or before the
   earliest of them. ::restart is the replayed address."
   [t targets move opts]
   (pcps/async
    (let [from (replay-origin t targets)
-         canonical (canonical? t)]
+         anchor (or (:anchor? opts) (if (canonical? t) canonical-anchor? anchor?))
+         run-opts (assoc (replay-opts opts) :anchor? anchor)
+         inline (when (::inline-observations? opts)
+                  (inline-observation-policy move run-opts))]
      (when-not from
        (throw (ex-info "No replay anchor precedes the requested sites"
                        {:type ::no-replay-origin :targets (vec targets)})))
      (assoc (with-latent
               (pcps/await (stopping-replay
                            (trace/replay t from (controlling move t)
-                                         (assoc (replay-opts opts)
-                                                :anchor? (or (:anchor? opts)
-                                                             (if canonical canonical-anchor? anchor?)))))))
+                                         (cond-> run-opts inline (assoc :inline inline))))))
             ::restart from))))
 
 ;; -----------------------------------------------------------------------------
@@ -1071,7 +1102,8 @@
                              (some? temperature) (assoc :temperature temperature)))
               proposed (pcps/await
                         (reexecute t targets move
-                                   (cond-> (select-keys opts [:until :anchor? ::replay? ::rebuild-every])
+                                   (cond-> (assoc (select-keys opts [:until :anchor? ::replay? ::rebuild-every])
+                                                  ::inline-observations? true)
                                      (sp/seed (:trace/world t))
                                      (assoc :seed (sp/derive-seed (sp/seed (:trace/world t)) ::move iteration)))))]
           (try

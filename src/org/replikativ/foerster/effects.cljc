@@ -7,9 +7,11 @@
   A choose site is a savepoint when its world handles `:inference/choose`
   (inference: `foerster.inference.smc`, `foerster.runtime.trace`); otherwise it is forward
   simulation. Inside a tracked region (`foerster.tracked`) a site is
-  recorded instead of published."
+  recorded directly. A prepared observation can also be recorded directly
+  when the replay's handler admits it."
   (:require [org.replikativ.spindel.core :as spindel]
             [org.replikativ.spindel.savepoint :as sp]
+            [org.replikativ.spindel.trace :as trace]
             [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.foerster.dist :as dist])
   ;; the task macro knows sample/observe/factor only once this namespace has
@@ -107,9 +109,11 @@
       :tracked (do (when (:stream options) (throw (tracked/barrier-ex address)))
                    (tracked/tracked-op ctx :inference/choose address payload
                                        #(tracked/forward-choose w source options address)))
-      (if (sp/handled? w :inference/choose)
-        (sp/publish-op :inference/choose payload address)
-        (forward-choose source options address)))))
+      (or (when (get-in ctx [:prepared ::inline-observation?])
+            (trace/inline-op :inference/choose payload address))
+          (if (sp/handled? w :inference/choose)
+            (sp/publish-op :inference/choose payload address)
+            (forward-choose source options address))))))
 
 ;; =============================================================================
 ;; Deterministic sites
@@ -215,7 +219,7 @@
 (def ^:no-doc choice-required-args {'choose 1 'sample 1 'observe 2})
 
 (defn ^:no-doc prepare-choice
-  "Precompute value offsets when every option key is a known literal."
+  "Precompute value offsets and flag observations that can be offered inline."
   [{:keys [effect form]}]
   (when-let [option-start (get choice-required-args (symbol (name effect)))]
     (let [args (rest form)
@@ -224,7 +228,9 @@
       (when (and (<= option-start (count args))
                  (even? (count options))
                  (every? site-options keys))
-        {::option-offsets (zipmap keys (range (inc option-start) (count args) 2))}))))
+        (cond-> {::option-offsets (zipmap keys (range (inc option-start) (count args) 2))}
+          (and (= "observe" (name effect)) (every? #{:id} keys))
+          (assoc ::inline-observation? true))))))
 
 (defn- choice-handler [effect]
   (let [observe? (= 'observe effect)
