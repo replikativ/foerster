@@ -131,6 +131,9 @@ Call `org.replikativ.foerster.terminal-compiler/install!` before compiling an
 compiler checks the model's terminal region and its runtime inputs. Mixed
 models can keep an async prefix in the world and replay an eligible suffix
 locally. Unsupported calls and data use ordinary world replay.
+The detached region also requires an isolated task turn. With
+`:world-policy :fork`, another live run in the caller's world can cause the
+compiler to use ordinary replay.
 
 The recursive study compares ordinary, world-backed, detached, and selective
 replay, including a model with helpers in another namespace. It verifies

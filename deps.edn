@@ -105,7 +105,7 @@
   :effect-compiler {:extra-paths ["experiments"]
                     :extra-deps {org.replikativ/beichte {:mvn/version "0.2.10"}}
                     :override-deps {org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel.git"
-                                                            :git/sha "cf9ecc75c32a06fbd855fd3d4bb9bd1df014b127"}
+                                                            :git/sha "5dbd47928fa24fccd5248f165a3d1c474677322e"}
                                     org.replikativ/partial-cps {:git/url "https://github.com/replikativ/partial-cps.git"
                                                                :git/sha "a37de6a8999f18a199a1bc907d43c14e8de96c18"}}}
 
