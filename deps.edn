@@ -101,11 +101,13 @@
   :incremental {:extra-paths ["experiments"]
                 :main-opts ["-m" "org.replikativ.foerster.incremental-baseline"]}
 
-  ;; Develop the experimental effect compiler against its Spindel checkout.
+  ;; The experimental JVM compiler uses the prepared-effect Spindel branch.
   :effect-compiler {:extra-paths ["experiments"]
                     :extra-deps {org.replikativ/beichte {:mvn/version "0.2.10"}}
-                    :override-deps {org.replikativ/spindel {:local/root "../spindel-effect-compiler"}
-                                    org.replikativ/partial-cps {:local/root "../partial-cps-region-compiler"}}}
+                    :override-deps {org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel.git"
+                                                            :git/sha "cf9ecc75c32a06fbd855fd3d4bb9bd1df014b127"}
+                                    org.replikativ/partial-cps {:git/url "https://github.com/replikativ/partial-cps.git"
+                                                               :git/sha "a37de6a8999f18a199a1bc907d43c14e8de96c18"}}}
 
   ;; Shared fixtures and receipts for the matched Gen changepoint benchmark.
   :changepoint-bench {:extra-deps {org.clojure/data.json {:mvn/version "2.5.1"}}}
