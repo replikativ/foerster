@@ -10,6 +10,7 @@
             [org.replikativ.foerster.runtime.trace :as trace]
             [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.spindel.core :as sp]
+            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.savepoint :as savepoint]
             [org.replikativ.spindel.trace :as sp-trace]))
 
@@ -27,7 +28,10 @@
 
 (defn- compile-model [form prepared?]
   (binding [*ns* (the-ns 'org.replikativ.foerster.choice-compiler-test)]
-    (compiler/install! (if prepared? effects/prepare-choice (constantly nil)))
+    (compiler/install! (case prepared?
+                         :region compiler/prepare-region
+                         true effects/prepare-choice
+                         (constantly nil)))
     (try
       (eval form)
       (finally (compiler/install! (constantly nil))))))
@@ -117,6 +121,7 @@
                      x))))
         ordinary (compile-model body false)
         prepared (compile-model body true)
+        region (compile-model body :region)
         inlined (atom [])
         inline-op sp-trace/inline-op
         capture (fn [site payload address]
@@ -168,4 +173,64 @@
       (let [baseline (particle-run ordinary)]
         (is (= 3 (:barriers baseline)))
         (is (= baseline (particle-run prepared)))
+        (is (= baseline (particle-run region)))
         (is (empty? @inlined))))))
+
+(deftest native-loop-shares-addresses-and-resumes-after-a-refused-offer
+  (let [body '(fn [prefix calls]
+                (sp/task
+                 (let [scale (sp/await (sp/task (swap! prefix inc)
+                                                (double (reduce + (range 50000)))))
+                       x (sample (dist/flip 0.4) :id :x :init false)
+                       apply-score (dist/normal (if x 1.0 0.0) 1.0)]
+                   (sp/with-path [:score]
+                     (loop [i 0]
+                       (if (< i 5)
+                         (do (infer/observe (if (= i 2) (dist/flip 0.7) apply-score)
+                                            (do (swap! calls conj i)
+                                                (if (= i 2) x (/ (double i) scale)))
+                                            :id false)
+                             (recur (inc i)))
+                         x))))))
+        offered (atom [])
+        offer engine/offer-custom-effect!
+        trial (fn [strategy stop?]
+                (let [model (compile-model body strategy)
+                      root (sp/world)
+                      session (savepoint/open! root {:seed [13 37]})
+                      prefix (atom 0)
+                      calls (atom [])]
+                  (try
+                    (let [initial (await-op (trace/run session #(model prefix calls)
+                                                       (trace/policy {:init? true})
+                                                       {:anchor? trace/anchor?}))
+                          _ (reset! calls [])
+                          report (trace/policy {:keep? true :constraints {:x true}})
+                          opts (cond-> {::trace/inline-observations? true}
+                                 stop? (assoc :until (fn [_] (= 1 (count @calls)))))
+                          result (await-op (trace/reexecute initial #{:x} report opts))]
+                      {:prefix @prefix
+                       :calls @calls :result (:trace/result result)
+                       :pending (boolean (:trace/pending result))
+                       :error (:trace/error result) :weight (trace/log-weight result)
+                       :entries (mapv #(dissoc % :savepoint) (trace/entries result))})
+                    (finally
+                      (await-op (savepoint/close-op session))
+                      (sp/release-world! root)
+                      (is (sp/await-complete root 15000 false))))))]
+    (with-redefs [engine/offer-custom-effect! (fn [effect args site prepared]
+                                                (let [ok (offer effect args site prepared)]
+                                                  (swap! offered conj (boolean ok))
+                                                  ok))]
+      (let [ordinary (trial true false)]
+        (is (nil? (:error ordinary)))
+        (is (= 1 (:prefix ordinary)))
+        (is (= [0 1 2 3 4] (:calls ordinary)))
+        (is (= ordinary (trial :region false)))
+        (is (= [true true false true true] (vec (drop 5 @offered)))))
+      (reset! offered [])
+      (let [frontier (trial true true)]
+        (is (:pending frontier))
+        (is (= [0] (:calls frontier)))
+        (is (= frontier (trial :region true)))
+        (is (not-any? true? @offered))))))

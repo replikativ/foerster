@@ -241,6 +241,15 @@
                       (site-options! (nthnext args option-start)))]
         (choose-op (first args) (cond-> options observe? (assoc :observe (second args))) ctx)))))
 
+(defn- offer-observation [args ctx]
+  (let [world (spindel/current-world)]
+    (when-not (= :tracked (tracked/site-mode world ctx))
+      (let [id-offset (get-in ctx [:prepared ::option-offsets :id])
+            address (sp/address (when id-offset (nth args id-offset)) ctx)
+            payload {:dist (nth args 0) :observed? true :value (nth args 1)
+                     :options {} :site (:site ctx)}]
+        (trace/inline-op :inference/choose payload address)))))
+
 (def handlers
   "The spindel effect handlers `(fn [args ctx] op)` of the probabilistic effects,
   by name; a namespace that re-exports an effect registers its own symbol
@@ -260,7 +269,7 @@
   ([] (register-probabilistic-effects! "org.replikativ.foerster.effects"))
   ([ns-name]
    (doseq [[n h] handlers]
-     (spindel/register-effect! (symbol ns-name (name n)) h))))
+     (spindel/register-effect! (symbol ns-name (name n)) h (when (= 'observe n) offer-observation)))))
 
 ;; Auto-register on namespace load
 (register-probabilistic-effects!)
