@@ -108,6 +108,10 @@
   (beichte/extend-registry
    (beichte/default-registry)
    {#'dist/normal :pure #'dist/flip :pure #'dist/bernoulli :pure #'dist/discrete :pure
+    ;; Class loading depends on the world turn's thread context and can run an initializer.
+    ["clojure.lang.RT" 'classForName] :io
+    ["clojure.lang.RT" 'classForNameNonLoading] :io
+    ["java.lang.Class" 'forName] :io
     ;; The normalized iteration uses these on chunks generated from the
     ;; region's checked inputs. No custom or lazy captured sequence is admitted.
     #'chunked-seq? :pure #'chunk-first :pure #'chunk-rest :pure}))
@@ -210,21 +214,29 @@
 (defn- vector-node [items]
   {:op :vector :items (vec items) :children [:items]})
 
-(defn- repeatable-region? [nodes]
-  ;; Scalar equality can substitute for an allocation only when the region
-  ;; cannot inspect its identity. Formatting can read locale or print state.
-  (not-any? (fn [{:keys [var class method]}]
-              (or (#{#'identical? #'format #'pr-str #'prn-str #'print-str #'with-out-str} var)
-                  (some-> var meta :dynamic)
-                  (and (= class clojure.lang.Util) (= method 'identical))
-                  (and (= class String) (#{'format 'toLowerCase 'toUpperCase} method))))
-            nodes))
+(def ^:private repeatable-reads
+  #{#'seq #'first #'next #'range #'chunked-seq? #'chunk-first #'chunk-rest
+    #'dist/normal #'dist/flip #'dist/bernoulli #'dist/discrete})
+
+(defn- repeatable-node? [{:keys [op class method var val] :as node}]
+  ;; Memoizing a helper needs value determinism as well as Beichte purity.
+  ;; Check its own body and decline indirect calls and calls to other helpers.
+  (case op
+    (:invoke :prim-invoke) (let [v (invocation-var node)]
+                             (or (= :observe (effect-kind v)) (contains? repeatable-reads v)))
+    :var (or (= :observe (effect-kind var)) (contains? repeatable-reads var))
+    :static-call (or (contains? #{clojure.lang.Numbers Math StrictMath} class)
+                     (and (= clojure.lang.RT class) (contains? '#{nth count intCast longCast doubleCast} method)))
+    :instance-call (and (= clojure.lang.Indexed class) (= 'nth method))
+    :const (region/inert? val)
+    (contains? #{:binding :local :let :loop :recur :if :do :vector} op)))
 
 (defn- observation-call [method]
   (when (::fused-task method)
     (let [nodes (ast/nodes (:body method))
           effects (into #{} (keep #(effect-kind (invocation-var %))) nodes)]
       (when (and (= #{:observe} effects)
+                 (every? repeatable-node? nodes)
                  (not-any? #(and (= :recur (:op %)) (= (:loop-id method) (:loop-id %))) nodes))
         (let [args (mapv :name (:params method))
               bound (into (set args) (keep #(when (= :binding (:op %)) (:name %))) nodes)
@@ -300,7 +312,7 @@
                (every? #(or (structural-ops (:op %)) (runtime-calls (:op %))) nodes)
                (= {:effect :pure :flags #{::choice}}
                   (effects-analysis/infer-descriptor analysis tree)))
-      (let [calls (when (and *reuse-subcalls* (repeatable-region? nodes))
+      (let [calls (when *reuse-subcalls*
                     (into {} (keep (fn [node]
                                      (when-let [call (observation-call node)]
                                        [(::fused-task node) call])))

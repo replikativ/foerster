@@ -127,7 +127,8 @@ sweep and a longer run at eight observations.
 
 The JVM experiment is available in this checkout with `:effect-compiler`.
 Call `org.replikativ.foerster.terminal-compiler/install!` before compiling an
-`analysis/model`. Use the usual single-site or involutive MH kernel. The
+`analysis/model`. The involutive MH kernel can use detached replay, and
+single-site MH can use prepared observations during world replay. The
 compiler checks the model's terminal region and its runtime inputs. Mixed
 models can keep an async prefix in the world and replay an eligible suffix
 locally. Unsupported calls and data use ordinary world replay.

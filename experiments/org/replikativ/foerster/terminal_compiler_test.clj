@@ -366,6 +366,63 @@
                (is (= (if open? 2 1) (count (::region/calls next))))
                (recur next (inc i))))))))))
 
+(deftest contextual-and-identity-sensitive-observers-are-not-memoized
+  (let [source (fn [data]
+                 `(analysis/model []
+                                  (let [x# (sample (dist/flip 0.5) :id :x :init false)]
+                                    (letfn [(score# [] (sp/task
+                                                        (observe (dist/normal 0.0 1.0) ~data :id :reading)))]
+                                      (sp/await (score#))
+                                      x#))))
+        contextual (compile-model (source '(if (isa? ::child ::parent) 2.0 0.0)) true)
+        identity-sensitive (compile-model (source '(double (hash (to-array [3])))) true)]
+    (in-session
+     (fn [_ s]
+       (let [old (initial s contextual)]
+         (is (region/terminal? old))
+         (derive ::child ::parent)
+         (try
+           (let [fast (replay old :x {:x true} {})
+                 full (replay old :x {:x true} {::trace/regions? false})]
+             (is (some? (region/pending-seed fast)))
+             (is (zero? (region/reused-observations fast)))
+             (is (= 2.0 (get-in fast [:trace/entries :reading :value])))
+             (is (= (pointwise full) (pointwise fast))))
+           (finally (underive ::child ::parent))))))
+    (in-session
+     (fn [_ s]
+       (let [old (initial s identity-sensitive)
+             fast (replay old :x {:x true} {})]
+         (is (region/terminal? old))
+         (is (empty? (::region/calls old)))
+         (is (zero? (region/reused-observations fast))))))))
+
+(deftest class-loading-stays-in-the-task
+  (let [model (compile-model '(analysis/model []
+                                              (let [x (sample (dist/flip 0.5) :id :x :init false)]
+                                                (when x (clojure.lang.RT/classForName "java.lang.String"))
+                                                x))
+                             true)]
+    (in-session
+     (fn [_ s]
+       (let [old (initial s model)
+             proposed (replay old :x {:x true} {})]
+         (is (not (region/terminal? old)))
+         (is (nil? (region/pending-seed proposed)))
+         (is (true? (:trace/result proposed))))))))
+
+(deftest a-replaced-score-runs-in-the-world
+  (let [model (compile-model observation-calls-source true)
+        logpdf dist/logpdf]
+    (in-session
+     (fn [_ s]
+       (let [old (initial s model)]
+         (with-redefs [dist/logpdf (fn [law value] (+ (logpdf law value) 2.0))]
+           (let [proposed (replay old :open {:open true} {})
+                 full (replay old :open {:open true} {::trace/regions? false})]
+             (is (nil? (region/pending-seed proposed)))
+             (is (= (pointwise full) (pointwise proposed))))))))))
+
 (deftest inconclusive-analysis-and-unsupported-values-use-ordinary-tasks
   (let [source '(analysis/model [id]
                                 (let [v (sample (dist/flip 0.4) :id id)]

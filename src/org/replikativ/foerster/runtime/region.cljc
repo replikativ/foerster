@@ -185,6 +185,9 @@
 (defn- reusable-input? [x]
   (or (scalar? x) (inert-vector? x) (supported-law? x)))
 
+(defn- memo-value? [value]
+  (or (inert? value) (supported-law? value)))
+
 (defn- argument-key [args]
   ;; Compare vectors and laws by identity on a hit without hashing their contents.
   (let [n (count args)]
@@ -226,9 +229,14 @@
              {:joint 0.0 :choices {} :latents []}
              order)}))
 
+(def ^:private library-draw dist/draw)
+(def ^:private library-logpdf dist/logpdf)
+
 (defn- evaluate [{:keys [trace weight barriers summary] initial-sequence :seq} {:keys [address build ready? path reuse?]}
                  options {:trace/keys [entries order] previous-calls ::calls} seed]
-  (when (and (some? seed) (ready?))
+  ;; Replaced scoring and sampling functions must run in the ordinary task.
+  (when (and (some? seed) (ready?)
+             (identical? library-draw dist/draw) (identical? library-logpdf dist/logpdf))
     (let [old entries
           old-order order
           calls (when reuse? (volatile! (transient {})))
@@ -318,7 +326,8 @@
                        ;; Offsets point into this run's order, so a cache entry
                        ;; does not retain the previous accepted trace.
                        (when (and (< start end) (= (- end start) (- @barrier barrier-start))
-                                  (inert? result))
+                                  (inert? result)
+                                  (or hit? (and (every? memo-value? args) (every? memo-value? captures))))
                          (vswap! calls assoc! key {:start start :end end :args args
                                                    :captures captures :result result}))
                        result)
