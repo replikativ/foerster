@@ -122,6 +122,15 @@
        (or (>= ratio 0.0)
            (< (Math/log (uniform!)) ratio))))
 
+(defn- proposal-input [trace spec choices]
+  ;; The proposal summary shares its choice map while entries and order
+  ;; are unchanged. A different kernel may have installed a new summary.
+  (let [cached (::proposal-state trace)]
+    (if (and (identical? spec (:spec cached))
+             (identical? choices (:choices cached)))
+      cached
+      {:spec spec :choices choices :view ((:init spec) choices)})))
+
 (defn step
   "One involutive MH move on `trace`.
 
@@ -136,20 +145,29 @@
     :check?     apply the involution to the new state as well and require it
                 to give back the old one (Gen's `check=true`); a debugging
                 aid that costs one more involution per move
+    :proposal-state
+                optional immutable view for `:propose` and `:log-q`. Pure `:init`
+                takes choices. Pure `:update` takes the old view, new choices and
+                `{:added {address value}, :removed #{address}, :changed {address value}}`.
+                The acceptance decision also settles the view. `:involution`
+                continues to take choices.
 
   `choices` is `foerster.runtime.trace/choices` of the trace ({address value}).
   Resolves {:trace t :accepted? b :log-ratio r}; the loser's worlds are
   given back."
-  [trace {:keys [propose log-q involution check?]}]
+  [trace {:keys [propose log-q involution check? proposal-state]}]
   (pcps/async
    (let [region? (region/terminal? trace)
          trace (itrace/with-proposal-summary (cond-> trace region? region/next-attempt))
          x (itrace/choices trace)
+         spec proposal-state
+         current (when spec (proposal-input trace spec x))
+         trace (cond-> trace current (assoc ::proposal-state current))
          world (:trace/world trace)
          move (if region? (region/attempt trace)
                   (get-in (spindel/update-in-world! world [:inference ::moves] (fnil inc 0)) [:inference ::moves]))
          seed (if region? (region/state-seed trace) (savepoint/seed world))
-         {u :aux lq-fwd :log-q} (random/with-stream* seed [::aux move] #(propose x))
+         {u :aux lq-fwd :log-q} (random/with-stream* seed [::aux move] #(propose (if current (:view current) x)))
          {x' :choices u' :aux lj :log-jacobian removed :removed}
          (transport/require-jacobian! (involution x u) "An involution")
          changed (into {} (remove (fn [[a v]] (and (contains? x a) (= v (get x a))))) x')
@@ -170,18 +188,22 @@
            (let [next-choices (when-not (:trace/error candidate) (itrace/choices candidate))
                  _ (when (and check? next-choices)
                      (check-involution! involution x u next-choices u'))
+                 next-view (when (and current next-choices)
+                             ((:update spec) (:view current) next-choices (itrace/choice-edits x next-choices)))
                  ratio (if (:trace/error candidate)
                          ##-Inf
                          (log-acceptance-ratio (itrace/log-joint trace) (itrace/log-joint candidate)
                                                (replay-terms trace candidate (set removed))
-                                               (log-q next-choices u') lq-fwd lj))
+                                               (log-q (if current next-view next-choices) u') lq-fwd lj))
                  accepted? (accept? ratio #(if-let [seed (region/pending-seed candidate)]
                                              (random/with-stream* seed ::accept random/uniform01)
                                              (random/in-world-stream (:trace/world candidate) ::accept random/uniform01)))
                  settled (if accepted?
                            (let [candidate (region/accept! candidate)]
                              (itrace/release-against! trace candidate)
-                             candidate)
+                             (if current
+                               (assoc candidate ::proposal-state {:spec spec :choices next-choices :view next-view})
+                               (dissoc candidate ::proposal-state)))
                            (do (itrace/release-against! candidate trace) trace))]
              {:trace settled :accepted? accepted? :log-ratio ratio})
            (catch #?(:clj Throwable :cljs :default) error
