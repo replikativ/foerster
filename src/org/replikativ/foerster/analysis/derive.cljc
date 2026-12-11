@@ -124,7 +124,7 @@
   of the sites of its `group` that run after it, each scored in a fork of
   `s` under `policy`. A fork ends at the first site outside the group (or
   the result), or as soon as its weight is impossible."
-  [s values group policy session]
+  [s values group policy session fork!]
   (fn [resolve reject]
     (let [address (:savepoint/address s)
           k (count values)
@@ -174,7 +174,7 @@
                    ;; cancelled) stops the enumeration
                    sp/abandoned-site (fn [e] (when (lt/released-end? e) (fail! (:savepoint/payload e))))})]
       (dotimes [i k]
-        ((async/now sp/fork! s {:handlers (table i)})
+        ((async/now fork! s {:handlers (table i)})
          (fn [child]
            (try
              (spindel/update-in-world! (:savepoint/world child) [:inference :log-weight] (constantly 0.0))
@@ -210,23 +210,24 @@
   from the world's stream for `s`, with log-proposal Δ_k − log Σ exp Δ, so
   deciding it adds log Σ_k exp Δ_k minus what the group's sites will add
   after it. A site that is impossible for every value gets weight −∞."
-  [s entry policy session]
-  (fn [resolve reject]
-    (let [address (:savepoint/address s)
-          values (vec (dist/support (:dist (:savepoint/payload s))))
-          opts (itrace/policy-options policy)]
-      ((scores s values (:group entry) policy session)
-       (fn [deltas]
-         (try
-           (let [total (weights/log-sum-exp deltas)
-                 [i lq] (if (= ##-Inf total)
-                          [0 ##Inf]
-                          (let [i (random/in-world-stream (:savepoint/world s) address
-                                                          #(weights/sample-categorical (weights/normalize-log-weights deltas)))]
-                            [i (- (nth deltas i) total)]))
-                 v (nth values i)]
-             (resolve (itrace/policy (assoc opts :draw (fn [x _]
-                                                         (when (= address (:savepoint/address x))
-                                                           {:value v :log-proposal lq}))))))
-           (catch #?(:clj Throwable :cljs :default) e (reject e))))
-       reject))))
+  ([s entry policy session] (enumerate-site s entry policy session sp/fork!))
+  ([s entry policy session fork!]
+   (fn [resolve reject]
+     (let [address (:savepoint/address s)
+           values (vec (dist/support (:dist (:savepoint/payload s))))
+           opts (itrace/policy-options policy)]
+       ((scores s values (:group entry) policy session fork!)
+        (fn [deltas]
+          (try
+            (let [total (weights/log-sum-exp deltas)
+                  [i lq] (if (= ##-Inf total)
+                           [0 ##Inf]
+                           (let [i (random/in-world-stream (:savepoint/world s) address
+                                                           #(weights/sample-categorical (weights/normalize-log-weights deltas)))]
+                             [i (- (nth deltas i) total)]))
+                  v (nth values i)]
+              (resolve (itrace/policy (assoc opts :draw (fn [x _]
+                                                          (when (= address (:savepoint/address x))
+                                                            {:value v :log-proposal lq}))))))
+            (catch #?(:clj Throwable :cljs :default) e (reject e))))
+        reject)))))

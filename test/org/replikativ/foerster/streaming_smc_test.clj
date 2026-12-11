@@ -227,3 +227,37 @@
     (is (= #{[:x 3] [:y 3] [:x 4]} (set (keys (m/get-trace (ffirst (m/get-particles (:measure copy'))))))))
     ((:close copy'))
     ((:close step'))))
+
+(deftest closing-a-fork-joins-its-in-flight-push
+  (doseq [threshold [0.0 ##Inf]]
+    (let [root (spindel/world)
+          started (promise)
+          cancelled (promise)
+          outcome (promise)
+          model (fn []
+                  (task
+                   (let [y (sample (dist/normal 0.0 1.0) :id :y :stream true)]
+                     (when (neg? y)
+                       (spindel/await-op
+                        (fn [resolve _]
+                          (spindel/on-cancel! (fn [] (deliver cancelled true) (resolve nil)))
+                          (deliver started true))))
+                     y)))]
+      (try
+        (let [original (await-cps (smc/stream model 1 {:root root :seed 17 :resample-threshold threshold}))
+              child (await-cps ((:fork original)))]
+          (try
+            ((async/op-of ((:push child) -1.0)) #(deliver outcome [:ok %]) #(deliver outcome [:error %]))
+            (is (= true (deref started 5000 ::timeout)))
+            (await-cps (:close-operation child))
+            (is (realized? cancelled))
+            (is (= :error (first (deref outcome 5000 [:timeout]))))
+            (let [{:keys [done? measure]} (await-cps ((:push original) 0.5))]
+              (is done?)
+              (is (= 0.5 (m/get-value (first (m/get-contexts measure))))))
+            (finally
+              (await-cps (:close-operation child))
+              (await-cps (:close-operation original)))))
+        (finally
+          (spindel/release-world! root)
+          (is (spindel/await-complete root 15000 false)))))))

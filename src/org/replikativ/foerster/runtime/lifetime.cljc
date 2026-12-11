@@ -24,7 +24,12 @@
             [org.replikativ.spindel.host :as hs]
             [org.replikativ.spindel.savepoint :as sp]))
 
-(defn create [] (atom {:state :running :roots [] :prune 8 :admitting 0}))
+(defn create
+  "Create a lifetime. `release!` requests release of an admitted world when
+  its owner has additional bookkeeping. Completion still joins the world."
+  ([] (create nil))
+  ([release!]
+   (atom {:state :running :roots [] :prune 8 :admitting 0 :release! release!})))
 
 (defn of
   "The lifetime `opts` name, or nil."
@@ -76,6 +81,7 @@
   ;; Cancellation owns the roots it found, including any whose release was
   ;; requested earlier. W2 acknowledges all their runs and owned descendants.
   (let [worlds (into [] (keep hs/deref-weak) refs)
+        release! (or (:release! @l) spindel/release-world!)
         remaining (atom (count worlds))
         error (atom nil)
         done! (fn []
@@ -92,7 +98,7 @@
       (doseq [w worlds]
         (let [ended! #(when (zero? (swap! remaining dec)) (done!))]
           (try
-            (spindel/release-world! w)
+            (release! w)
             (spindel/on-complete w ended!)
             (catch #?(:clj Throwable :cljs :default) e
               (compare-and-set! error nil e)
@@ -139,7 +145,7 @@
                                   (assoc s :roots roots :prune (max 8 (* 2 (count roots)))))
                                 (assoc s :roots roots))))))]
       (when (= :cancelled (:state before))
-        (when (:releasing? before) (spindel/release-world! w))
+        (when (:releasing? before) ((or (:release! before) spindel/release-world!) w))
         (throw (cancelled-ex)))))
   w)
 
