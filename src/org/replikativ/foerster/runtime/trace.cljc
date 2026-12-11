@@ -661,6 +661,23 @@
                        [address (:value entry)]))))
         order))
 
+(def ^:private absent-choice #?(:clj (Object.) :cljs (js-obj)))
+
+(defn ^:no-doc choice-edits
+  "Edits between two trace choice maps. An equal but separately produced value
+  may be reported as changed. Retained values keep their identity in replay."
+  [before after]
+  (let [removed (reduce-kv (fn [acc address _]
+                             (if (contains? after address) acc (conj acc address)))
+                           #{} before)]
+    (reduce-kv (fn [edits address value]
+                 (let [old (get before address absent-choice)]
+                   (cond
+                     (identical? absent-choice old) (assoc-in edits [:added address] value)
+                     #?(:clj (identical? old value) :cljs (js/Object.is old value)) edits
+                     :else (assoc-in edits [:changed address] value))))
+               {:added {} :removed removed :changed {}} after)))
+
 (defn log-joint
   "log p(choices, observations) of `trace`: the sum of every entry's
   :log-prob."

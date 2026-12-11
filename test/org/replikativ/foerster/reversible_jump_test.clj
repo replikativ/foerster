@@ -109,3 +109,41 @@
           (is (< (Math/abs (- (/ (count born) 8000.0) 0.5)) 0.04) (str "P(k = 1) " (/ (count born) 8000.0)))
           (is (< (Math/abs (- p-nil 0.8)) 0.04) (str "P(c = nil | k = 1) " p-nil))))
       (finally (spindel/release-world! root)))))
+
+(deftest proposal-view-follows-accepted-choice-edits
+  (let [root (spindel/world)
+        initialized (atom 0)
+        proposed (atom [])
+        edits (atom [])
+        state {:init (fn [choices] (swap! initialized inc) choices)
+               :update (fn [before after {:keys [added removed changed] :as edit}]
+                         (swap! edits conj edit)
+                         (let [next (into (into (apply dissoc before removed) added) changed)]
+                           (is (= after next))
+                           next))}
+        move (assoc birth-death :proposal-state state
+                    :propose (fn [view] (swap! proposed conj view) {:aux nil :log-q 0.0})
+                    :log-q (fn [_ _] 0.0))
+        plain (assoc birth-death :propose (constantly {:aux nil :log-q 0.0}) :log-q (fn [_ _] 0.0))
+        step (fn [t move accept?]
+               (with-redefs [involutive/accept? (fn [_ _] accept?)]
+                 (:trace (await* (involutive/step t move)))))]
+    (try
+      (spindel/with-world root
+        (let [t0 (:trace (await* (gfi/generate nil-model {:k 0})))
+              rejected (step t0 move false)
+              accepted (step rejected move true)
+              removed (step accepted move true)]
+          (is (= 1 @initialized))
+          (is (= [{:k 0} {:k 0} {:k 1 :c nil}] @proposed))
+          (is (= [{:added {:c nil} :changed {:k 1} :removed #{}}
+                  {:added {:c nil} :changed {:k 1} :removed #{}}
+                  {:added {} :changed {:k 0} :removed #{:c}}] @edits))
+          (is (= {:k 0} (itrace/choices removed)))
+          (let [other (step removed plain true)
+                next (step other move true)]
+            (is (= {:k 1 :c nil} (peek @proposed)))
+            (is (= {:k 0} (itrace/choices next)))
+            (is (= 2 @initialized))
+            (await* (gfi/close! next)))))
+      (finally (spindel/release-world! root)))))

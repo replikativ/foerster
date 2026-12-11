@@ -119,6 +119,19 @@
        (or (>= ratio 0.0)
            (< (Math/log (uniform!)) ratio))))
 
+(defn- cached-view [trace spec choices view]
+  {:spec spec :choices choices :view view
+   :entries (:trace/entries trace) :order (:trace/order trace)})
+
+(defn- proposal-input [trace spec]
+  (let [cached (::proposal-state trace)]
+    (if (and (identical? spec (:spec cached))
+             (identical? (:trace/entries trace) (:entries cached))
+             (identical? (:trace/order trace) (:order cached)))
+      cached
+      (let [choices (itrace/choices trace)]
+        (cached-view trace spec choices ((:init spec) choices))))))
+
 (defn step
   "One involutive MH move on `trace`.
 
@@ -133,16 +146,25 @@
     :check?     apply the involution to the new state as well and require it
                 to give back the old one (Gen's `check=true`); a debugging
                 aid that costs one more involution per move
+    :proposal-state
+                optional immutable view for `:propose` and `:log-q`. Pure `:init`
+                takes choices. Pure `:update` takes the old view, new choices and
+                `{:added {address value}, :removed #{address}, :changed {address value}}`.
+                The acceptance decision also settles the view. `:involution`
+                continues to take choices.
 
   `choices` is `foerster.runtime.trace/choices` of the trace ({address value}).
   Resolves {:trace t :accepted? b :log-ratio r}; the loser's worlds are
   given back."
-  [trace {:keys [propose log-q involution check?]}]
+  [trace {:keys [propose log-q involution check? proposal-state]}]
   (pcps/async
-   (let [x (itrace/choices trace)
+   (let [spec proposal-state
+         current (when spec (proposal-input trace spec))
+         x (if current (:choices current) (itrace/choices trace))
+         trace (cond-> trace current (assoc ::proposal-state current))
          world (:trace/world trace)
          move (get-in (spindel/update-in-world! world [:inference ::moves] (fnil inc 0)) [:inference ::moves])
-         {u :aux lq-fwd :log-q} (random/in-world-stream world [::aux move] #(propose x))
+         {u :aux lq-fwd :log-q} (random/in-world-stream world [::aux move] #(propose (if current (:view current) x)))
          {x' :choices u' :aux lj :log-jacobian removed :removed}
          (transport/require-jacobian! (involution x u) "An involution")
          changed (into {} (remove (fn [[a v]] (and (contains? x a) (= v (get x a))))) x')
@@ -163,16 +185,21 @@
            (let [next-choices (when-not (:trace/error candidate) (itrace/choices candidate))
                  _ (when (and check? next-choices)
                      (check-involution! involution x u next-choices u'))
+                 next-view (when (and current next-choices)
+                             ((:update spec) (:view current) next-choices (itrace/choice-edits x next-choices)))
                  ratio (if (:trace/error candidate)
                          ##-Inf
                          (log-acceptance-ratio (itrace/log-joint trace) (itrace/log-joint candidate)
                                                (replay-terms trace candidate (set removed))
-                                               (log-q next-choices u') lq-fwd lj))
+                                               (log-q (if current next-view next-choices) u') lq-fwd lj))
                  accepted? (accept? ratio #(random/in-world-stream (:trace/world candidate) ::accept random/uniform01))]
              (if accepted?
                (itrace/release-against! trace candidate)
                (itrace/release-against! candidate trace))
-             {:trace (if accepted? candidate trace) :accepted? accepted? :log-ratio ratio})
+             {:trace (if accepted?
+                       (cond-> candidate current (assoc ::proposal-state (cached-view candidate spec next-choices next-view)))
+                       trace)
+              :accepted? accepted? :log-ratio ratio})
            (catch #?(:clj Throwable :cljs :default) error
              (itrace/release-against! candidate trace)
              (throw error))))))))
