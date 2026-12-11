@@ -139,7 +139,8 @@
   given back."
   [trace {:keys [propose log-q involution check?]}]
   (pcps/async
-   (let [x (itrace/choices trace)
+   (let [trace (itrace/with-proposal-summary trace)
+         x (itrace/choices trace)
          world (:trace/world trace)
          move (get-in (spindel/update-in-world! world [:inference ::moves] (fnil inc 0)) [:inference ::moves])
          {u :aux lq-fwd :log-q} (random/in-world-stream world [::aux move] #(propose x))
@@ -158,7 +159,9 @@
                                     :draw (fn [site _]
                                             (when-let [forced (find changed (:savepoint/address site))]
                                               {:value (val forced) :symmetric? true}))})
-             candidate (pcps/await (itrace/reexecute trace targets policy {::itrace/inline-observations? true}))]
+             candidate (pcps/await (itrace/reexecute trace targets policy
+                                                     {::itrace/inline-observations? true
+                                                      ::itrace/proposal-summary? true}))]
          (try
            (let [next-choices (when-not (:trace/error candidate) (itrace/choices candidate))
                  _ (when (and check? next-choices)

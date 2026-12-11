@@ -651,26 +651,57 @@
   [trace]
   (count (:addresses (latent-index trace))))
 
+(defn- proposal-summary [{order :trace/order entries :trace/entries summary ::proposal-summary}]
+  (when (and (identical? entries (:entries summary)) (identical? order (:order summary)))
+    summary))
+
+(defn ^:no-doc with-proposal-summary
+  "Collect the score, choices and latent index an MH proposal needs in trace
+  order. Reuse the summary while it still describes the same trace entries."
+  [{order :trace/order entries :trace/entries :as trace}]
+  (if (proposal-summary trace)
+    trace
+    (loop [addresses (seq order), latents (transient []), choices (transient {}), joint 0.0]
+      (if addresses
+        (let [a (first addresses)
+              {:keys [site value note]} (get entries a)
+              sample? (and (= choose-site site) (not (:observed? note)))
+              score (:log-prob note)
+              joint (if (or (= choose-site site) (= factor-site site))
+                      (when (and (some? joint) (number? score)) (+ joint score))
+                      joint)]
+          (recur (next addresses)
+                 (if (and sample? (not (:constrained? note))) (conj! latents a) latents)
+                 (if sample? (assoc! choices a value) choices)
+                 joint))
+        (let [latents (persistent! latents)]
+          (cond-> (assoc trace ::proposal-summary {:entries entries :order order
+                                                   :choices (persistent! choices) :joint joint})
+            (nil? (::latent trace))
+            (assoc ::latent {:addresses latents :position (zipmap latents (range))})))))))
+
 (defn choices
   "{address value} of the sample sites of `trace`."
-  [{order :trace/order entries :trace/entries}]
-  (into {} (keep (fn [address]
-                   (let [entry (get entries address)]
-                     (when (and (= choose-site (:site entry))
-                                (not (:observed? (:note entry))))
-                       [address (:value entry)]))))
-        order))
+  [{order :trace/order entries :trace/entries :as trace}]
+  (or (:choices (proposal-summary trace))
+      (into {} (keep (fn [address]
+                       (let [entry (get entries address)]
+                         (when (and (= choose-site (:site entry))
+                                    (not (:observed? (:note entry))))
+                           [address (:value entry)]))))
+            order)))
 
 (defn log-joint
   "log p(choices, observations) of `trace`: the sum of every entry's
   :log-prob."
-  [{order :trace/order entries :trace/entries}]
-  (reduce (fn [sum address]
-            (let [{:keys [site note]} (get entries address)]
-              (if (or (= site choose-site) (= site factor-site))
-                (+ sum (:log-prob note))
-                sum)))
-          0.0 order))
+  [{order :trace/order entries :trace/entries :as trace}]
+  (or (:joint (proposal-summary trace))
+      (reduce (fn [sum address]
+                (let [{:keys [site note]} (get entries address)]
+                  (if (or (= site choose-site) (= site factor-site))
+                    (+ sum (:log-prob note))
+                    sum)))
+              0.0 order)))
 
 (defn log-weight
   "The importance weight the world of `trace` accumulated."
@@ -878,14 +909,15 @@
          anchor (or (:anchor? opts) (if (canonical? t) canonical-anchor? anchor?))
          run-opts (assoc (replay-opts opts) :anchor? anchor)
          inline (when (::inline-observations? opts)
-                  (inline-observation-policy move run-opts))]
+                  (inline-observation-policy move run-opts))
+         finish (if (::proposal-summary? opts) with-proposal-summary with-latent)]
      (when-not from
        (throw (ex-info "No replay anchor precedes the requested sites"
                        {:type ::no-replay-origin :targets (vec targets)})))
-     (assoc (with-latent
-              (pcps/await (stopping-replay
-                           (trace/replay t from (controlling move t)
-                                         (cond-> run-opts inline (assoc :inline inline))))))
+     (assoc (finish
+             (pcps/await (stopping-replay
+                          (trace/replay t from (controlling move t)
+                                        (cond-> run-opts inline (assoc :inline inline))))))
             ::restart from))))
 
 ;; -----------------------------------------------------------------------------
