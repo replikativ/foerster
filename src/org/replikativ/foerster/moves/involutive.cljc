@@ -25,6 +25,9 @@
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.moves.transport :as transport]
             [org.replikativ.foerster.random :as random]
+            [org.replikativ.foerster.runtime.choice :as choice]
+            [org.replikativ.foerster.runtime.region :as region]
+            [org.replikativ.spindel.savepoint :as savepoint]
             [org.replikativ.spindel.core :as spindel]))
 
 (defn- scored-entry [entries address]
@@ -139,10 +142,14 @@
   given back."
   [trace {:keys [propose log-q involution check?]}]
   (pcps/async
-   (let [x (itrace/choices trace)
+   (let [region? (region/terminal? trace)
+         trace (itrace/with-proposal-summary (cond-> trace region? region/next-attempt))
+         x (itrace/choices trace)
          world (:trace/world trace)
-         move (get-in (spindel/update-in-world! world [:inference ::moves] (fnil inc 0)) [:inference ::moves])
-         {u :aux lq-fwd :log-q} (random/in-world-stream world [::aux move] #(propose x))
+         move (if region? (region/attempt trace)
+                  (get-in (spindel/update-in-world! world [:inference ::moves] (fnil inc 0)) [:inference ::moves]))
+         seed (if region? (region/state-seed trace) (savepoint/seed world))
+         {u :aux lq-fwd :log-q} (random/with-stream* seed [::aux move] #(propose x))
          {x' :choices u' :aux lj :log-jacobian removed :removed}
          (transport/require-jacobian! (involution x u) "An involution")
          changed (into {} (remove (fn [[a v]] (and (contains? x a) (= v (get x a))))) x')
@@ -154,11 +161,11 @@
                        {:type ::observed-site :addresses (vec observed)})))
      (if (empty? targets)
        {:trace trace :accepted? false :log-ratio 0.0}
-       (let [policy (itrace/policy {:keep? true
-                                    :draw (fn [site _]
-                                            (when-let [forced (find changed (:savepoint/address site))]
-                                              {:value (val forced) :symmetric? true}))})
-             candidate (pcps/await (itrace/reexecute trace targets policy {}))]
+       (let [policy (itrace/policy {:keep? true ::choice/forced changed})
+             opts (cond-> {::itrace/inline-observations? true ::itrace/proposal-summary? true}
+                    (region/authorized? trace) (assoc ::itrace/regions? true)
+                    region? (assoc :seed (savepoint/derive-seed seed ::candidate move)))
+             candidate (pcps/await (itrace/reexecute trace targets policy opts))]
          (try
            (let [next-choices (when-not (:trace/error candidate) (itrace/choices candidate))
                  _ (when (and check? next-choices)
@@ -168,11 +175,15 @@
                          (log-acceptance-ratio (itrace/log-joint trace) (itrace/log-joint candidate)
                                                (replay-terms trace candidate (set removed))
                                                (log-q next-choices u') lq-fwd lj))
-                 accepted? (accept? ratio #(random/in-world-stream (:trace/world candidate) ::accept random/uniform01))]
-             (if accepted?
-               (itrace/release-against! trace candidate)
-               (itrace/release-against! candidate trace))
-             {:trace (if accepted? candidate trace) :accepted? accepted? :log-ratio ratio})
+                 accepted? (accept? ratio #(if-let [seed (region/pending-seed candidate)]
+                                             (random/with-stream* seed ::accept random/uniform01)
+                                             (random/in-world-stream (:trace/world candidate) ::accept random/uniform01)))
+                 settled (if accepted?
+                           (let [candidate (region/accept! candidate)]
+                             (itrace/release-against! trace candidate)
+                             candidate)
+                           (do (itrace/release-against! candidate trace) trace))]
+             {:trace settled :accepted? accepted? :log-ratio ratio})
            (catch #?(:clj Throwable :cljs :default) error
              (itrace/release-against! candidate trace)
              (throw error))))))))

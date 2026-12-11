@@ -124,7 +124,7 @@
          :else eligible)))
    {:leaves [] :topology []} conditionals))
 
-(defn- split-merge [ys leaf-sd obs-sd check?]
+(defn- split-merge [ys leaf-sd obs-sd check? & [{:keys [refresh-only?]}]]
   (let [conditionals (leaf-conditionals ys leaf-sd obs-sd)
         law (fn [node] (get-in conditionals [node :law]))
         child-flag (fn [node] (when (get-in conditionals [node :can-split?]) [:split node]))
@@ -132,7 +132,7 @@
                        (if (= :split kind) [(* 2 node) (inc (* 2 node))] [node]))
         log-q (fn [{:keys [leaves topology]} [kind node values]]
                 (let [candidates (if (= :refresh kind) leaves topology)
-                      category-p (if (empty? topology) 1.0 0.5)]
+                      category-p (if (or refresh-only? (empty? topology)) 1.0 0.5)]
                   (if (some #{[kind node]} candidates)
                     (+ (Math/log (/ category-p (count candidates)))
                        (reduce + (map #(dist/logpdf (law %1) %2) (scored-nodes kind node) values)))
@@ -140,7 +140,7 @@
     {:propose (fn [choices]
                 (let [{:keys [leaves topology] :as moves} (eligible conditionals choices)
                       [kind node] (random/pick-uniformly
-                                   (if (and (seq topology) (random/below? 0.5)) topology leaves))
+                                   (if (and (not refresh-only?) (seq topology) (random/below? 0.5)) topology leaves))
                       values (mapv #(dist/draw (law %)) (scored-nodes kind node))
                       aux [kind node values]]
                   {:aux aux :log-q (log-q moves aux)}))
@@ -173,9 +173,11 @@
         opts {:samples :all :burn burn}
         kernel (case method
                  "prior" (k/single-site-mh-kernel (+ draws burn) opts)
-                 "split-merge" (let [[ys _ leaf-sd obs-sd] args]
-                                 (k/involutive-kernel (+ draws burn)
-                                                      (split-merge ys leaf-sd obs-sd check?) opts)))
+                 ("split-merge" "refresh") (let [[ys _ leaf-sd obs-sd] args]
+                                             (k/involutive-kernel (+ draws burn)
+                                                                  (split-merge ys leaf-sd obs-sd check?
+                                                                               {:refresh-only? (= "refresh" method)})
+                                                                  opts)))
         start (System/nanoTime)
         chains
         (mapv (fn [seed]
