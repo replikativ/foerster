@@ -41,7 +41,8 @@
   (:require [clojure.set :as set]
             [clojure.string :as str]
             ;; `model` expands to a task
-            [org.replikativ.spindel.core]))
+            [org.replikativ.spindel.core]
+            [org.replikativ.foerster.runtime.region :as region]))
 
 ;; -----------------------------------------------------------------------------
 ;; What the walk recognizes
@@ -515,14 +516,30 @@
       (finally (org.replikativ.spindel.core/release-world! w)))
     @probe))
 
+(defonce ^:private terminal-compiler (atom nil))
+
+(defn ^:no-doc register-terminal-compiler!
+  "Install the experimental compiler for a model's terminal body."
+  [compile]
+  (reset! terminal-compiler compile))
+
 (defmacro model
   "`(fn args (task body…))`, carrying the site graph of `body` as metadata
   (`graph-of`): a model whose structure inference can read. Called under
   `applied`'s probe it records itself and its arguments instead."
   [args & body]
-  (let [g (analyze-form (cons 'do body) {:ns *ns* :locals (concat (keys &env) (flatten args))})]
+  (let [inputs (concat (keys &env) (flatten args))
+        g (analyze-form (cons 'do body) {:ns *ns* :locals inputs})
+        token (gensym "region")
+        native (when (and (not (:ns &env)) (every? simple-symbol? args))
+                 (when-let [compile @terminal-compiler] (compile *ns* inputs body token)))
+        make (if native
+               `(fn ~args
+                  (let [~token (Object.)]
+                    (region/model-task (org.replikativ.spindel.core/task ~@native) ~token)))
+               `(fn ~args (org.replikativ.spindel.core/task ~@body)))]
     `(let [self# (promise)
-           make# (fn ~args (org.replikativ.spindel.core/task ~@body))
+           make# ~make
            f# (with-meta (fn [& xs#]
                            (if-let [probe# *probe*]
                              (vreset! probe# [@self# (vec xs#)])

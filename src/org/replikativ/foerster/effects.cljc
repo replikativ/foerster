@@ -11,7 +11,6 @@
   when the replay's handler admits it."
   (:require [org.replikativ.spindel.core :as spindel]
             [org.replikativ.spindel.savepoint :as sp]
-            [org.replikativ.spindel.trace :as trace]
             [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.foerster.dist :as dist])
   ;; the task macro knows sample/observe/factor only once this namespace has
@@ -69,6 +68,13 @@
 ;; Choose Effect Handler
 ;; =============================================================================
 
+(defonce ^:private inline-choice (atom nil))
+
+(defn ^:no-doc install-inline-observations! [offer]
+  (reset! inline-choice offer))
+
+(defn ^:no-doc inline-observations? [] (some? @inline-choice))
+
 (defn- forward-choose
   "A choose site outside inference: forward simulation. A site is addressed
   as under inference and takes its intervention (`intervene!`); otherwise an
@@ -110,7 +116,8 @@
                    (tracked/tracked-op ctx :inference/choose address payload
                                        #(tracked/forward-choose w source options address)))
       (or (when (get-in ctx [:prepared ::inline-observation?])
-            (trace/inline-op :inference/choose payload address))
+            (when-let [offer @inline-choice]
+              (offer :inference/choose payload address)))
           (if (sp/handled? w :inference/choose)
             (sp/publish-op :inference/choose payload address)
             (forward-choose source options address))))))
@@ -241,14 +248,15 @@
                       (site-options! (nthnext args option-start)))]
         (choose-op (first args) (cond-> options observe? (assoc :observe (second args))) ctx)))))
 
-(defn- offer-observation [args ctx]
+(defn ^:no-doc offer-observation [args ctx]
   (let [world (spindel/current-world)]
     (when-not (= :tracked (tracked/site-mode world ctx))
       (let [id-offset (get-in ctx [:prepared ::option-offsets :id])
             address (sp/address (when id-offset (nth args id-offset)) ctx)
             payload {:dist (nth args 0) :observed? true :value (nth args 1)
                      :options {} :site (:site ctx)}]
-        (trace/inline-op :inference/choose payload address)))))
+        (when-let [offer @inline-choice]
+          (offer :inference/choose payload address))))))
 
 (def handlers
   "The spindel effect handlers `(fn [args ctx] op)` of the probabilistic effects,
@@ -269,7 +277,7 @@
   ([] (register-probabilistic-effects! "org.replikativ.foerster.effects"))
   ([ns-name]
    (doseq [[n h] handlers]
-     (spindel/register-effect! (symbol ns-name (name n)) h (when (= 'observe n) offer-observation)))))
+     (spindel/register-effect! (symbol ns-name (name n)) h))))
 
 ;; Auto-register on namespace load
 (register-probabilistic-effects!)

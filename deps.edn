@@ -103,6 +103,7 @@
 
   ;; Develop the experimental effect compiler against its Spindel checkout.
   :effect-compiler {:extra-paths ["experiments"]
+                    :extra-deps {org.replikativ/beichte {:mvn/version "0.2.10"}}
                     :override-deps {org.replikativ/spindel {:local/root "../spindel-effect-compiler"}
                                     org.replikativ/partial-cps {:local/root "../partial-cps-region-compiler"}}}
 

@@ -1,0 +1,201 @@
+(ns org.replikativ.foerster.terminal-compiler-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [org.replikativ.foerster.analysis :as analysis]
+            [org.replikativ.foerster.dist :as dist]
+            [org.replikativ.foerster.effects :refer [observe sample]]
+            [org.replikativ.foerster.inference.smc :as smc]
+            [org.replikativ.foerster.measure :as measure]
+            [org.replikativ.foerster.runtime.async :as async]
+            [org.replikativ.foerster.runtime.region :as region]
+            [org.replikativ.foerster.runtime.trace :as trace]
+            [org.replikativ.foerster.terminal-compiler :as compiler]
+            [org.replikativ.spindel.core :as sp]
+            [org.replikativ.spindel.savepoint :as savepoint]))
+
+(defn- compile-model [form compiled?]
+  (binding [*ns* (the-ns 'org.replikativ.foerster.terminal-compiler-test)]
+    (when compiled? (compiler/install!))
+    (try (eval form)
+         (finally (analysis/register-terminal-compiler! nil)))))
+
+(defn- await-op [op]
+  (let [result (promise)]
+    ((async/op-of op) #(deliver result [:ok %]) #(deliver result [:error %]))
+    (let [[status v] (deref result 15000 [:timeout])]
+      (case status :ok v :error (throw v)
+            (throw (ex-info "Region test timed out" {}))))))
+
+(defn- in-session [f]
+  (let [w (sp/world)
+        s (savepoint/open! w {:seed [31 11]})]
+    (try
+      (f w s)
+      (finally
+        (await-op (savepoint/close-op s))
+        (sp/release-world! w)
+        (is (sp/await-complete w 15000 false))))))
+
+(def branch-source
+  '(analysis/model []
+                   (letfn [(draw-node [n]
+                             (sp/task
+                              (if (zero? n)
+                                (sample (dist/normal 0.0 1.0) :id :leaf)
+                                (sp/await (draw-node (dec n))))))]
+                     (let [split? (sample (dist/flip 0.45) :id :split :init false)
+                           x (if split? (sp/await (draw-node 3)) 0.0)]
+                       (doseq [i (range 4)]
+                         (observe (dist/normal x 1.0) 0.0 :id [:y i]))
+                       [split? x]))))
+
+(defn- initial [s model]
+  (await-op (trace/run s model (trace/policy {:init? true}) {::trace/regions? true :anchor? trace/anchor?})))
+
+(defn- replay [t target forced opts]
+  (await-op (trace/reexecute t #{target}
+                             (trace/policy {:keep? true :constraints forced})
+                             (merge {::trace/regions? true ::trace/proposal-summary? true :seed [42 13]} opts))))
+
+(defn- pointwise [t]
+  {:result (:trace/result t) :score (trace/log-joint t) :points (trace/legacy-trace t)
+   :values (trace/choices t) :weight (trace/log-weight t)
+   :order (mapv :address (trace/entries t))
+   :sites (mapv (juxt :address #(get-in % [:payload :site])) (trace/entries t))})
+
+(deftest detached-region-matches-world-replay-across-branch-changes
+  (let [model (compile-model branch-source true)]
+    (in-session
+     (fn [world session]
+       (let [t (initial session model)
+             detached (replay t :split {:split true} {})
+             forked (with-redefs [region/candidate (constantly nil)] (replay t :split {:split true} {}))
+             ordinary (replay t :split {:split true} {::trace/regions? false})]
+         (is (region/terminal? t))
+         (is (= [false 0.0] (:trace/result t)))
+         (is (identical? world (:trace/world detached)))
+         (is (some? (region/pending-seed detached)))
+         (is (not (identical? world (:trace/world forked))))
+         (is (= 1 (count (keep :savepoint (vals (:trace/entries detached))))))
+         (is (= (pointwise detached) (pointwise forked) (pointwise ordinary)))
+         (is (contains? (trace/choices detached) :leaf))
+         (let [accepted (region/accept! detached)
+               refreshed (replay accepted :leaf {} {})
+               removed (replay accepted :split {:split false} {})
+               first-site (replay accepted :split {:split true} {:until (constantly true)})
+               parked (replay accepted :split {:split true}
+                              {:until #(= [:y 1] (:savepoint/address %))})]
+           (is (nil? (region/pending-seed accepted)))
+           (is (some? (region/pending-seed refreshed)))
+           (is (not (contains? (trace/choices removed) :leaf)))
+           (is (= :split (get-in first-site [:trace/pending :savepoint/address])))
+           (is (= [:y 1] (get-in parked [:trace/pending :savepoint/address]))))
+         (trace/release-against! forked t))))))
+
+(deftest mixed-prefix-is-retained-while-region-replays
+  (let [model (compile-model
+               '(analysis/model [prefix-runs]
+                                (let [mu (sp/await (sp/task (sp/sleep 1) (swap! prefix-runs inc) 0.5))
+                                      x (sample (dist/flip 0.5) :id :x :init false)]
+                                  (observe (dist/normal mu 1.0) 0.25 :id :y)
+                                  [x mu]))
+               true)
+        prefix (atom 0)]
+    (in-session
+     (fn [_ session]
+       (let [t (initial session #(model prefix))
+             candidate (replay t :x {:x true} {})]
+         (is (region/terminal? t))
+         (is (= 1 @prefix))
+         (is (some? (region/pending-seed candidate)))
+         (is (= [true 0.5] (:trace/result candidate))))))))
+
+(deftest changed-observations-preserve-signed-zero
+  (let [model (compile-model
+               '(analysis/model []
+                                (let [x (sample (dist/flip 0.5) :id :x :init false)
+                                      y (if x -0.0 0.0)]
+                                  (observe (dist/normal y 1.0) y :id :y)))
+               true)
+        bits (fn [t] (Double/doubleToRawLongBits (get-in t [:trace/entries :y :value])))]
+    (in-session
+     (fn [_ session]
+       (let [t (initial session model)
+             detached (replay t :x {:x true} {})
+             ordinary (replay t :x {:x true} {::trace/regions? false})]
+         (is (some? (region/pending-seed detached)))
+         (is (= 0 (bits t)))
+         (is (= Long/MIN_VALUE (bits detached) (bits ordinary))))))))
+
+(deftest compiling-choice-options-preserves-their-evaluation-order
+  (let [source '(analysis/model []
+                                (sample (dist/flip 0.5)
+                                        :init (sample (dist/flip 0.5) :id :initial :init true)
+                                        :id (if (sample (dist/flip 0.5) :id :address :init true) :x :y)))
+        compiled (compile-model source true)
+        ordinary (compile-model source false)
+        expected (in-session (fn [_ s] (pointwise (initial s ordinary))))]
+    (in-session
+     (fn [_ s]
+       (let [t (initial s compiled)]
+         (is (region/terminal? t))
+         (is (= [:initial :address :x] (:order expected)))
+         (is (= expected (pointwise t))))))))
+
+(deftest inconclusive-analysis-and-unsupported-values-use-ordinary-tasks
+  (let [source '(analysis/model [id]
+                                (let [v (sample (dist/flip 0.4) :id id)]
+                                  (observe (dist/normal (if v 1.0 0.0) 1.0) 0.25 :id :y)
+                                  v))
+        model (compile-model source true)
+        ordinary (compile-model source false)]
+    (testing "a false ID remains Spindel's implicit occurrence"
+      (let [a (in-session (fn [_ s] (pointwise (initial s #(ordinary false)))))]
+        (in-session
+         (fn [_ s]
+           (let [b (initial s #(model false))]
+             (is (not (region/terminal? b)))
+             (is (every? vector? (keys (trace/choices b))))
+             (is (= a (pointwise b))))))))
+    (testing "the driver's returned task owns its completion"
+      (in-session
+       (fn [_ s]
+         (let [t (initial s #(sp/task (sp/await (model :x)) :parent))]
+           (is (= :parent (:trace/result t)))
+           (is (not (region/terminal? t))))))))
+  (testing "redefined host calls are evaluated by the ordinary continuation"
+    (let [model (compile-model branch-source true)
+          original range]
+      (in-session
+       (fn [_ s]
+         (with-redefs [clojure.core/range (fn [& args] (apply original args))]
+           (let [t (initial s model)]
+             (is (= [false 0.0] (:trace/result t)))
+             (is (not (region/terminal? t))))))))))
+
+(deftest region-entry-can-arrive-before-the-model-factory-returns
+  (let [model (compile-model branch-source true)
+        entry (promise)
+        original region/entry-decision]
+    (with-redefs [region/entry-decision (fn [& args] (deliver entry true) (apply original args))]
+      (in-session
+       (fn [_ s]
+         (let [t (initial s #(let [root (model)]
+                               (assert (= true (deref entry 5000 :timeout)))
+                               root))]
+           (is (region/terminal? t))))))))
+
+(deftest smc-uses-the-same-observation-frontiers
+  (let [run (fn [model]
+              (let [w (sp/world)]
+                (try
+                  (let [out (sp/with-world w (await-op (smc/smc model 8 {:seed [19 11]})))]
+                    {:count (count (:history out))
+                     :log-z (measure/log-marginal out)
+                     :draws (mapv (fn [[p weight]] [(measure/get-value p) weight])
+                                  (measure/get-particles out))})
+                  (finally (sp/release-world! w)
+                           (is (sp/await-complete w 15000 false))))))
+        a (run (compile-model branch-source false))
+        b (run (compile-model branch-source true))]
+    (is (= 4 (:count a)))
+    (is (= a b))))

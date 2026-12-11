@@ -1,0 +1,313 @@
+(ns org.replikativ.foerster.runtime.region
+  "A terminal trace region of an inference-owned task."
+  (:require [org.replikativ.foerster.dist :as dist]
+            [org.replikativ.foerster.random :as random]
+            [org.replikativ.foerster.runtime.choice :as choice]
+            [org.replikativ.spindel.core :as sp]
+            [org.replikativ.spindel.impl.engine :as engine]
+            [org.replikativ.spindel.savepoint :as savepoint])
+  #?(:cljs (:require-macros [org.replikativ.spindel.core :as sp])))
+
+(def entry-site ::entry)
+(def ^:dynamic *register-task* nil)
+
+(defn model-task
+  "Register the compiler token against the exact task created by a model."
+  [task token]
+  (when *register-task*
+    (swap! *register-task* #(if (:settled? %) % (update % :tasks conj [task token]))))
+  task)
+
+(defn- settle! [registration]
+  (let [[previous _] (swap-vals! registration (constantly {:settled? true}))]
+    (doseq [resume (:waiters previous)]
+      (resume nil))))
+
+(defn authorized-task [factory]
+  (let [registration (atom {:tasks [] :waiters []})]
+    (try
+      (let [root (binding [*register-task* registration] (factory))
+            token (some (fn [[task token]] (when (identical? root task) token)) (:tasks @registration))]
+        (when token
+          (let [world (sp/current-world)]
+            (sp/assoc-in-world! world [::authorization] [(savepoint/session world) token])))
+        root)
+      (finally (settle! registration)))))
+
+(defn- scalar? [value]
+  (or (nil? value)
+      #?(:clj (let [c (class value)]
+                (or (identical? c Long) (identical? c Integer) (identical? c Double)
+                    (identical? c Float) (identical? c Boolean)
+                    (identical? c clojure.lang.Keyword) (identical? c String)))
+         :cljs (or (number? value) (boolean? value) (keyword? value) (string? value)))))
+
+(defn- inert-vector? [value]
+  (and #?(:clj (identical? clojure.lang.PersistentVector (class value)) :cljs (vector? value))
+       (nil? (meta value))))
+
+(defn inert?
+  "Values that may cross into a speculative region. Persistent vectors must
+  contain inert values and are checked without realizing user sequences."
+  [value]
+  (or (scalar? value)
+      (and (inert-vector? value)
+           (or (every? scalar? value)
+               (loop [pending (list (seq value))]
+                 (if-let [[items & more] (seq pending)]
+                   (if items
+                     (let [item (first items)
+                           more (cons (next items) more)]
+                       (cond (scalar? item) (recur more)
+                             (inert-vector? item) (recur (cons (seq item) more))
+                             :else false))
+                     (recur more))
+                   true))))))
+
+(defn- descriptor [world]
+  (let [[session token] (sp/get-in-world world [::authorization])]
+    (when (and token (identical? session (savepoint/session world))) token)))
+
+(defn eligible? [token captures]
+  (let [world (sp/current-world)]
+    (and (or (identical? token (descriptor world))
+             (and *register-task* (not (:settled? @*register-task*))))
+         (every? inert? captures))))
+
+(defn configure! [world enabled?]
+  (when (and (not enabled?) (descriptor world))
+    (sp/assoc-in-world! world [::authorization] nil)))
+
+(defn- enter! [world token address sequence options old]
+  (let [session (savepoint/session world)
+        inherited (::terminal old)
+        permitted? (or (identical? token (descriptor world))
+                       (and (identical? token (:token inherited))
+                            (identical? session (:trace/session old))
+                            (= address (:address inherited))))]
+    ;; The task may have published its entrance before its factory returned
+    ;; the handle. The frozen basis then predates authorization. A replay of
+    ;; the certified entrance can restore it from the settled trace.
+    (when (and token permitted?
+               (empty? (sp/get-in-world world [:inference :interventions])))
+      (sp/swap-world! world assoc
+                      ::authorization [session token]
+                      ::controller [address sequence options (:trace/entries old)]))))
+
+(defn entry-decision
+  "Finish a region entrance after the factory has identified its root. A
+  fast task can reach the marker before the factory returns its handle."
+  [sp options old decision]
+  (let [[token registration] (:savepoint/payload sp)
+        finish (fn []
+                 (enter! (:savepoint/world sp) token (:savepoint/address sp) (:savepoint/seq sp) options old)
+                 decision)]
+    (if (and registration (not (:settled? @registration)))
+      (fn [resolve reject]
+        (let [resume (savepoint/off-world
+                      (fn [_]
+                        (try (resolve (finish))
+                             (catch #?(:clj Throwable :cljs :default) e (reject e)))))
+              [previous _] (swap-vals! registration #(if (:settled? %) % (update % :waiters conj resume)))]
+          (when (:settled? previous) (resume nil))))
+      (finish))))
+
+(defn- inert-choice-map? [m]
+  (or (nil? m)
+      (and #?(:clj (or (identical? clojure.lang.PersistentArrayMap (class m))
+                       (identical? clojure.lang.PersistentHashMap (class m)))
+              :cljs (or (instance? cljs.core/PersistentArrayMap m)
+                        (instance? cljs.core/PersistentHashMap m)))
+           (every? (fn [[id value]] (and (inert? id) (inert? value))) m))))
+
+(defn policy-supported? [options]
+  (and (every? #{:init? :keep? :constraints :out-of-support ::choice/forced} (keys options))
+       (inert-choice-map? (:constraints options))
+       (inert-choice-map? (::choice/forced options))))
+
+(defn- supported-law? [law]
+  ;; Trust exact compiler-supported distribution records; a user protocol
+  ;; implementation may perform effects in its sampler or scoring function.
+  (and (nil? (meta law))
+       (or (and (instance? #?(:clj org.replikativ.foerster.dist.Normal :cljs dist/Normal) law)
+                (scalar? (:mu law)) (scalar? (:sigma law)))
+           (and (or (instance? #?(:clj org.replikativ.foerster.dist.Flip :cljs dist/Flip) law)
+                    (instance? #?(:clj org.replikativ.foerster.dist.Bernoulli :cljs dist/Bernoulli) law))
+                (scalar? (:p law))))))
+
+(defn- refuse! []
+  (throw (ex-info "Region cannot evaluate this occurrence locally" {:type ::refused})))
+
+(defn- same-scalar? [a b]
+  ;; Preserve numeric type and signed zero in the retained pointwise trace.
+  #?(:clj (and (identical? (class a) (class b))
+               (cond (double? a) (== (Double/doubleToRawLongBits a) (Double/doubleToRawLongBits b))
+                     (float? a) (== (Float/floatToRawIntBits a) (Float/floatToRawIntBits b))
+                     :else (= a b)))
+     :cljs (js/Object.is a b)))
+
+(defn- same-law? [a b]
+  (and (identical? (type a) (type b))
+       (if (instance? #?(:clj org.replikativ.foerster.dist.Normal :cljs dist/Normal) a)
+         (and (same-scalar? (:mu a) (:mu b)) (same-scalar? (:sigma a) (:sigma b)))
+         (same-scalar? (:p a) (:p b)))))
+
+(defn- reusable-observation? [entry law value site index sequence address]
+  (let [note (:note entry)]
+    (and (= address (::restart entry))
+         (= sequence (:seq entry))
+         (= site (get-in entry [:payload :site]))
+         (:observed? note)
+         (= index (:barrier note))
+         (scalar? value)
+         (same-scalar? value (:value entry))
+         (same-law? law (:dist note)))))
+
+(defn- prefix [state sequence]
+  (let [{:trace/keys [entries order] :as trace} (:savepoint/trace state)]
+    {:trace trace
+     :seq (max sequence (get state :savepoint/seq 0))
+     :weight (or (get-in state [:inference :log-weight]) 0.0)
+     :barriers (or (get-in state [:inference :barriers]) 0)
+     :summary
+     (reduce (fn [acc id]
+               (let [{:keys [site note value]} (get entries id)
+                     choice? (= :inference/choose site)
+                     sample? (and choice? (not (:observed? note)))]
+                 (cond-> acc
+                   (or choice? (= :inference/factor site))
+                   (update :joint + (:log-prob note))
+                   sample? (assoc-in [:choices id] value)
+                   (and sample? (not (:constrained? note))) (update :latents conj id))))
+             {:joint 0.0 :choices {} :latents []}
+             order)}))
+
+(defn- evaluate [{:keys [trace weight barriers summary] initial-sequence :seq} {:keys [address build ready? path]}
+                 options old seed]
+  (when (and (some? seed) (ready?))
+    (let [sequence (volatile! initial-sequence)
+          barrier (volatile! barriers)
+          weight (volatile! weight)
+          joint (volatile! (:joint summary))
+          choices (volatile! (transient (:choices summary)))
+          latents (volatile! (transient (:latents summary)))
+          order (volatile! (transient (:trace/order trace)))
+          entries (volatile! (transient (:trace/entries trace)))
+          decide (fn [site observed? law value id init]
+                   ;; False IDs are implicit in Spindel. Let the ordinary
+                   ;; continuation allocate the actual occurrence for them.
+                   (when-not (and id (inert? id) (supported-law? law) (inert? value) (inert? init))
+                     (refuse!))
+                   (let [id (if (seq path) (savepoint/address id {:path path}) id)
+                         old-entry (get old id)
+                         _ (when (or (contains? @entries id)
+                                     (and (not observed?) old-entry (not (inert? (:value old-entry)))))
+                             (refuse!))
+                         index (if observed? (vswap! barrier inc) @barrier)
+                         sequence (vswap! sequence inc)
+                         reusable? (and observed?
+                                        (reusable-observation? old-entry law value site index sequence address))]
+                     (vswap! order conj! id)
+                     (if reusable?
+                       (let [score (get-in old-entry [:note :log-prob])]
+                         (vswap! weight + score)
+                         (vswap! joint + score)
+                         (vswap! entries assoc! id old-entry)
+                         value)
+                       (let [{v :value note :note w :weight}
+                             (choice/plain law id observed? value {:init init} options old-entry
+                                           (choice/forced options id)
+                                           #(random/with-stream* seed id (fn [] (dist/draw %))))
+                             _ (when-not (inert? v) (refuse!))
+                             payload {:dist law :observed? observed? :value value :site site
+                                      :options (cond-> {} (some? init) (assoc :init init))}]
+                         (when (some? w) (vswap! weight + w))
+                         (vswap! joint + (:log-prob note))
+                         (when-not observed?
+                           (vswap! choices assoc! id v)
+                           (when-not (:constrained? note) (vswap! latents conj! id)))
+                         (vswap! entries assoc! id
+                                 {:site :inference/choose :seq sequence
+                                  :payload payload :value v :note (assoc note :barrier index)
+                                  :savepoint nil ::restart address})
+                         v))))]
+      (try
+        (let [result (build decide)]
+          (when-not (inert? result) (refuse!))
+          {:result result :seq @sequence :weight @weight :barriers @barrier
+           :summary {:joint @joint :choices (persistent! @choices) :latents (persistent! @latents)}
+           :trace (assoc trace :trace/order (persistent! @order) :trace/entries (persistent! @entries))})
+        (catch #?(:clj Exception :cljs :default) _ nil)
+        #?(:clj (catch StackOverflowError _ nil))))))
+
+(defn- apply-outcome [state {:keys [trace seq weight barriers]}]
+  (-> state
+      (assoc :savepoint/trace trace :savepoint/seq seq)
+      (assoc-in [:inference :log-weight] weight)
+      (assoc-in [:inference :barriers] barriers)))
+
+(sp/defeffect begin [[token] ctx]
+  (savepoint/publish-op entry-site [token *register-task*] (savepoint/address nil ctx)))
+
+(sp/defeffect run-region [[build ready? isolated?] ctx]
+  (let [world (sp/current-world)
+        state (sp/world-state world)
+        [address sequence options old] (::controller state)]
+    [:value
+     (when sequence
+       (let [plan (when isolated?
+                    {:address address :build build :ready? ready? :path (:path ctx)
+                     :token (descriptor world)
+                     :prefix (prefix state sequence)})]
+         (if-let [outcome (when plan (evaluate (:prefix plan) plan options old (savepoint/seed world)))]
+           (do (sp/swap-world! world #(assoc (apply-outcome (dissoc % ::controller) outcome)
+                                             ::terminal plan))
+               [(:result outcome)])
+           (do (sp/swap-world! world dissoc ::controller) nil))))]))
+
+(defn attach [trace]
+  (if (contains? trace :trace/result)
+    (if-let [plan (sp/get-in-world (:trace/world trace) [::terminal])]
+      (assoc trace ::terminal plan ::state-seed (savepoint/seed (:trace/world trace)))
+      trace)
+    trace))
+
+(defn restart [trace address]
+  (get-in trace [:trace/entries address ::restart] address))
+
+(defn same-basis? [left right]
+  (and (some? (::terminal left))
+       (identical? (::terminal left) (::terminal right))
+       (identical? (:trace/world left) (:trace/world right))))
+
+(defn candidate [old from options seed]
+  (when-let [plan (::terminal old)]
+    (when (and (= from (:address plan)) (policy-supported? options))
+      (when-let [outcome (evaluate (:prefix plan) plan options (:trace/entries old) seed)]
+        (-> old
+            (merge (:trace outcome))
+            (assoc :trace/result (:result outcome) ::pending-outcome outcome ::seed seed))))))
+
+(defn accept!
+  "Publish the accepted candidate's trace into the chain-owned world. The
+  candidate shared its immutable basis with the previous chain state."
+  [trace]
+  (if-let [outcome (::pending-outcome trace)]
+    (let [seed (::seed trace)]
+      (sp/swap-world! (:trace/world trace) #(assoc (apply-outcome % outcome) :savepoint/seed seed))
+      (-> trace
+          (assoc ::state-seed seed)
+          (dissoc ::pending-outcome ::seed ::attempt)))
+    trace))
+
+(defn next-attempt [trace]
+  (when (engine/released? (:trace/world trace))
+    (throw (engine/released-ex)))
+  (update trace ::attempt (fnil inc 0)))
+
+(defn attempt [trace] (::attempt trace))
+(defn state-seed [trace] (::state-seed trace))
+(defn pending-seed [trace] (::seed trace))
+(defn pending-weight [trace] (get-in trace [::pending-outcome :weight]))
+(defn pending-summary [trace] (get-in trace [::pending-outcome :summary]))
+(defn terminal? [trace] (some? (::terminal trace)))

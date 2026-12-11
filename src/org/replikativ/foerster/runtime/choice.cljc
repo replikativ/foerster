@@ -55,3 +55,23 @@
                  :note (cond-> {:dist law :log-prob score :log-proposal proposal-score}
                          (and keep? old) (assoc :redrawn? true))}
           (not= score proposal-score) (assoc :weight (- score proposal-score)))))))
+
+(defn forced [options address]
+  (when-let [entry (find (::forced options) address)]
+    {:value (val entry) :symmetric? true}))
+
+(defn plain
+  "The pointwise decision for an ordinary observation or sample. A driver
+  supplies any proposal decision and the source of a fresh draw."
+  [law address observed? value site-options options old drawn draw!]
+  (cond
+    observed?
+    (let [decision (observed law value (:temperature options))]
+      (assoc decision :weight (get-in decision [:note :log-prob])))
+
+    (contains? (:constraints options) address)
+    (let [value (get (:constraints options) address)
+          score (dist/logpdf law value)]
+      {:value value :note {:dist law :log-prob score :constrained? true} :weight score})
+
+    :else (latent law address site-options options old drawn draw!)))
