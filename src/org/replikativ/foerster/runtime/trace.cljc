@@ -551,12 +551,12 @@
   ([policy trace] (controlling policy trace false))
   ([policy trace region?]
    (let [entries (:trace/entries trace)
-         first-site? (when (and trace (region/terminal? trace)) (volatile! true))]
+         first-site? (when (region/authorized? trace) (volatile! true))]
      (with-meta
        (fn [sp old-entry]
          (when (and first-site? @first-site?)
            (vreset! first-site? false)
-           (region/configure! (:savepoint/world sp) region?))
+           (region/configure! (:savepoint/world sp) trace region?))
          (let [decision (policy sp old-entry)]
            (when (= tracked/tracked-site (:savepoint/site sp))
              (tracked/install-controller! (:savepoint/world sp) {:policy policy :old-entries entries}))
@@ -926,7 +926,7 @@
          run-opts (assoc (replay-opts opts) :anchor? anchor)
          inline (when (::inline-observations? opts)
                   (inline-observation-policy move run-opts))
-         region? (and (::regions? opts) (region/terminal? t) (nil? (:until opts))
+         region? (and (::regions? opts) (region/authorized? t) (nil? (:until opts))
                       (identical? anchor? anchor)
                       (not (::replay? opts))
                       (contains? (meta move) ::options)

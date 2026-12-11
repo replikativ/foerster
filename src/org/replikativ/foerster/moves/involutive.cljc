@@ -163,9 +163,8 @@
        {:trace trace :accepted? false :log-ratio 0.0}
        (let [policy (itrace/policy {:keep? true ::choice/forced changed})
              opts (cond-> {::itrace/inline-observations? true ::itrace/proposal-summary? true}
-                    region?
-                    (assoc ::itrace/regions? true
-                           :seed (savepoint/derive-seed seed ::candidate move)))
+                    (region/authorized? trace) (assoc ::itrace/regions? true)
+                    region? (assoc :seed (savepoint/derive-seed seed ::candidate move)))
              candidate (pcps/await (itrace/reexecute trace targets policy opts))]
          (try
            (let [next-choices (when-not (:trace/error candidate) (itrace/choices candidate))

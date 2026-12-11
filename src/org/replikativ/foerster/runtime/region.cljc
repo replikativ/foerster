@@ -74,27 +74,29 @@
              (and *register-task* (not (:settled? @*register-task*))))
          (every? inert? captures))))
 
-(defn configure! [world enabled?]
-  (when (and (not enabled?) (descriptor world))
-    (sp/assoc-in-world! world [::authorization] nil)))
+(defn authorized? [trace] (some? (::authorization trace)))
+
+(defn configure! [world trace enabled?]
+  ;; An upstream anchor may predate the factory's registration of the task.
+  ;; Only a replay in the same session inherits that root's authorization.
+  (let [session (savepoint/session world)
+        token (when (and enabled? (identical? session (:trace/session trace)))
+                (::authorization trace))]
+    (when-not (identical? token (descriptor world))
+      (sp/assoc-in-world! world [::authorization] (when token [session token])))))
 
 (defn- enter! [world token address sequence options old]
   (let [session (savepoint/session world)
         inherited (::terminal old)
         same-entrance? (and (identical? token (:token inherited))
                             (identical? session (:trace/session old))
-                            (= address (:address inherited)))
-        permitted? (or same-entrance? (identical? token (descriptor world)))]
-    ;; The task may have published its entrance before its factory returned
-    ;; the handle. The frozen basis then predates authorization. A replay of
-    ;; the certified entrance can restore it from the settled trace.
-    (when (and token permitted?
+                            (= address (:address inherited)))]
+    (when (and token (identical? token (descriptor world))
                (empty? (sp/get-in-world world [:inference :interventions])))
-      (sp/swap-world! world assoc
-                      ::authorization [session token]
-                      ::controller [address sequence options
-                                    (select-keys old (cond-> [:trace/order :trace/entries]
-                                                       same-entrance? (conj ::calls)))]))))
+      (sp/assoc-in-world! world [::controller]
+                          [address sequence options
+                           (select-keys old (cond-> [:trace/order :trace/entries]
+                                              same-entrance? (conj ::calls)))]))))
 
 (defn entry-decision
   "Finish a region entrance after the factory has identified its root. A
@@ -356,10 +358,13 @@
            (do (sp/swap-world! world dissoc ::controller) nil))))]))
 
 (defn attach [trace]
-  (if (contains? trace :trace/result)
-    (if-let [plan (sp/get-in-world (:trace/world trace) [::terminal])]
-      (assoc trace ::terminal plan ::state-seed (savepoint/seed (:trace/world trace))
-             ::calls (sp/get-in-world (:trace/world trace) [::calls]))
+  (if-let [world (when (contains? trace :trace/result) (:trace/world trace))]
+    (if-let [token (descriptor world)]
+      (let [plan (sp/get-in-world world [::terminal])]
+        (cond-> (assoc trace ::authorization token)
+          (identical? token (:token plan))
+          (assoc ::terminal plan ::state-seed (savepoint/seed world)
+                 ::calls (sp/get-in-world world [::calls]))))
       trace)
     trace))
 

@@ -1,10 +1,13 @@
 (ns org.replikativ.foerster.terminal-compiler-test
   (:require [clojure.test :refer [deftest is testing]]
             [org.replikativ.foerster.analysis :as analysis]
+            [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.measure :as measure]
+            [org.replikativ.foerster.moves.involutive :as involutive]
+            [org.replikativ.foerster.moves.kernel :as kernel]
             [org.replikativ.foerster.runtime.async :as async]
             [org.replikativ.foerster.runtime.region :as region]
             [org.replikativ.foerster.runtime.trace :as trace]
@@ -136,6 +139,94 @@
          (is (= 1 @prefix))
          (is (some? (region/pending-seed candidate)))
          (is (= [true 0.5] (:trace/result candidate))))))))
+
+(defn- mixed-run [model detached?]
+  (let [world (sp/world)
+        visited (atom [])
+        ratios (atom [])
+        next-move (atom [:local :route :local :route :local])
+        native (atom 0)
+        offer region/candidate
+        spec {:propose (fn [_] (let [[before _] (swap-vals! next-move next)]
+                                 {:aux (first before) :log-q 0.0}))
+              :log-q (constantly 0.0)
+              :involution (fn [choices address]
+                            {:choices {address (not (choices address))} :aux address :log-jacobian 0.0})
+              :check? true}]
+    (try
+      (let [posterior
+            (with-redefs [region/candidate (fn [& args]
+                                             (when detached?
+                                               (when-let [candidate (apply offer args)]
+                                                 (swap! native inc)
+                                                 candidate)))
+                          involutive/accept? (fn [ratio _]
+                                               (swap! ratios conj ratio)
+                                               ;; The second upstream edit is deliberately rejected.
+                                               (not= 4 (count @ratios)))]
+              (sp/with-world world
+                (sp/value (infer/kernel-infer #(model visited)
+                                              (kernel/involutive-kernel 5 spec {:samples :all})
+                                              1 {:seed 17 :world-policy :fresh})
+                          15000 ::timeout)))]
+        (is (not= ::timeout posterior))
+        {:draws (mapv (juxt measure/get-value measure/get-trace) (measure/get-contexts posterior))
+         :effects @visited :ratios @ratios :native @native})
+      (finally
+        (sp/release-world! world)
+        (is (sp/await-complete world 15000 false))))))
+
+(deftest ordinary-kernel-mixes-detached-and-asynchronous-world-replay
+  (let [form '(analysis/model [visited]
+                              (let [journal (sp/atom [])
+                                    route (sample (dist/flip 0.5) :id :route :init false)
+                                    sign (sp/await (sp/task
+                                                    (sp/sleep 1)
+                                                    (swap! journal conj route)
+                                                    (swap! visited conj route)
+                                                    (if route 1.0 -1.0)))
+                                    events @journal
+                                    local (sample (dist/flip 0.5) :id :local :init false)]
+                                (observe (dist/normal (if local sign 0.0) 1.0) 0.25 :id :y)
+                                [route local events]))
+        compiled (compile-model form true)
+        detached (mixed-run compiled true)
+        forked (mixed-run compiled false)
+        ordinary (mixed-run (compile-model form false) false)]
+    (is (= 3 (:native detached)))
+    (is (= [false true false] (:effects detached)))
+    (is (= [[false true [false]] [true true [true]] [true false [true]]
+            [true false [true]] [true true [true]]]
+           (mapv first (:draws detached))))
+    (is (= (dissoc detached :native) (dissoc forked :native) (dissoc ordinary :native)))))
+
+(deftest a-declined-capture-can-regain-its-terminal-plan
+  (let [model (compile-model
+               '(analysis/model []
+                                (let [gate (sample (dist/flip 0.5) :id :gate :init false)
+                                      config (sp/await (sp/task (sp/sleep 1) (if gate (list 0.75) [0.25])))
+                                      x (sample (dist/flip 0.5) :id :x :init false)]
+                                  (observe (dist/normal (first config) 1.0) 0.5 :id :y)
+                                  [gate x (first config)]))
+               true)
+        switch-gate {:propose (constantly {:aux nil :log-q 0.0})
+                     :log-q (constantly 0.0)
+                     :involution (fn [choices _]
+                                   {:choices {:gate (not (:gate choices))} :aux nil :log-jacobian 0.0})}]
+    (in-session
+     (fn [_ s]
+       (let [start (initial s model)
+             ordinary (replay start :gate {:gate true} {})
+             recovered (with-redefs [involutive/accept? (constantly true)]
+                         (:trace (await-op (involutive/step ordinary switch-gate))))
+             local (replay recovered :x {:x true} {})]
+         (is (region/terminal? start))
+         (is (= [true false 0.75] (:trace/result ordinary)))
+         (is (region/authorized? ordinary))
+         (is (not (region/terminal? ordinary)))
+         (is (region/terminal? recovered))
+         (is (some? (region/pending-seed local)))
+         (is (= [false true 0.25] (:trace/result local))))))))
 
 (deftest opaque-namespace-helper-inside-the-move-uses-ordinary-replay
   (let [model (compile-model
