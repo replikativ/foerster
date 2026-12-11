@@ -106,7 +106,7 @@
 (def ^:private runtime-registry
   (beichte/extend-registry
    (beichte/default-registry)
-   {#'dist/normal :pure #'dist/flip :pure #'dist/bernoulli :pure
+   {#'dist/normal :pure #'dist/flip :pure #'dist/bernoulli :pure #'dist/discrete :pure
     ;; The normalized iteration uses these on chunks generated from the
     ;; region's checked inputs. No custom or lazy captured sequence is admitted.
     #'chunked-seq? :pure #'chunk-first :pure #'chunk-rest :pure}))

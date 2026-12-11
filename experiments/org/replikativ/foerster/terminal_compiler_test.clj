@@ -97,6 +97,28 @@
 (defn- async-prefix [runs]
   (sp/task (sp/sleep 1) (swap! runs inc) 0.5))
 
+(deftest weighted-index-choices-and-scores-match-world-replay
+  (let [model (compile-model
+               '(analysis/model []
+                                (let [two? (sample (dist/flip 0.5) :id :two :init false)
+                                      z (if two? (sample (dist/discrete [0.0 1.0]) :id :z) 0)]
+                                  (observe (dist/discrete (if two? [2.0 1.0] [1.0 2.0])) 0 :id :y)
+                                  z))
+               true)]
+    (in-session
+     (fn [_ session]
+       (let [initial (initial session model)
+             detached (replay initial :two {:two true} {})
+             forked (with-redefs [region/candidate (constantly nil)]
+                      (replay initial :two {:two true} {}))]
+         (is (some? (region/pending-seed detached)))
+         (is (= (pointwise detached) (pointwise forked)))
+         (is (= 1 (:trace/result detached)))
+         (is (< (abs (- (Math/log (/ 2.0 3.0))
+                        (get-in (trace/legacy-trace detached) [:y :log-prob])))
+                1e-12))
+         (trace/release-against! forked initial))))))
+
 (deftest mixed-prefix-is-retained-while-region-replays
   (let [model (compile-model
                '(analysis/model [prefix-runs]

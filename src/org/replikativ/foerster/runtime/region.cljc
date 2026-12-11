@@ -127,6 +127,12 @@
        (inert-choice-map? (:constraints options))
        (inert-choice-map? (::choice/forced options))))
 
+(defn- discrete-law? [law]
+  (and (instance? #?(:clj org.replikativ.foerster.dist.Discrete :cljs dist/Discrete) law)
+       (double? (:total law))
+       (inert-vector? (:weights law))
+       (every? double? (:weights law))))
+
 (defn- supported-law? [law]
   ;; Trust exact compiler-supported distribution records; a user protocol
   ;; implementation may perform effects in its sampler or scoring function.
@@ -135,7 +141,8 @@
                 (scalar? (:mu law)) (scalar? (:sigma law)))
            (and (or (instance? #?(:clj org.replikativ.foerster.dist.Flip :cljs dist/Flip) law)
                     (instance? #?(:clj org.replikativ.foerster.dist.Bernoulli :cljs dist/Bernoulli) law))
-                (scalar? (:p law))))))
+                (scalar? (:p law)))
+           (discrete-law? law))))
 
 (defn- refuse! []
   (throw (ex-info "Region cannot evaluate this occurrence locally" {:type ::refused})))
@@ -148,12 +155,6 @@
                      :else (= a b)))
      :cljs (js/Object.is a b)))
 
-(defn- same-law? [a b]
-  (and (identical? (type a) (type b))
-       (if (instance? #?(:clj org.replikativ.foerster.dist.Normal :cljs dist/Normal) a)
-         (and (same-scalar? (:mu a) (:mu b)) (same-scalar? (:sigma a) (:sigma b)))
-         (same-scalar? (:p a) (:p b)))))
-
 (defn- same-inputs? [previous current same?]
   (let [n (count current)]
     (and (= n (count previous))
@@ -161,6 +162,19 @@
            (or (= i n)
                (and (same? (nth previous i) (nth current i))
                     (recur (inc i))))))))
+
+(defn- same-law? [a b]
+  (and (identical? (type a) (type b))
+       (cond
+         (instance? #?(:clj org.replikativ.foerster.dist.Normal :cljs dist/Normal) a)
+         (and (same-scalar? (:mu a) (:mu b)) (same-scalar? (:sigma a) (:sigma b)))
+
+         (instance? #?(:clj org.replikativ.foerster.dist.Discrete :cljs dist/Discrete) a)
+         (and (discrete-law? b) (same-scalar? (:total a) (:total b))
+              (same-inputs? (:weights a) (:weights b) same-scalar?))
+
+         :else
+         (same-scalar? (:p a) (:p b)))))
 
 (defn- same-capture? [a b]
   (or (identical? a b)
