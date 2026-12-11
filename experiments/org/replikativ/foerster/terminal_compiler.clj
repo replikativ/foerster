@@ -8,6 +8,7 @@
             [clojure.tools.analyzer.jvm :as jvm]
             [clojure.tools.analyzer.passes.jvm.emit-form :as emit]
             [org.replikativ.foerster.analysis :as analysis]
+            [org.replikativ.foerster.choice-compiler :as sites]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :as effects]
             [org.replikativ.foerster.runtime.region :as region]
@@ -375,6 +376,7 @@
                   [(list* head [name value] tail)])))))))))
 
 (defn install!
-  "Install terminal lowering and record closed model definitions for direct calls from other models."
+  "Install choice preparation and terminal lowering before compiling models."
   []
+  (sites/install!)
   (analysis/register-terminal-compiler! (with-meta compile-tail {::analysis/prepare-definition prepare-definition})))

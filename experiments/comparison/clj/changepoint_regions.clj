@@ -162,16 +162,12 @@
           model-var (ns-resolve 'comparison.changepoint 'model)
           run-case (ns-resolve 'comparison.changepoint 'run-case)
           {:keys [ordinary compiled selective named]} (compile-models)
-          edits? (contains? #{"edits" "edits-smoke" "edits-long"} selection)
-          modes (if edits? [:selective :indexed :named :named-indexed] [:ordinary :forked :detached :selective])
+          modes [:ordinary :forked :detached :selective :named]
           offer region/candidate
           fork savepoint/fork!
           ^ThreadMXBean bean (ManagementFactory/getThreadMXBean)
           _ (.setThreadAllocatedMemoryEnabled bean true)
           selected (case selection
-                     "edits" [[8 320 80 6 6] [32 320 80 3 6] [128 320 80 3 6] [512 120 30 3 6]]
-                     "edits-smoke" [[8 32 8 1 2]]
-                     "edits-long" [[128 1500 500 2 4]]
                      "smoke" [[8 32 8 1 2]]
                      "large" [[512 120 30 2 3]]
                      "historical" [[128 1500 500 2 4]]
@@ -181,12 +177,9 @@
         (let [run! (fn [mode n draws burn]
                      (let [before (.getTotalThreadAllocatedBytes bean)
                            result (with-redefs-fn
-                                    (cond-> {model-var (case mode :ordinary ordinary (:selective :indexed) selective
-                                                             (:named :named-indexed) named compiled)}
+                                    (cond-> {model-var (case mode :ordinary ordinary :selective selective :named named compiled)}
                                       (= mode :forked) (assoc #'region/candidate (constantly nil)))
-                                    #(run-case fixture n draws burn executor
-                                               (if (#{:indexed :named-indexed} mode) "indexed" "split-merge") false
-                                               {:pointwise? (= "edits-smoke" selection)}))]
+                                    #(run-case fixture n draws burn executor "split-merge" false))]
                        (assoc result :mode mode :bytes (- (.getTotalThreadAllocatedBytes bean) before))))
               coverage (into {}
                              (map (fn [mode]
@@ -206,7 +199,7 @@
           (doseq [mode (remove #{:ordinary :forked} modes)]
             (assert (= 240 (get-in coverage [mode :detached])) [mode coverage])
             (assert (zero? (get-in coverage [mode :forks])) [mode coverage]))
-          (doseq [mode (if edits? modes [:selective])]
+          (doseq [mode [:selective :named]]
             (assert (pos? (get-in coverage [mode :reused-observations])) [mode coverage]))
           (let [rows (mapv #(apply trials run! modes %) selected)]
             (spit out (str (pr-str {:java (System/getProperty "java.version")
