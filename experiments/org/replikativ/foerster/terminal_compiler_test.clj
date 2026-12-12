@@ -9,6 +9,7 @@
             [org.replikativ.foerster.moves.involutive :as involutive]
             [org.replikativ.foerster.moves.kernel :as kernel]
             [org.replikativ.foerster.runtime.async :as async]
+            [org.replikativ.foerster.runtime.gfi :as gfi]
             [org.replikativ.foerster.runtime.region :as region]
             [org.replikativ.foerster.runtime.trace :as trace]
             [org.replikativ.foerster.terminal-compiler :as compiler]
@@ -96,6 +97,34 @@
            (is (= :split (get-in first-site [:trace/pending :savepoint/address])))
            (is (= [:y 1] (get-in parked [:trace/pending :savepoint/address]))))
          (trace/release-against! forked t))))))
+
+(deftest generative-edits-cross-the-compiled-region-boundary
+  ;; A GFI caller may retain both traces. Make a branch appear and then
+  ;; disappear, checking the reverse assignment and both weight identities.
+  (let [exercise
+        (fn [compiled?]
+          (let [model (compile-model branch-source compiled?)]
+            (in-session
+             (fn [_ session]
+               (let [base (initial session model)
+                     before (pointwise base)
+                     added (await-op (gfi/update base {:split true :leaf 0.75}))
+                     expanded (:trace added)
+                     removed (await-op (gfi/update expanded {:split false}))
+                     regenerated (await-op (gfi/regenerate expanded #{:leaf}))
+                     y (second (:trace/result (:trace regenerated)))]
+                 (is (= compiled? (region/terminal? base)))
+                 (is (= before (pointwise base)))
+                 (is (= [true 0.75] (:trace/result expanded)))
+                 (is (= [false 0.0] (:trace/result (:trace removed))))
+                 (is (= {:split false} (:discard added)))
+                 (is (= {:split true :leaf 0.75} (:discard removed)))
+                 (is (< (abs (+ (:weight added) (:weight removed))) 1e-10))
+                 ;; Prior regeneration cancels the leaf prior. Four observed
+                 ;; zeros contribute the entire Normal likelihood difference.
+                 (is (< (abs (- (:weight regenerated) (* 2.0 (- (* 0.75 0.75) (* y y))))) 1e-10))
+                 (mapv #(update % :trace pointwise) [added removed]))))))]
+    (is (= (exercise false) (exercise true)))))
 
 (defn- async-prefix [runs]
   (sp/task (sp/sleep 1) (swap! runs inc) 0.5))

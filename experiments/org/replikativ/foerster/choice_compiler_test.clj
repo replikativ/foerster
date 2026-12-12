@@ -165,6 +165,12 @@
         (is (= baseline (replay prepared {})))
         (is (= [:before :after] @inlined)))
       (reset! inlined [])
+      (is (= (replay ordinary {}) (replay region {::trace/replay? true})))
+      (is (empty? @inlined))
+      (let [original dist/logpdf]
+        (with-redefs [dist/logpdf (fn [law value] (+ 1.0 (original law value)))]
+          (is (= (replay ordinary {}) (replay region {})))
+          (is (empty? @inlined))))
       (let [opts {:until #(= :before (:savepoint/address %))}
             parked (replay prepared opts)]
         (is (= :before (:pending parked)))
@@ -176,7 +182,7 @@
         (is (= baseline (particle-run region)))
         (is (empty? @inlined))))))
 
-(deftest native-loop-shares-addresses-and-resumes-after-a-refused-offer
+(deftest offered-loop-shares-addresses-and-resumes-after-a-refused-offer
   (let [body '(fn [prefix calls]
                 (sp/task
                  (let [scale (sp/await (sp/task (swap! prefix inc)

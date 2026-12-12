@@ -889,7 +889,7 @@
   "An ordinary Normal score can run in the replay's current world turn.
   Other observations still reach the regular policy through a savepoint."
   [temperature state site {:keys [dist observed? value options]} _address]
-  (when (and (= choose-site site) observed? (empty? options)
+  (when (and (= choose-site site) observed? (empty? options) (choice/standard-scoring?)
              (empty? (get-in state [:inference :interventions]))
              (instance? #?(:clj org.replikativ.foerster.dist.Normal :cljs dist/Normal) dist)
              #?(:clj (and (double? value) (double? (:mu dist)) (double? (:sigma dist)))
@@ -924,7 +924,7 @@
    (let [from (replay-origin t targets)
          anchor (or (:anchor? opts) (if (canonical? t) canonical-anchor? anchor?))
          run-opts (assoc (replay-opts opts) :anchor? anchor)
-         inline (when (::inline-observations? opts)
+         inline (when (and (::inline-observations? opts) (not (::replay? opts)))
                   (inline-observation-policy move run-opts))
          region? (and (::regions? opts) (region/authorized? t) (nil? (:until opts))
                       (identical? anchor? anchor)
@@ -1110,7 +1110,8 @@
   of the trace's world (`keyed-update`): the result carries ::changed, the
   addresses recorded again or retracted. Every other rewrite replays from
   the latest anchor at or before the earliest target; ::restart is the
-  replayed address. `::replay? true` in `opts` forces the replay."
+  replayed address. `::replay? true` forces ordinary world replay, including
+  publication of prepared observations, for comparison with optimized moves."
   [t targets move opts]
   (pcps/async
    (when-let [missing (seq (remove #(contains? (:trace/entries t) %) targets))]

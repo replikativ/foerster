@@ -2,6 +2,12 @@
   "Pointwise scoring and latent decisions for inference executors."
   (:require [org.replikativ.foerster.dist :as dist]))
 
+(def ^:private library-logpdf dist/logpdf)
+
+(defn standard-scoring? []
+  ;; A replaced scorer may have effects. Only ordinary publication may call it.
+  (identical? library-logpdf dist/logpdf))
+
 (defn observed [law value temperature]
   (let [score (dist/logpdf law value)
         target (cond (nil? temperature) score

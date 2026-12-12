@@ -230,13 +230,12 @@
              order)}))
 
 (def ^:private library-draw dist/draw)
-(def ^:private library-logpdf dist/logpdf)
 
 (defn- evaluate [{:keys [trace weight barriers summary] initial-sequence :seq} {:keys [address build ready? path reuse?]}
                  options {:trace/keys [entries order] previous-calls ::calls} seed]
   ;; Replaced scoring and sampling functions must run in the ordinary task.
   (when (and (some? seed) (ready?)
-             (identical? library-draw dist/draw) (identical? library-logpdf dist/logpdf))
+             (identical? library-draw dist/draw) (choice/standard-scoring?))
     (let [old entries
           old-order order
           calls (when reuse? (volatile! (transient {})))
