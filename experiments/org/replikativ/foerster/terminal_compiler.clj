@@ -107,7 +107,7 @@
 (def ^:private runtime-registry
   (beichte/extend-registry
    (beichte/default-registry)
-   {#'dist/normal :pure #'dist/flip :pure #'dist/bernoulli :pure #'dist/discrete :pure
+   {#'dist/binomial :pure #'dist/normal :pure #'dist/flip :pure #'dist/bernoulli :pure #'dist/discrete :pure
     ;; Class loading depends on the world turn's thread context and can run an initializer.
     ["clojure.lang.RT" 'classForName] :io
     ["clojure.lang.RT" 'classForNameNonLoading] :io
@@ -216,7 +216,7 @@
 
 (def ^:private repeatable-reads
   #{#'seq #'first #'next #'range #'chunked-seq? #'chunk-first #'chunk-rest
-    #'dist/normal #'dist/flip #'dist/bernoulli #'dist/discrete})
+    #'dist/binomial #'dist/normal #'dist/flip #'dist/bernoulli #'dist/discrete})
 
 (defn- repeatable-node? [{:keys [op class method var val] :as node}]
   ;; Memoizing a helper needs value determinism as well as Beichte purity.

@@ -300,6 +300,12 @@
       (let [legacy (itrace/legacy-trace trace)]
         (seq (remove (fn [a] (some #(% trace legacy a) cs)) (itrace/latent-addresses trace)))))))
 
+(defn- region-kernel? [kernel]
+  ;; Every leaf must be able to consume the same retained trace. An
+  ;; arbitrary sibling may require a savepoint at each latent.
+  (or (= :involutive (k/transition-id kernel))
+      (every? #(= :random-walk-mh (k/transition-id %)) (leaves kernel))))
+
 (defn- run-markov-chain
   "One chain in its own world: run the model, move it `iterations` times,
   give every world back. Returns the chain's particles: its projected final
@@ -333,7 +339,7 @@
          (let [initial (pcps/await (async/op-of (itrace/run session model-task (itrace/policy {:init? true})
                                                             {:anchor? (if source itrace/canonical-anchor? itrace/anchor?)
                                                              ::itrace/regions? (and (nil? source)
-                                                                                    (= :involutive (k/transition-id kernel)))})))
+                                                                                    (region-kernel? kernel))})))
                _ (when (contains? initial :trace/error)
                    (throw (ex-info "Inference failed during model execution"
                                    {:type :org.replikativ.foerster.core/inference-failed}
