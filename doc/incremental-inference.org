@@ -117,7 +117,7 @@ observations repeatedly. This bookkeeping does not certify a Markov state's
 importance weight or evidence. Settled Markov measures still have no normalizer;
 custom weighted-program normalizers remain unverified.
 
-This release uses Spindel 0.2.203. Only selected keys are recomputed, but
+This release uses Spindel 0.2.214. Only selected keys are recomputed, but
 trace and ownership bookkeeping can still scan the whole trace. For example,
 removal accounting scans the old address keys when =:trace/removed= is absent. No end-to-end
 constant-time scaling or new performance measurements are claimed here.

@@ -331,7 +331,9 @@
                         model-task)]
        (try
          (let [initial (pcps/await (async/op-of (itrace/run session model-task (itrace/policy {:init? true})
-                                                            {:anchor? (if source itrace/canonical-anchor? itrace/anchor?)})))
+                                                            {:anchor? (if source itrace/canonical-anchor? itrace/anchor?)
+                                                             ::itrace/regions? (and (nil? source)
+                                                                                    (= :involutive (k/transition-id kernel)))})))
                _ (when (contains? initial :trace/error)
                    (throw (ex-info "Inference failed during model execution"
                                    {:type :org.replikativ.foerster.core/inference-failed}
@@ -359,15 +361,24 @@
                step-opts (cond-> step-opts
                            (= :all (:samples kernel))
                            (assoc :on-step
-                                  (let [i (volatile! 0)]
+                                  (let [i (volatile! 0)
+                                        view (volatile! nil)]
                                     (fn [{t :trace :keys [sampler-stats]}]
                                       (when (and (> (vswap! i inc) (:burn kernel 0))
                                                  (not (warming-up?)))
-                                        (vswap! samples conj
-                                                [(cond-> (m/sample-particle (:trace/result t)
-                                                                            (itrace/legacy-trace t))
-                                                   sampler-stats (assoc :sampler-stats sampler-stats))
-                                                 0.0]))))))
+                                        (let [[entries order points] @view
+                                              current-entries (:trace/entries t)
+                                              current-order (:trace/order t)
+                                              points (if (and @view (identical? entries current-entries)
+                                                              (identical? order current-order))
+                                                       points
+                                                       (let [points (itrace/legacy-trace t)]
+                                                         (vreset! view [current-entries current-order points])
+                                                         points))]
+                                          (vswap! samples conj
+                                                  [(cond-> (m/sample-particle (:trace/result t) points)
+                                                     sampler-stats (assoc :sampler-stats sampler-stats))
+                                                   0.0])))))))
                {final :trace moves :moves accepted :accepted}
                (pcps/await (async/op-of (itrace/mh-chain initial iterations step-opts)))
                _ (when (warming-up?)

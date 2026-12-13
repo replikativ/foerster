@@ -7,7 +7,8 @@
   A choose site is a savepoint when its world handles `:inference/choose`
   (inference: `foerster.inference.smc`, `foerster.runtime.trace`); otherwise it is forward
   simulation. Inside a tracked region (`foerster.tracked`) a site is
-  recorded instead of published."
+  recorded directly. A prepared observation can also be recorded directly
+  when the replay's handler admits it."
   (:require [org.replikativ.spindel.core :as spindel]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.foerster.tracked :as tracked]
@@ -67,6 +68,13 @@
 ;; Choose Effect Handler
 ;; =============================================================================
 
+(defonce ^:private prepared-dispatch (atom nil))
+
+(defn ^:no-doc install-inline-observations! [dispatch]
+  (reset! prepared-dispatch dispatch))
+
+(defn ^:no-doc inline-observations? [] (some? @prepared-dispatch))
+
 (defn- forward-choose
   "A choose site outside inference: forward simulation. A site is addressed
   as under inference and takes its intervention (`intervene!`); otherwise an
@@ -88,28 +96,25 @@
 
       :else [:value (dist/draw source)])))
 
+(defn- forward-options [{:keys [options observed? value]}]
+  (cond-> options observed? (assoc :observe value)))
+
 (defn- choose-op
-  "A choose site is a savepoint when its world handles `:inference/choose`: it
-  is published, and a trace policy decides and scores it (`foerster.runtime.trace`).
-  Otherwise it is forward simulation. `:site` (the call site, as spindel hashes
-  it) matches it to its static site (`foerster.analysis`). In a tracked
-  region (`foerster.tracked`) the site is decided and recorded there."
-  [source options ctx]
-  (let [address (sp/address (:id options) ctx)
-        w (spindel/current-world)
-        payload {:dist source
-                 :observed? (contains? options :observe)
-                 :value (:observe options)
-                 :options (dissoc options :id :observe)
-                 :site (:site ctx)}]
-    (case (tracked/site-mode w ctx)
-      ;; in a tracked region: recorded, not published
-      :tracked (do (when (:stream options) (throw (tracked/barrier-ex address)))
-                   (tracked/tracked-op ctx :inference/choose address payload
-                                       #(tracked/forward-choose w source options address)))
-      (if (sp/handled? w :inference/choose)
-        (sp/publish-op :inference/choose payload address)
-        (forward-choose source options address)))))
+  "Tracked frames own their choices. Otherwise the active trace handler
+  decides whether a prepared observation is recorded now or published.
+  An unhandled site uses forward simulation."
+  [ctx id payload dispatch]
+  (let [address (sp/address id ctx)
+        w (spindel/current-world)]
+    (if (= :tracked (tracked/site-mode w ctx))
+      (do (when (:stream (:options payload)) (throw (tracked/barrier-ex address)))
+          (tracked/tracked-op ctx :inference/choose address payload
+                              #(tracked/forward-choose w (:dist payload) (forward-options payload) address)))
+      (or (if dispatch
+            (dispatch w :inference/choose payload address)
+            (when (sp/handled? w :inference/choose)
+              (sp/publish-op :inference/choose payload address)))
+          (forward-choose (:dist payload) (forward-options payload) address)))))
 
 ;; =============================================================================
 ;; Deterministic sites
@@ -212,17 +217,53 @@
         (do (spindel/update-in-world! w [:inference :log-weight] (fn [lw] (+ (or lw 0.0) log-weight)))
             [:value nil])))))
 
+(def ^:no-doc choice-required-args {'choose 1 'sample 1 'observe 2})
+
+(defn ^:no-doc prepare-choice
+  "Precompute value offsets and flag observations that can be offered inline."
+  [{:keys [effect form]}]
+  (when-let [option-start (get choice-required-args (symbol (name effect)))]
+    (let [args (rest form)
+          options (nthnext args option-start)
+          keys (take-nth 2 options)]
+      (when (and (<= option-start (count args))
+                 (even? (count options))
+                 (every? site-options keys))
+        (cond-> {::option-offsets (zipmap keys (range (inc option-start) (count args) 2))}
+          (and (= "observe" (name effect)) (every? #{:id} keys))
+          (assoc ::inline-observation? true))))))
+
+(defn- choice-handler [effect]
+  (let [observe? (= 'observe effect)
+        option-start (get choice-required-args effect)]
+    (fn [args ctx]
+      (let [prepared (:prepared ctx)
+            offsets (::option-offsets prepared)]
+        (if (and observe? (::inline-observation? prepared))
+          (choose-op ctx (when-let [i (:id offsets)] (nth args i))
+                     {:dist (first args) :observed? true :value (second args)
+                      :options {} :site (:site ctx)}
+                     @prepared-dispatch)
+          (let [options (if offsets
+                          (reduce-kv (fn [opts k i] (assoc opts k (nth args i))) {} offsets)
+                          (site-options! (nthnext args option-start)))]
+            (choose-op ctx (:id options)
+                       {:dist (first args) :observed? (or observe? (contains? options :observe))
+                        :value (if observe? (second args) (:observe options))
+                        :options (dissoc options :id :observe) :site (:site ctx)}
+                       nil)))))))
+
 (def handlers
   "The spindel effect handlers `(fn [args ctx] op)` of the probabilistic effects,
   by name; a namespace that re-exports an effect registers its own symbol
   with the same handler (`foerster.core`)."
-  {'choose (fn [[source & opts] ctx] (choose-op source (site-options! opts) ctx))
-   'sample (fn [[source & opts] ctx] (choose-op source (site-options! opts) ctx))
-   'observe (fn [[source value & opts] ctx]
-              (choose-op source (assoc (site-options! opts) :observe value) ctx))
-   'factor (fn [[log-weight & opts] ctx]
-             (factor-op log-weight (boolean (:barrier (apply hash-map opts))) ctx))
-   'deterministic (fn [[value & opts] ctx] (deterministic-op value (apply hash-map opts) ctx))})
+  (let [choose (choice-handler 'choose)]
+    {'choose choose
+     'sample choose
+     'observe (choice-handler 'observe)
+     'factor (fn [[log-weight & opts] ctx]
+               (factor-op log-weight (boolean (:barrier (apply hash-map opts))) ctx))
+     'deterministic (fn [[value & opts] ctx] (deterministic-op value (apply hash-map opts) ctx))}))
 
 (defn register-probabilistic-effects!
   "Registers choose, sample, observe, factor and deterministic in namespace

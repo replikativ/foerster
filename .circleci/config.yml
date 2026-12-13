@@ -3,6 +3,18 @@ version: 2.1
 orbs:
   tools: replikativ/clj-tools@0
 
+jobs:
+  certified-replay:
+    executor: tools/clojurecli
+    steps:
+      - checkout
+      - run:
+          name: Test the experimental JVM compiler
+          command: >-
+            clojure -M:test:effect-compiler -d experiments
+            -n org.replikativ.foerster.choice-compiler-test
+            -n org.replikativ.foerster.terminal-compiler-test
+
 workflows:
   build-test-and-deploy:
     jobs:
@@ -26,6 +38,8 @@ workflows:
           context: docker-deploy
           requires:
             - tools/build
+      - certified-replay:
+          context: docker-deploy
       - tools/deploy:
           context:
             - clojars-deploy
@@ -37,6 +51,7 @@ workflows:
             - tools/format
             - tools/unittest
             - tools/cljstest
+            - certified-replay
       - tools/release:
           context:
             - github-token

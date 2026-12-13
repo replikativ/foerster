@@ -38,6 +38,18 @@
   #?(:clj Object :cljs default)
   (-draw-logpdf [_ _] nil))
 
+#?(:clj (def ^:private initial-draw-density-implementations (:impls DrawDensity)))
+
+(defn ^:no-doc standard-draw-density?
+  "Whether scoring a draw uses the library default, with no custom method."
+  [law]
+  #?(:clj (let [implementations (:impls DrawDensity)]
+            (and (not (instance? org.replikativ.foerster.dist.DrawDensity law))
+                 (or (identical? implementations initial-draw-density-implementations)
+                     (identical? (get initial-draw-density-implementations Object)
+                                 (find-protocol-impl DrawDensity law)))))
+     :cljs false))
+
 (defn distribution? [x] (satisfies? Distribution x))
 (defn draw "A sample of `d`." [d] (-draw d))
 (defn logpdf "The log density (log mass) of `d` at `x`." [d x] (-logpdf d x))

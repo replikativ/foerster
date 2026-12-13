@@ -40,6 +40,20 @@
 (defn- log-normal [v mean sd]
   (dist/logpdf (dist/normal mean sd) v))
 
+(deftest proposal-summary-follows-trace-entries-and-order
+  (let [original {:trace/order [:x :y :z]
+                  :trace/entries {:x {:site itrace/choose-site :value 1 :note {:log-prob 1.0e16}}
+                                  :y {:site itrace/choose-site :value 2 :note {:observed? true :log-prob -1.0e16}}
+                                  :z {:site itrace/factor-site :note {:log-prob -0.5}}}}
+        summarized (itrace/with-proposal-summary original)
+        reordered (assoc summarized :trace/order [:x :z :y])
+        edited (assoc-in summarized [:trace/entries :x :value] 3)]
+    (is (= (itrace/latent-index original) (itrace/latent-index summarized)))
+    (is (= {:x 1} (itrace/choices summarized)))
+    (is (= -0.5 (itrace/log-joint summarized)))
+    (is (= 0.0 (itrace/log-joint reordered)))
+    (is (= {:x 3} (itrace/choices edited)))))
+
 (deftest assess-is-the-hand-computed-log-joint
   (with-session [root session]
     (let [t (await-cps (trace/run session

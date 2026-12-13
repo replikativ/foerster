@@ -122,3 +122,31 @@ weight against the change in log joint.
 
 The [pilot results](results/changepoint/README.md) include the fixed-budget
 sweep and a longer run at eight observations.
+
+### Certified replay
+
+The JVM experiment is available in this checkout with `:effect-compiler`.
+Call `org.replikativ.foerster.terminal-compiler/install!` before compiling an
+`analysis/model`. The involutive MH kernel can use detached replay, and
+single-site MH can use prepared observations during world replay. The
+compiler checks the model's terminal region and its runtime inputs. Mixed
+models can keep an async prefix in the world and replay an eligible suffix
+locally. Unsupported calls and data use ordinary world replay.
+The detached region also requires an isolated task turn. With
+`:world-policy :fork`, another live run in the caller's world can cause the
+compiler to use ordinary replay.
+
+The recursive study compares ordinary, world-backed, detached, and selective
+replay, including a model with helpers in another namespace. It verifies
+identical seeded changepoint chains across the compiled arms. The mixed study
+also checks world effects and draws when async work occurs before or inside
+the candidate region.
+
+```sh
+mkdir -p target
+clojure -M:effect-compiler:changepoint-bench \
+  -i experiments/comparison/clj/changepoint_regions.clj \
+  -e '(comparison.changepoint-regions/-main "target/certified-changepoint.edn" "smoke")'
+clojure -M:effect-compiler -i experiments/comparison/clj/mixed_regions.clj \
+  -e '(comparison.mixed-regions/-main "target/certified-mixed.edn")'
+```
