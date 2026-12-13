@@ -127,7 +127,7 @@ sweep and a longer run at eight observations.
 
 The JVM experiment is available in this checkout with `:effect-compiler`.
 Call `org.replikativ.foerster.terminal-compiler/install!` before compiling an
-`analysis/model`. The involutive MH kernel can use detached replay, and
+`analysis/model`. Involutive and random-walk MH can use detached replay, and
 single-site MH can use prepared observations during world replay. The
 compiler checks the model's terminal region and its runtime inputs. Mixed
 models can keep an async prefix in the world and replay an eligible suffix
@@ -135,6 +135,28 @@ locally. Unsupported calls and data use ordinary world replay.
 The detached region also requires an isolated task turn. With
 `:world-policy :fork`, another live run in the caller's world can cause the
 compiler to use ordinary replay.
+
+For ordinary `:rmh`, no per-inference flag is required. The driver still
+selects sites and decides acceptance. A symmetric walk with unchanged
+structure can score the suffix from the proposed site. A discrete proposal,
+redraw or changed structure uses the general MH ratio. Cycles and mixtures
+of built-in random walks also qualify. A custom kernel or another sibling
+that may require individual savepoints keeps the whole composition on the
+ordinary path.
+
+The golf comparison alternates six pairs of runs, checking every seeded
+draw and complete trace. The separate four-chain run includes the explicit
+`:compiled? true` driver, which returns latent-only traces and uses different
+random streams. Compare its posterior estimates and throughput. The static
+compiler also offers `inference.compiled/compile-density` for applications
+that only need a log joint and its coordinate order.
+
+```sh
+clojure -J-XX:ActiveProcessorCount=1 -J-Xmx3g -M:effect-compiler \
+  -i experiments/comparison/clj/walk_regions.clj -e '(comparison.walk-regions/-main "1000")'
+clojure -J-XX:ActiveProcessorCount=1 -J-Xmx5g -M:effect-compiler \
+  -i experiments/comparison/clj/walk_regions.clj -e '(comparison.walk-regions/full-golf)'
+```
 
 The recursive study compares ordinary, world-backed, detached, and selective
 replay, including a model with helpers in another namespace. It verifies

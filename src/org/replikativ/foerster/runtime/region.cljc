@@ -139,7 +139,7 @@
        (inert-vector? (:weights law))
        (every? double? (:weights law))))
 
-(defn ^:no-doc supported-law? [law]
+(defn- supported-law? [law]
   ;; Trust exact compiler-supported distribution records; a user protocol
   ;; implementation may perform effects in its sampler or scoring function.
   (and (nil? (meta law))
