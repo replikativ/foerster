@@ -162,12 +162,16 @@
           model-var (ns-resolve 'comparison.changepoint 'model)
           run-case (ns-resolve 'comparison.changepoint 'run-case)
           {:keys [ordinary compiled selective named]} (compile-models)
-          modes [:ordinary :forked :detached :selective :named]
+          modes (if (= selection "indexed")
+                  [:selective :indexed :named]
+                  [:ordinary :forked :detached :selective :named])
           offer region/candidate
           fork savepoint/fork!
           ^ThreadMXBean bean (ManagementFactory/getThreadMXBean)
           _ (.setThreadAllocatedMemoryEnabled bean true)
           selected (case selection
+                     "indexed" [[8 320 80 8 6] [32 320 80 4 6] [128 320 80 3 6] [512 120 30 3 6]
+                                [128 1500 500 2 6]]
                      "smoke" [[8 32 8 1 2]]
                      "large" [[512 120 30 2 3]]
                      "historical" [[128 1500 500 2 4]]
@@ -177,9 +181,9 @@
         (let [run! (fn [mode n draws burn]
                      (let [before (.getTotalThreadAllocatedBytes bean)
                            result (with-redefs-fn
-                                    (cond-> {model-var (case mode :ordinary ordinary :selective selective :named named compiled)}
+                                    (cond-> {model-var (case mode :ordinary ordinary (:selective :indexed) selective :named named compiled)}
                                       (= mode :forked) (assoc #'region/candidate (constantly nil)))
-                                    #(run-case fixture n draws burn executor "split-merge" false))]
+                                    #(run-case fixture n draws burn executor (if (= mode :indexed) "indexed" "split-merge") false))]
                        (assoc result :mode mode :bytes (- (.getTotalThreadAllocatedBytes bean) before))))
               coverage (into {}
                              (map (fn [mode]
@@ -199,8 +203,11 @@
           (doseq [mode (remove #{:ordinary :forked} modes)]
             (assert (= 240 (get-in coverage [mode :detached])) [mode coverage])
             (assert (zero? (get-in coverage [mode :forks])) [mode coverage]))
-          (doseq [mode [:selective :named]]
+          (doseq [mode (filter #{:selective :indexed :named} modes)]
             (assert (pos? (get-in coverage [mode :reused-observations])) [mode coverage]))
+          (when (= selection "indexed")
+            (with-redefs-fn {model-var selective}
+              #(run-case fixture 32 100 20 executor "indexed" true)))
           (let [rows (mapv #(apply trials run! modes %) selected)]
             (spit out (str (pr-str {:java (System/getProperty "java.version")
                                     :workers 1 :coverage coverage :results rows}) "\n"))))))

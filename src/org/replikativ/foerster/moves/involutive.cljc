@@ -149,6 +149,9 @@
                 optional immutable view for `:propose` and `:log-q`. Pure `:init`
                 takes choices. Pure `:update` takes the old view, new choices and
                 `{:added {address value}, :removed #{address}, :changed {address value}}`.
+                It must yield the same proposal distribution as rebuilding with
+                :init. Computing edits scans the active choices. Equal values
+                with different identities may be reported as changed.
                 The acceptance decision also settles the view. `:involution`
                 continues to take choices.
 

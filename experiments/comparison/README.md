@@ -150,3 +150,30 @@ clojure -M:effect-compiler:changepoint-bench \
 clojure -M:effect-compiler -i experiments/comparison/clj/mixed_regions.clj \
   -e '(comparison.mixed-regions/-main "target/certified-mixed.edn")'
 ```
+
+### Incremental split/merge proposals
+
+Run from the repository root with the same Julia environment as above.
+
+```sh
+mkdir -p target
+clojure -J-Xmx2g -J-XX:ActiveProcessorCount=1 -M:effect-compiler:changepoint-bench \
+  -i experiments/comparison/clj/changepoint_regions.clj \
+  -e '(comparison.changepoint-regions/-main "target/indexed.edn" "indexed")'
+JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 julia --project=experiments/comparison/gen \
+  experiments/comparison/gen/changepoint_regions.jl target/gen.json
+```
+
+Compare `:selective` (scan) with `:indexed` on the same compiled model.
+The optional `:proposal-state` maintains sorted candidate sets for refresh,
+split and merge. A leaf edit affects that node and its parent. Finding edits
+still scans the active choices, and a changed candidate set needs a new
+selection vector when sampled. The extra bookkeeping can cost more than
+scanning on tiny trees. The `:named` arm uses a named model helper and scans.
+
+An untimed checked run compares each candidate index with a full scan and
+checks the involution. Timed runs rotate arm order and require identical
+seeded split-count chains across Foerster arms. Compare six-run medians
+for four serial chains including burn-in. The 512-point fixture repeats
+the 128-point series four times. Gen uses its own RNG and dynamic update.
+Elapsed time measures throughput, not effective sample size.

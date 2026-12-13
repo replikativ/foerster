@@ -169,6 +169,35 @@
          (is (some? (region/pending-seed candidate)))
          (is (= [true 0.5] (:trace/result candidate))))))))
 
+(deftest detached-proposals-score-the-candidate-view-and-settle-on-acceptance
+  (let [model (compile-model '(analysis/model [] (sample (dist/flip 0.5) :id :x :init false)) true)
+        initializations (atom 0)
+        forward (atom [])
+        reverse-views (atom [])
+        spec {:proposal-state {:init (fn [choices] (swap! initializations inc) (:x choices))
+                               :update (fn [old choices edits]
+                                         (is (= {:x (not old)} (:changed edits)))
+                                         (:x choices))}
+              :propose (fn [view] (swap! forward conj view) {:aux nil :log-q 0.0})
+              :log-q (fn [view _] (swap! reverse-views conj view) 0.0)
+              :involution (fn [choices _]
+                            {:choices {:x (not (:x choices))} :aux nil :log-jacobian 0.0})}]
+    (in-session
+     (fn [world session]
+       (let [t (initial session model)
+             step (fn [trace accept?]
+                    (with-redefs [involutive/accept? (constantly accept?)]
+                      (:trace (await-op (involutive/step trace spec)))))
+             rejected (step t false)
+             accepted (step rejected true)
+             reverted (step accepted true)]
+         (is (region/terminal? t))
+         (is (every? #(identical? world (:trace/world %)) [rejected accepted reverted]))
+         (is (= 1 @initializations))
+         (is (= [false false true] @forward))
+         (is (= [true true false] @reverse-views))
+         (is (= [false true false] (mapv :trace/result [rejected accepted reverted]))))))))
+
 (defn- mixed-run [model detached?]
   (let [world (sp/world)
         visited (atom [])
