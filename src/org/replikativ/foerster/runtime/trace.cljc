@@ -903,7 +903,7 @@
                       (update :log-weight (fnil + 0.0) score))]
       (-> decision
           (assoc-in [:note :barrier] barrier)
-          (assoc :state (assoc state :inference updated))))))
+          (assoc :updates {:inference updated})))))
 
 (defn- inline-observation-policy [move {:keys [until] :as opts}]
   (let [{:keys [interventions noise simulate-observed? temperature]} (policy-options move)]
