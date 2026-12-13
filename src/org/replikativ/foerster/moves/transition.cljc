@@ -303,8 +303,11 @@
 (defn- region-kernel? [kernel]
   ;; Every leaf must be able to consume the same retained trace. An
   ;; arbitrary sibling may require a savepoint at each latent.
-  (or (= :involutive (k/transition-id kernel))
-      (every? #(= :random-walk-mh (k/transition-id %)) (leaves kernel))))
+  ;; A custom kernel can choose the same name as a built-in move.
+  (letfn [(builtin? [id leaf]
+            (and (not (k/custom-kernel? leaf)) (= id (k/transition-id leaf))))]
+    (or (builtin? :involutive kernel)
+        (every? #(builtin? :random-walk-mh %) (leaves kernel)))))
 
 (defn- run-markov-chain
   "One chain in its own world: run the model, move it `iterations` times,

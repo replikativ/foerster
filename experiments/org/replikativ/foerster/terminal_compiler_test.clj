@@ -664,3 +664,20 @@
       (let [r (walk-run model [] k)]
         (is (= expected (:hits r)))
         (is (= (:draws r) (:draws (walk-run ordinary [] k))))))))
+
+(deftest a-custom-kernels-name-does-not-authorize-detached-execution
+  (let [model (compile-model '(analysis/model []
+                                             (sample (dist/normal 0.0 1.0) :id :x)) true)
+        visited (atom [])
+        custom (fn [id]
+                 (kernel/kernel 1 (fn [t _]
+                                    (swap! visited conj [(region/terminal? t)
+                                                         (some? (get-in t [:trace/entries :x :savepoint]))])
+                                    (fn [resolve _] (resolve {:trace t :accepted? false})))
+                                {:id id :samples :all}))]
+    (doseq [k [(custom :random-walk-mh)
+               (custom :involutive)
+               (kernel/cycle 1 [(kernel/random-walk-mh-kernel 1)
+                                (custom :random-walk-mh)] {:samples :all})]]
+      (walk-run model [] k))
+    (is (= (repeat 3 [false true]) @visited))))
