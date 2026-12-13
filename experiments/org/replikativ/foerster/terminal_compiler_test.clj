@@ -681,3 +681,20 @@
                                 (custom :random-walk-mh)] {:samples :all})]]
       (walk-run model [] k))
     (is (= (repeat 3 [false true]) @visited))))
+
+(deftest open-printers-never-run-speculatively
+  (let [calls (atom 0)]
+    (defmethod print-method ::custom [value writer]
+      (.write ^java.io.Writer writer (str (swap! calls inc))))
+    (try
+      (let [model (compile-model
+                   '(analysis/model []
+                                    (let [p (pr-str (with-meta [1 2] {:type ::custom}))
+                                          x (sample (dist/flip 0.5) :id :x)]
+                                      [p {:x x}])) true)]
+        (in-session
+         (fn [_ s]
+           (let [t (initial s model)]
+             (is (= "1" (first (:trace/result t))))
+             (is (= 1 @calls))))))
+      (finally (remove-method print-method ::custom)))))

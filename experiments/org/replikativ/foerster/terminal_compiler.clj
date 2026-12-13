@@ -107,7 +107,13 @@
 (def ^:private runtime-registry
   (beichte/extend-registry
    (beichte/default-registry)
-   {#'dist/binomial :pure #'dist/normal :pure #'dist/flip :pure #'dist/bernoulli :pure #'dist/discrete :pure
+   ;; Beichte 0.2.10 predates the correction for implicit printer callbacks.
+   {#'pr-str :io #'prn-str :io #'print-str :io #'println-str :io
+    #'str :io #'format :io
+    ["java.lang.String" 'format] :io
+    ["java.lang.String" 'valueOf] :io
+    ["clojure.lang.IFn" 'applyTo] :io
+    #'dist/binomial :pure #'dist/normal :pure #'dist/flip :pure #'dist/bernoulli :pure #'dist/discrete :pure
     ;; Class loading depends on the world turn's thread context and can run an initializer.
     ["clojure.lang.RT" 'classForName] :io
     ["clojure.lang.RT" 'classForNameNonLoading] :io
