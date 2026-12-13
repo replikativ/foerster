@@ -166,17 +166,22 @@
                     (recur (inc i))))))))
 
 (defn- same-law? [a b]
+  ;; Reuse keeps the entire record in both the payload and the note.
+  ;; Both records must contain only the fields compared below. Counting
+  ;; avoids inspecting arbitrary extension values or invoking their equality.
   (and (identical? (type a) (type b))
        (cond
          (instance? #?(:clj org.replikativ.foerster.dist.Normal :cljs dist/Normal) a)
-         (and (same-scalar? (:mu a) (:mu b)) (same-scalar? (:sigma a) (:sigma b)))
+         (and (= 2 (count a) (count b))
+              (same-scalar? (:mu a) (:mu b)) (same-scalar? (:sigma a) (:sigma b)))
 
          (instance? #?(:clj org.replikativ.foerster.dist.Discrete :cljs dist/Discrete) a)
-         (and (discrete-law? b) (same-scalar? (:total a) (:total b))
+         (and (= 2 (count a) (count b))
+              (discrete-law? b) (same-scalar? (:total a) (:total b))
               (same-inputs? (:weights a) (:weights b) same-scalar?))
 
-         :else
-         (same-scalar? (:p a) (:p b)))))
+         :else ; Flip and Bernoulli
+         (and (= 1 (count a) (count b)) (same-scalar? (:p a) (:p b))))))
 
 (defn- same-capture? [a b]
   (or (identical? a b)

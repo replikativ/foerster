@@ -323,6 +323,34 @@
                    (trace/release-against! t' t))))))))
       (finally (remove-ns ns-name)))))
 
+(deftest extended-laws-refresh-observation-entries
+  (let [model (compile-model
+               '(analysis/model []
+                                (let [x (sample (dist/flip 0.5) :id :x :init false)
+                                      normal (dist/normal 0.0 1.0)]
+                                  (observe (assoc normal :tag x) 0.0 :id :normal)
+                                  (observe (assoc (dist/flip 0.5) :tag x) true :id :flip)
+                                  (observe (assoc (dist/bernoulli 0.5) :tag x) 1 :id :bernoulli)
+                                  (observe (assoc (dist/discrete [1.0 2.0]) :tag x) 0 :id :discrete)
+                                  (observe (if x normal (assoc normal :tag false)) 0.0 :id :removed)
+                                  (observe (if x (assoc normal :tag true) normal) 0.0 :id :added)
+                                  (observe normal 0.0 :id :plain)
+                                  x))
+               true)]
+    (in-session
+     (fn [_ session]
+       (let [t (initial session model)
+             detached (replay t :x {:x true} {})
+             ordinary (replay t :x {:x true} {::trace/regions? false})]
+         (is (some? (region/pending-seed detached)))
+         (is (= (pointwise ordinary) (pointwise detached)))
+         (doseq [id [:normal :flip :bernoulli :discrete :removed :added]
+                 field [:payload :note]]
+           (let [path [:trace/entries id field :dist]]
+             (is (= (get-in ordinary path) (get-in detached path)) (str id " " field))))
+         (is (identical? (get-in t [:trace/entries :plain])
+                         (get-in detached [:trace/entries :plain]))))))))
+
 (deftest changed-observations-preserve-signed-zero
   (let [model (compile-model
                '(analysis/model []
