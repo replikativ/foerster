@@ -10,7 +10,6 @@
             [org.replikativ.foerster.runtime.trace :as trace]
             [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.spindel.core :as sp]
-            [org.replikativ.spindel.impl.engine :as engine]
             [org.replikativ.spindel.savepoint :as savepoint]
             [org.replikativ.spindel.trace :as sp-trace]))
 
@@ -28,10 +27,7 @@
 
 (defn- compile-model [form prepared?]
   (binding [*ns* (the-ns 'org.replikativ.foerster.choice-compiler-test)]
-    (compiler/install! (case prepared?
-                         :region compiler/prepare-region
-                         true effects/prepare-choice
-                         (constantly nil)))
+    (compiler/install! (if prepared? effects/prepare-choice (constantly nil)))
     (try
       (eval form)
       (finally (compiler/install! (constantly nil))))))
@@ -109,24 +105,38 @@
     (is (= ::effects/invalid-site-options (get-in error [:error :type])))
     (is (= error (run (compile-model invalid false) {})))))
 
+(deftest unhandled-prepared-observation-scores-once-and-returns-its-value
+  (let [form '(fn [] (sp/task (infer/observe (dist/flip 0.75) false :id :y)))]
+    (doseq [prepared? [false true]]
+      (let [model (compile-model form prepared?)
+            w (sp/world)]
+        (try
+          (is (false? (sp/with-world w (sp/value (model) 5000 ::timeout))))
+          (is (= (dist/logpdf (dist/flip 0.75) false)
+                 (sp/get-in-world w [:inference :log-weight])))
+          (finally
+            (sp/release-world! w)
+            (is (sp/await-complete w 5000 false))))))))
+
 (deftest prepared-observations-follow-the-current-inference-policy
   (let [body '(fn []
                 (sp/task
                  (let [x (sample (dist/flip 0.4) :id :x :init false)
                        center (if x 1.0 0.0)]
-                   (infer/observe (dist/normal center 1.0) 0.5 :id :before)
+                   (if x
+                     (infer/observe (dist/normal center 1.0) 0.5 :id :before)
+                     (infer/observe (dist/normal 0.0 1.0) 0.5 :id :before))
                    (let [v (sp/await (sp/task 0.25))]
                      (infer/observe (dist/flip 0.7) x :id :boolean)
                      (infer/observe (dist/normal center 1.0) v :id :after)
                      x))))
         ordinary (compile-model body false)
         prepared (compile-model body true)
-        region (compile-model body :region)
         inlined (atom [])
-        inline-op sp-trace/inline-op
-        capture (fn [site payload address]
-                  (when-let [op (inline-op site payload address)]
-                    (swap! inlined conj address)
+        dispatch sp-trace/prepared-op
+        capture (fn [w site payload address]
+                  (let [op (dispatch w site payload address)]
+                    (when (= :value (first op)) (swap! inlined conj address))
                     op))
         replay (fn [model opts]
                  (let [root (sp/world)
@@ -158,18 +168,18 @@
                            (finally
                              (sp/release-world! root)
                              (is (sp/await-complete root 15000 false))))))]
-    (with-redefs [sp-trace/inline-op capture]
+    (with-redefs [sp-trace/prepared-op capture]
       (let [baseline (replay ordinary {})]
         (is (true? (:result baseline)))
         (is (= :x (:restart baseline)))
         (is (= baseline (replay prepared {})))
         (is (= [:before :after] @inlined)))
       (reset! inlined [])
-      (is (= (replay ordinary {}) (replay region {::trace/replay? true})))
+      (is (= (replay ordinary {}) (replay prepared {::trace/replay? true})))
       (is (empty? @inlined))
       (let [original dist/logpdf]
         (with-redefs [dist/logpdf (fn [law value] (+ 1.0 (original law value)))]
-          (is (= (replay ordinary {}) (replay region {})))
+          (is (= (replay ordinary {}) (replay prepared {})))
           (is (empty? @inlined))))
       (let [opts {:until #(= :before (:savepoint/address %))}
             parked (replay prepared opts)]
@@ -179,10 +189,9 @@
       (let [baseline (particle-run ordinary)]
         (is (= 3 (:barriers baseline)))
         (is (= baseline (particle-run prepared)))
-        (is (= baseline (particle-run region)))
         (is (empty? @inlined))))))
 
-(deftest offered-loop-shares-addresses-and-resumes-after-a-refused-offer
+(deftest prepared-loop-checks-each-observation-once-across-publication
   (let [body '(fn [prefix calls]
                 (sp/task
                  (let [scale (sp/await (sp/task (swap! prefix inc)
@@ -198,8 +207,8 @@
                                             :id false)
                              (recur (inc i)))
                          x))))))
-        offered (atom [])
-        offer engine/offer-custom-effect!
+        decisions (atom [])
+        decide @#'trace/inline-observation
         trial (fn [strategy stop?]
                 (let [model (compile-model body strategy)
                       root (sp/world)
@@ -224,19 +233,20 @@
                       (await-op (savepoint/close-op session))
                       (sp/release-world! root)
                       (is (sp/await-complete root 15000 false))))))]
-    (with-redefs [engine/offer-custom-effect! (fn [effect args site prepared]
-                                                (let [ok (offer effect args site prepared)]
-                                                  (swap! offered conj (boolean ok))
-                                                  ok))]
-      (let [ordinary (trial true false)]
+    (with-redefs [trace/inline-observation
+                  (fn [& args]
+                    (let [result (apply decide args)]
+                      (swap! decisions conj (boolean result))
+                      result))]
+      (let [ordinary (trial false false)]
         (is (nil? (:error ordinary)))
         (is (= 1 (:prefix ordinary)))
         (is (= [0 1 2 3 4] (:calls ordinary)))
-        (is (= ordinary (trial :region false)))
-        (is (= [true true false true true] (vec (drop 5 @offered)))))
-      (reset! offered [])
-      (let [frontier (trial true true)]
+        (is (= ordinary (trial true false)))
+        (is (= [true true false true true] @decisions)))
+      (reset! decisions [])
+      (let [frontier (trial false true)]
         (is (:pending frontier))
         (is (= [0] (:calls frontier)))
-        (is (= frontier (trial :region true)))
-        (is (not-any? true? @offered))))))
+        (is (= frontier (trial true true)))
+        (is (empty? @decisions))))))

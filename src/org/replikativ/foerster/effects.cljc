@@ -68,12 +68,12 @@
 ;; Choose Effect Handler
 ;; =============================================================================
 
-(defonce ^:private inline-choice (atom nil))
+(defonce ^:private prepared-dispatch (atom nil))
 
-(defn ^:no-doc install-inline-observations! [offer]
-  (reset! inline-choice offer))
+(defn ^:no-doc install-inline-observations! [dispatch]
+  (reset! prepared-dispatch dispatch))
 
-(defn ^:no-doc inline-observations? [] (some? @inline-choice))
+(defn ^:no-doc inline-observations? [] (some? @prepared-dispatch))
 
 (defn- forward-choose
   "A choose site outside inference: forward simulation. A site is addressed
@@ -96,31 +96,25 @@
 
       :else [:value (dist/draw source)])))
 
+(defn- forward-options [{:keys [options observed? value]}]
+  (cond-> options observed? (assoc :observe value)))
+
 (defn- choose-op
-  "A choose site is a savepoint when its world handles `:inference/choose`: it
-  is published, and a trace policy decides and scores it (`foerster.runtime.trace`).
-  Otherwise it is forward simulation. `:site` (the call site, as spindel hashes
-  it) matches it to its static site (`foerster.analysis`). In a tracked
-  region (`foerster.tracked`) the site is decided and recorded there."
-  [source options ctx]
-  (let [address (sp/address (:id options) ctx)
-        w (spindel/current-world)
-        payload {:dist source
-                 :observed? (contains? options :observe)
-                 :value (:observe options)
-                 :options (dissoc options :id :observe)
-                 :site (:site ctx)}]
-    (case (tracked/site-mode w ctx)
-      ;; in a tracked region: recorded, not published
-      :tracked (do (when (:stream options) (throw (tracked/barrier-ex address)))
-                   (tracked/tracked-op ctx :inference/choose address payload
-                                       #(tracked/forward-choose w source options address)))
-      (or (when (get-in ctx [:prepared ::inline-observation?])
-            (when-let [offer @inline-choice]
-              (offer :inference/choose payload address)))
-          (if (sp/handled? w :inference/choose)
-            (sp/publish-op :inference/choose payload address)
-            (forward-choose source options address))))))
+  "Tracked frames own their choices. Otherwise the active trace handler
+  decides whether a prepared observation is recorded now or published.
+  An unhandled site uses forward simulation."
+  [ctx id payload dispatch]
+  (let [address (sp/address id ctx)
+        w (spindel/current-world)]
+    (if (= :tracked (tracked/site-mode w ctx))
+      (do (when (:stream (:options payload)) (throw (tracked/barrier-ex address)))
+          (tracked/tracked-op ctx :inference/choose address payload
+                              #(tracked/forward-choose w (:dist payload) (forward-options payload) address)))
+      (or (if dispatch
+            (dispatch w :inference/choose payload address)
+            (when (sp/handled? w :inference/choose)
+              (sp/publish-op :inference/choose payload address)))
+          (forward-choose (:dist payload) (forward-options payload) address)))))
 
 ;; =============================================================================
 ;; Deterministic sites
@@ -243,20 +237,21 @@
   (let [observe? (= 'observe effect)
         option-start (get choice-required-args effect)]
     (fn [args ctx]
-      (let [options (if-let [offsets (get-in ctx [:prepared ::option-offsets])]
-                      (reduce-kv (fn [opts k i] (assoc opts k (nth args i))) {} offsets)
-                      (site-options! (nthnext args option-start)))]
-        (choose-op (first args) (cond-> options observe? (assoc :observe (second args))) ctx)))))
-
-(defn ^:no-doc offer-observation [args ctx]
-  (let [world (spindel/current-world)]
-    (when-not (= :tracked (tracked/site-mode world ctx))
-      (let [id-offset (get-in ctx [:prepared ::option-offsets :id])
-            address (sp/address (when id-offset (nth args id-offset)) ctx)
-            payload {:dist (nth args 0) :observed? true :value (nth args 1)
-                     :options {} :site (:site ctx)}]
-        (when-let [offer @inline-choice]
-          (offer :inference/choose payload address))))))
+      (let [prepared (:prepared ctx)
+            offsets (::option-offsets prepared)]
+        (if (and observe? (::inline-observation? prepared))
+          (choose-op ctx (when-let [i (:id offsets)] (nth args i))
+                     {:dist (first args) :observed? true :value (second args)
+                      :options {} :site (:site ctx)}
+                     @prepared-dispatch)
+          (let [options (if offsets
+                          (reduce-kv (fn [opts k i] (assoc opts k (nth args i))) {} offsets)
+                          (site-options! (nthnext args option-start)))]
+            (choose-op ctx (:id options)
+                       {:dist (first args) :observed? (or observe? (contains? options :observe))
+                        :value (if observe? (second args) (:observe options))
+                        :options (dissoc options :id :observe) :site (:site ctx)}
+                       nil)))))))
 
 (def handlers
   "The spindel effect handlers `(fn [args ctx] op)` of the probabilistic effects,
