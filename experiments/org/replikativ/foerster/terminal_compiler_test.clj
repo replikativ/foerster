@@ -698,3 +698,14 @@
              (is (= "1" (first (:trace/result t))))
              (is (= 1 @calls))))))
       (finally (remove-method print-method ::custom)))))
+
+(deftest dynamic-reads-stay-in-the-model-task
+  (let [model (compile-model
+               '(analysis/model []
+                                (let [x (sample (dist/flip 0.5) :id :x)]
+                                  [x *print-readably*])) true)]
+    (in-session
+     (fn [_ s]
+       (let [t (initial s #(binding [*print-readably* false] (model)))]
+         (is (false? (second (:trace/result t))))
+         (is (not (region/terminal? t))))))))

@@ -107,7 +107,8 @@
 (def ^:private runtime-registry
   (beichte/extend-registry
    (beichte/default-registry)
-   ;; Beichte 0.2.10 predates the correction for implicit printer callbacks.
+   ;; Replay can cross dynamic printer bindings even when conversion is pure.
+   ;; Keep this stricter contract local to speculative execution.
    {#'pr-str :io #'prn-str :io #'print-str :io #'println-str :io
     #'str :io #'format :io
     ["java.lang.String" 'format] :io
@@ -126,7 +127,7 @@
   ;; Link the declared runtime once. Individual programs retain only their
   ;; resolved targets and check them at entry and replay.
   (into {} (keep (fn [[entry _]]
-                   (when (and (var? entry) (bound? entry))
+                   (when (and (var? entry) (not (.isDynamic ^Var entry)) (bound? entry))
                      [entry (.getRawRoot ^Var entry)])))
         runtime-registry))
 
