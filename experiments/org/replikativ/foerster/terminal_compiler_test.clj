@@ -667,7 +667,7 @@
 
 (deftest a-custom-kernels-name-does-not-authorize-detached-execution
   (let [model (compile-model '(analysis/model []
-                                             (sample (dist/normal 0.0 1.0) :id :x)) true)
+                                              (sample (dist/normal 0.0 1.0) :id :x)) true)
         visited (atom [])
         custom (fn [id]
                  (kernel/kernel 1 (fn [t _]
