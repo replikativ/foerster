@@ -269,13 +269,7 @@
     d
     (fn [sp old-entry]
       (let [site (site-of sp old-entry)]
-        (when-let [{:keys [value symmetric? log-q]} (proposal/propose d site)]
-          (if symmetric?
-            {:value value :symmetric? true}
-            (let [reverse (when (and old-entry (not (proposal/prior? d)))
-                            (proposal/log-q d (assoc site :old value) (:value old-entry)))]
-              (cond-> {:value value :log-proposal log-q}
-                (some? reverse) (assoc :reverse-log-proposal reverse)))))))))
+        (proposal/decision d site)))))
 
 (defn targeted
   "`draw` (a policy `:draw`: a function or a `foerster.proposal`) deciding
@@ -549,7 +543,8 @@
   is the policy a driver runs with, not one a wrapper delegates to, so a
   wrapper's own checks apply to the region's sites as to the others."
   ([policy trace] (controlling policy trace false))
-  ([policy trace region?]
+  ([policy trace region?] (controlling policy trace region? (policy-options policy)))
+  ([policy trace region? region-options]
    (let [entries (:trace/entries trace)
          first-site? (when (region/authorized? trace) (volatile! true))]
      (with-meta
@@ -561,7 +556,7 @@
            (when (= tracked/tracked-site (:savepoint/site sp))
              (tracked/install-controller! (:savepoint/world sp) {:policy policy :old-entries entries}))
            (if (and region? (= region/entry-site (:savepoint/site sp)))
-             (region/entry-decision sp (policy-options policy) trace decision)
+             (region/entry-decision sp region-options trace decision)
              decision)))
        (meta policy)))))
 
@@ -926,12 +921,17 @@
          run-opts (assoc (replay-opts opts) :anchor? anchor)
          inline (when (and (::inline-observations? opts) (not (::replay? opts)))
                   (inline-observation-policy move run-opts))
+         ;; The world policy retains the authoritative proposal, including
+         ;; its delayed trace. A certified scalar walk never reads that trace.
+         local-options (if-let [walk (::walk opts)]
+                         {:keep? true ::choice/walk [(first targets) walk]}
+                         (policy-options move))
          region? (and (::regions? opts) (region/authorized? t) (nil? (:until opts))
                       (identical? anchor? anchor)
                       (not (::replay? opts))
                       (contains? (meta move) ::options)
-                      (region/policy-supported? (policy-options move)))
-         local (when region? (region/candidate t from (policy-options move) (:seed opts)))
+                      (region/policy-supported? local-options))
+         local (when region? (region/candidate t from local-options (:seed opts)))
          finish (if (::proposal-summary? opts) with-proposal-summary with-latent)]
      (when-not from
        (throw (ex-info "No replay anchor precedes the requested sites"
@@ -940,7 +940,7 @@
              (if local
                (dissoc local ::proposal-summary ::latent)
                (cond-> (pcps/await (stopping-replay
-                                    (trace/replay t from (controlling move t region?)
+                                    (trace/replay t from (controlling move t region? local-options)
                                                   (cond-> run-opts inline (assoc :inline inline)))))
                  region? region/attach)))
             ::restart from))))
@@ -1155,26 +1155,33 @@
             (random/in-world-stream (:trace/world t) [::select iteration] #(select t iteration)))]
       (if-not (seq targets)
         {:trace t :accepted? false :log-ratio 0.0}
-        (let [draw (as-draw propose)
+        (let [seed (when-let [seed (sp/seed (:trace/world t))] (sp/derive-seed seed ::move iteration))
+              local? (and (region/authorized? t) (proposal/scalar-walk? propose)
+                          (not (or until keep-old? shared-anchors? temperature constraints policy-options
+                                   (::replay? opts) (:anchor? opts)))
+                          (identical? select uniform-site))
               move (policy (cond-> (assoc policy-options :keep? true
                                           :constraints (merge (:constraints policy-options) constraints)
-                                          :draw (targeted targets draw))
+                                          :draw (targeted targets propose))
                              (some? temperature) (assoc :temperature temperature)))
               proposed (pcps/await
                         (reexecute t targets move
                                    (cond-> (assoc (select-keys opts [:until :anchor? ::replay? ::rebuild-every])
                                                   ::inline-observations? true)
-                                     (sp/seed (:trace/world t))
-                                     (assoc :seed (sp/derive-seed (sp/seed (:trace/world t)) ::move iteration)))))]
+                                     local? (assoc ::walk propose ::regions? true ::proposal-summary? true)
+                                     seed (assoc :seed seed))))]
           (try
             (let [ratio (if (or (:trace/error proposed) (and until (not (:trace/pending proposed))))
                           ##-Inf
-                          (mh-log-ratio t proposed log-selection (::restart proposed)
-                                        (tempered-score (target-temperature opts))
-                                        (::changed proposed)))
+                          (or (when local? (region/walk-ratio t proposed (first targets)))
+                              (mh-log-ratio t proposed log-selection (::restart proposed)
+                                            (tempered-score (target-temperature opts))
+                                            (::changed proposed))))
                   accept? (and (not (#?(:clj Double/isNaN :cljs js/isNaN) ratio))
                                (or (>= ratio 0.0)
-                                   (random/in-world-stream (:trace/world proposed) ::accept #(random/accept-log? ratio))))]
+                                   (random/with-stream* (or (region/pending-seed proposed) (sp/seed (:trace/world proposed)))
+                                     ::accept #(random/accept-log? ratio))))
+                  proposed (if (and local? accept?) (region/accept! proposed) proposed)]
               (cond
                 (not accept?) (release-against! proposed t)
                 keep-old? nil

@@ -267,8 +267,9 @@
     (fn [trace {:keys [iteration adaptation-iteration] :as chain-opts}]
       (fn [resolve reject]
         (let [local-iteration (or adaptation-iteration iteration)
-              blocks (filterv #(block-site? trace %) (itrace/latent-addresses trace))]
-          (letfn [(others [t] (vec (remove #(block-site? t %) (itrace/latent-addresses t))))
+              latents (itrace/ordered-latent-addresses trace)
+              blocks (filterv #(block-site? trace %) latents)]
+          (letfn [(others [t] (vec (remove #(block-site? t %) (itrace/ordered-latent-addresses t))))
                   (go [t [address & more] moves accepted]
                       (if address
                         (let [dim (count (get-in t [:trace/entries address :value]))
@@ -292,7 +293,7 @@
                         (let [done (fn [t moves accepted]
                                      (resolve {:trace t :accepted? (pos? accepted) :moves moves
                                                :accepted-moves accepted}))]
-                          (if (seq (others t))
+                          (if (seq (if (empty? blocks) latents (others t)))
                             ((itrace/mh-step t (cond-> (assoc chain-opts :propose propose)
                                                  (seq blocks)
                                                  (assoc :select (fn [t' _]

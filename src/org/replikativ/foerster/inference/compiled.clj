@@ -75,11 +75,7 @@
                            f))
                  e))
 
-(defn compile-model
-  "The model applied to `args` compiled: {:addresses [a …] :log-density
-  (fn [^doubles x]) :draw (fn [] ^doubles x)}, latent values in the order of
-  :addresses. Throws ::not-static with the `refusals` when it cannot be."
-  [model & args]
+(defn- compile-instance [model args density-only?]
   (let [g (apply analysis/instance model args)
         why (refusals g)]
     (when (seq why)
@@ -114,10 +110,25 @@
                      `(fn [~inputs] (let ~bind (fn [~(with-meta x {:tag 'doubles})] ~(code expr index x))))
                      `(fn [~'_] (fn [~'_] '~value))))
           compile (fn [form] ((binding [*ns* ns] (eval form)) (vec args)))]
-      {:addresses (mapv #(:address ((:sites g) %)) latents)
-       :log-density (compile density)
-       :draw (compile draw)
-       :result (compile result)})))
+      (let [scorer {:addresses (mapv #(:address ((:sites g) %)) latents)
+                    :log-density (compile density)}]
+        (if density-only?
+          scorer
+          (assoc scorer :draw (compile draw) :result (compile result)))))))
+
+(defn compile-density
+  "Compile the static log joint alone. The score takes a double array in
+  :addresses order. It neither samples nor reconstructs the model result.
+  The same static eligibility checks apply as for compile-model."
+  [model & args]
+  (compile-instance model args true))
+
+(defn compile-model
+  "The model applied to `args` compiled: {:addresses [a …] :log-density
+  (fn [^doubles x]) :draw (fn [] ^doubles x)}, latent values in the order of
+  :addresses. Throws ::not-static with the `refusals` when it cannot be."
+  [model & args]
+  (compile-instance model args false))
 
 (defn rmh
   "Random-walk MH on a compiled model (`compile-model`), as `foerster.core`'s

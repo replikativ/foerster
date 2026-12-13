@@ -2,6 +2,7 @@
   "A terminal trace region of an inference-owned task."
   (:require [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.random :as random]
+            [org.replikativ.foerster.proposal :as proposal]
             [org.replikativ.foerster.runtime.choice :as choice]
             [org.replikativ.spindel.core :as sp]
             [org.replikativ.spindel.impl.engine :as engine]
@@ -125,7 +126,10 @@
            (every? (fn [[id value]] (and (inert? id) (inert? value))) m))))
 
 (defn policy-supported? [options]
-  (and (every? #{:init? :keep? :constraints :out-of-support ::choice/forced} (keys options))
+  (and (every? #{:init? :keep? :constraints :out-of-support ::choice/forced ::choice/walk} (keys options))
+       (or (nil? (::choice/walk options))
+           (let [[id p] (::choice/walk options)]
+             (and (inert? id) (proposal/scalar-walk? p) (scalar? (:step-size p)))))
        (inert-choice-map? (:constraints options))
        (inert-choice-map? (::choice/forced options))))
 
@@ -144,6 +148,8 @@
            (and (or (instance? #?(:clj org.replikativ.foerster.dist.Flip :cljs dist/Flip) law)
                     (instance? #?(:clj org.replikativ.foerster.dist.Bernoulli :cljs dist/Bernoulli) law))
                 (scalar? (:p law)))
+           (and (instance? #?(:clj org.replikativ.foerster.dist.Binomial :cljs dist/Binomial) law)
+                (scalar? (:n law)) (scalar? (:p law)))
            (discrete-law? law))))
 
 (defn- refuse! []
@@ -179,6 +185,10 @@
          (and (= 2 (count a) (count b))
               (discrete-law? b) (same-scalar? (:total a) (:total b))
               (same-inputs? (:weights a) (:weights b) same-scalar?))
+
+         (instance? #?(:clj org.replikativ.foerster.dist.Binomial :cljs dist/Binomial) a)
+         (and (= 2 (count a) (count b))
+              (same-scalar? (:n a) (:n b)) (same-scalar? (:p a) (:p b)))
 
          :else ; Flip and Bernoulli
          (and (= 1 (count a) (count b)) (same-scalar? (:p a) (:p b))))))
@@ -277,7 +287,11 @@
                          value)
                        (let [{v :value note :note w :weight}
                              (choice/plain law id observed? value {:init init} options old-entry
-                                           (choice/forced options id)
+                                           (if-let [[target walk] (::choice/walk options)]
+                                             (when (and (not observed?) (= id target))
+                                               (random/with-stream* seed id
+                                                 #(proposal/decision walk {:dist law :old (:value old-entry)})))
+                                             (choice/forced options id))
                                            #(random/with-stream* seed id (fn [] (dist/draw %))))
                              _ (when-not (inert? v) (refuse!))
                              payload {:dist law :observed? observed? :value value :site site
@@ -338,7 +352,7 @@
                      (run))))]
       (try
         (let [result (build decide memo)]
-          (when-not (inert? result) (refuse!))
+          (when-not (or (inert? result) (and (inert-choice-map? result) (nil? (meta result)))) (refuse!))
           {:result result :seq @sequence :weight @weight :barriers @barrier
            :calls (when reuse? (persistent! @calls)) :reused (if reuse? @reused 0)
            :summary {:joint @joint :choices (persistent! @choices) :latents (persistent! @latents)}
@@ -398,6 +412,35 @@
             (merge (:trace outcome))
             (assoc :trace/result (:result outcome) ::calls (:calls outcome)
                    ::pending-outcome outcome ::seed seed))))))
+
+(defn walk-ratio
+  "Score a symmetric walk on a fixed suffix without building proposal maps.
+  Require the same sequence of observed and latent sites, one symmetric
+  proposal, and retained values everywhere else. Sum each suffix in trace
+  order from the target as ordinary replay does. Otherwise decline and let
+  the general MH ratio account for redraws, births, deaths and selection."
+  [old candidate target]
+  (when (and (same-basis? old candidate) (::pending-outcome candidate))
+    (let [order (:trace/order old)
+          n (count order)
+          prior (:trace/entries old)
+          entries (:trace/entries candidate)
+          start (count (get-in old [::terminal :prefix :trace :trace/order]))]
+      (when (= order (:trace/order candidate))
+        (loop [i start, moving? false, before 0.0, after 0.0]
+          (if (= i n)
+            (when moving? (- after before))
+            (let [id (nth order i)
+                  a (:note (get prior id))
+                  b (:note (get entries id))
+                  here? (= id target)
+                  scoring? (or moving? here?)]
+              (when (and (= (:observed? a) (:observed? b))
+                         (not (or (:constrained? a) (:constrained? b)))
+                         (if here? (:symmetric? b) (or (:observed? b) (:kept? b))))
+                (recur (inc i) scoring?
+                       (if scoring? (+ before (double (:log-prob a))) before)
+                       (if scoring? (+ after (double (:log-prob b))) after))))))))))
 
 (defn accept!
   "Publish the accepted candidate's trace into the chain-owned world. The

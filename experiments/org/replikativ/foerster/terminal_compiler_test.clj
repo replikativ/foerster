@@ -556,3 +556,128 @@
         b (run (compile-model branch-source true))]
     (is (= 4 (:count a)))
     (is (= a b))))
+
+(defn- walk-run [model args k]
+  (let [w (sp/world)
+        factory (atom 0)
+        hits (atom 0)
+        fixed (atom 0)
+        reused (atom 0)
+        candidate region/candidate
+        ratio region/walk-ratio]
+    (try
+      (sp/with-world w
+        (with-redefs [region/candidate (fn [& args]
+                                         (when-let [t (apply candidate args)]
+                                           (swap! hits inc)
+                                           (swap! reused + (region/reused-observations t))
+                                           t))
+                      region/walk-ratio (fn [old next target]
+                                          (when-let [r (ratio old next target)]
+                                            (let [expected (trace/mh-log-ratio old next (constantly 0.0) target
+                                                                               (trace/tempered-score 1.0))]
+                                              (when-not (= r expected)
+                                                (throw (ex-info "Wrong local MH ratio" {:expected expected :actual r}))))
+                                            (swap! fixed inc)
+                                            r))]
+          (let [result (sp/value (infer/kernel-infer #(do (swap! factory inc) (apply model args))
+                                                     k
+                                                     1 {:seed 17 :world-policy :fresh})
+                                 30000 ::timeout)]
+            (is (= 1 @factory))
+            (is (not= ::timeout result))
+            {:hits @hits :fixed @fixed :reused @reused
+             :draws (mapv (juxt measure/get-value measure/get-trace) (measure/get-contexts result))})))
+      (finally
+        (sp/release-world! w)
+        (is (sp/await-complete w 15000 false))))))
+
+(defn- compare-walk [form args n]
+  (let [k (kernel/random-walk-mh-kernel n {:step-size 0.5 :samples :all})
+        ordinary (walk-run (compile-model form false) args k)
+        scored (walk-run (compile-model form true) args k)]
+    (is (zero? (:hits ordinary)))
+    (is (= n (count (:draws scored))))
+    (is (= (:draws ordinary) (:draws scored)))
+    (dissoc scored :draws)))
+
+(deftest automatic-walk-retains-the-full-measure
+  (let [form '(analysis/model [xs ns ys]
+                              (let [a (sample (dist/normal 0.0 1.0) :id :a :init 0.0)
+                                    b (sample (dist/normal a 1.0) :id :b)]
+                                (loop [i 0]
+                                  (when (< i (count xs))
+                                    (observe (dist/binomial (nth ns i) (/ 1.0 (+ 1.0 (Math/exp (- (+ a (* b (nth xs i))))))))
+                                             (nth ys i) :id [:putt i])
+                                    (recur (inc i))))
+                                {:a a :b b}))]
+    (is (= {:hits 64 :fixed 64 :reused 0}
+           (compare-walk form [[1.0 2.0 3.0] [4 7 11] [2 3 4]] 64)))))
+
+(deftest walk-recomputes-the-changing-branch
+  (let [{:keys [hits fixed]} (compare-walk branch-source [] 80)]
+    (is (= 80 hits))
+    (is (< fixed hits))))
+
+(deftest walk-reuses-only-independent-observations
+  (let [form '(analysis/model []
+                              (letfn [(score [x id]
+                                        (sp/task (observe (dist/normal x 1.0) 1.0 :id id)))]
+                                (let [x (sample (dist/normal 0.0 1.0) :id :x)
+                                      y (sample (dist/normal 0.0 1.0) :id :y)]
+                                  (sp/await (score x :a))
+                                  (sp/await (score y :b))
+                                  [x y])))]
+    (is (= {:hits 40 :fixed 40 :reused 40} (compare-walk form [] 40)))))
+
+(deftest walk-after-an-async-prefix
+  (let [form '(analysis/model []
+                              (let [offset (sp/await (sp/task 3.0))
+                                    x (sample (dist/normal offset 1.0) :id :x)]
+                                (observe (dist/normal x 1.0) 1.0 :id :y)
+                                x))]
+    (is (= 32 (:fixed (compare-walk form [] 32))))))
+
+(deftest walk-can-alternate-world-and-local-proposals
+  (let [form '(analysis/model []
+                              (let [route (sample (dist/flip 0.5) :id :route)
+                                    offset (sp/await (sp/task (sp/sleep 1) (if route 3.0 2.0)))
+                                    x (sample (dist/normal offset 1.0) :id :x)]
+                                (observe (dist/normal x 1.0) 1.0 :id :y)
+                                [x route]))
+        {:keys [fixed hits]} (compare-walk form [] 60)]
+    (is (< 0 fixed 60))
+    (is (= hits fixed))))
+
+(deftest composed-walks-preserve-selection-and-iteration-streams
+  (let [form '(analysis/model []
+                              (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                                (observe (dist/normal x 1.0) 1.0 :id :y)
+                                x))
+        model (compile-model form true)
+        ordinary (compile-model form false)
+        a (kernel/random-walk-mh-kernel 1 {:step-size 0.1})
+        b (kernel/random-walk-mh-kernel 1 {:step-size 0.9})
+        mix (kernel/mixture 1 [[1 a] [2 b]])]
+    (doseq [[k expected] [[(kernel/cycle 30 [mix a] {:samples :all}) 60]
+                          [(kernel/cycle 30 [a (kernel/single-site-mh-kernel 1)] {:samples :all}) 0]]]
+      (let [r (walk-run model [] k)]
+        (is (= expected (:hits r)))
+        (is (= (:draws r) (:draws (walk-run ordinary [] k))))))))
+
+(deftest a-custom-kernels-name-does-not-authorize-detached-execution
+  (let [model (compile-model '(analysis/model []
+                                              (sample (dist/normal 0.0 1.0) :id :x)) true)
+        visited (atom [])
+        custom (fn [id]
+                 (kernel/kernel 1 (fn [t _]
+                                    (swap! visited conj [(region/terminal? t)
+                                                         (some? (get-in t [:trace/entries :x :savepoint]))])
+                                    (fn [resolve _] (resolve {:trace t :accepted? false})))
+                                {:id id :samples :all}))]
+    (doseq [k [(custom :random-walk-mh)
+               (custom :involutive)
+               (kernel/cycle 1 [(kernel/random-walk-mh-kernel 1)
+                                (custom :random-walk-mh)] {:samples :all})]]
+      (walk-run model [] k))
+    (is (= (repeat 3 [false true]) @visited))))
