@@ -25,10 +25,13 @@
 (def ^:private data [[2.0 3.0 4.0 5.0] [100 90 80 70] [80 60 40 25]])
 
 (deftest the-compiled-density-is-the-models-log-joint
-  (let [{:keys [addresses log-density]} (apply c/compile-model logistic data)]
-    (is (= [:a :b] addresses))
+  (let [{:keys [addresses log-density] :as scorer} (apply c/compile-density logistic data)
+        full (apply c/compile-model logistic data)]
+    (is (= #{:addresses :log-density} (set (keys scorer))))
+    (is (= [:a :b] addresses (:addresses full)))
     (doseq [[av bv] [[0.3 -0.2] [1.1 -0.6] [-0.5 0.4]]]
       (let [{:keys [weight]} (b/run-infer 1 #(gfi/assess (fn [] (apply logistic data)) {:a av :b bv}))]
+        (is (= (log-density (double-array [av bv])) ((:log-density full) (double-array [av bv]))))
         (is (< (Math/abs (- weight (log-density (double-array [av bv])))) 1e-9))))))
 
 (def ^:private normal-mean
