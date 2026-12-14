@@ -252,6 +252,8 @@
   (fn [resolve reject]
     (try
       (let [k (count addresses)
+            _ (when (zero? k)
+                (throw (ex-info "Compiled RMH needs at least one latent" {:type ::no-latents})))
             trace (trace-writer addresses sites)
             evaluate (if score!
                        (fn [x out] (pointwise-joint (score! x out)))

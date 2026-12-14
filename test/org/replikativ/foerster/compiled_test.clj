@@ -471,3 +471,11 @@
     (is (= (mapv m/get-value (m/get-contexts plain)) (mapv m/get-value (m/get-contexts scored))))
     (is (= #{[:y 0] [:y 1]} (set (keys (first (diag/pointwise-log-likelihood scored))))))
     (is (every? empty? (diag/pointwise-log-likelihood plain)))))
+
+(deftest rmh-needs-a-coordinate-to-move
+  (let [model (a/model [] (observe (dist/normal 0.0 1.0) 0.0 :id :y) 1)]
+    (doseq [compile-model [c/compile-model c/compile-pointwise]]
+      (let [error (promise)]
+        ((c/rmh (compile-model model) {:iterations 1})
+         #(deliver error :unexpected) #(deliver error %))
+        (is (= ::c/no-latents (:type (ex-data (deref error 2000 nil)))))))))
