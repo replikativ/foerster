@@ -194,7 +194,8 @@
         joint (:log-density (c/compile-density model 3))
         buffer (double-array size)]
     (is (= [:x :y] addresses))
-    (is (= [:x :events :weight :y] (mapv :address sites)))
+    (is (= [:latent :observed :factor :latent] (mapv :kind sites)))
+    (is (= [:x :events :y] (mapv :address (remove #(= :factor (:kind %)) sites))))
     (doseq [[a b] [[0.0 0.5] [-1.0 1.0] [0.3 0.2]]]
       (let [x (double-array [a b])
             px (dist/logpdf (dist/normal 0.0 1.0) a)
@@ -389,9 +390,33 @@
                           (let [out (double-array size)]
                             (.await gate 10 java.util.concurrent.TimeUnit/SECONDS)
                             (every? (fn [j]
-                                      (let [x (double (inc (mod (+ i j) 7)))]
+                                      (let [x (double (inc (mod (+ 1 i j) 7)))]
                                         (= (dist/logpdf (dist/binomial-logit (long x) x) 2)
                                            (aget ^doubles (score! (double-array [x]) out) 3))))
                                     (range 100)))))
                       (range 4))]
     (is (= [true true true true] (mapv deref workers)))))
+
+(deftest supplied-laws-honor-the-runtime-choice-options
+  (let [model (a/model [law]
+                       (let [x (sample (dist/normal 0 1) :id :x)]
+                         (sample law :observe 2.0 :id :y)
+                         (factor x :id :y)
+                         x))
+        law (dist/normal 0 1)
+        {:keys [addresses sites size score!]} (c/compile-pointwise model law)]
+    (is (= [:x] addresses))
+    (is (= [:latent :observed :factor] (mapv :kind sites)))
+    (is (= (+ (dist/logpdf law 2.0) 0.5)
+           (aget ^doubles (score! (double-array [0.5]) (double-array size)) 1)))))
+
+(deftest law-constructors-cannot-be-arbitrary-distribution-operations
+  (let [model (a/model [mixture]
+                       (let [x (sample (dist/normal 0 1) :id :x)]
+                         (observe (dist/draw mixture) 0.0 :id :y)
+                         x))
+        mixture (dist/categorical {(dist/normal 0 1) 1 (dist/normal 3 1) 1})]
+    (is (= :unknown-distribution
+           (try (c/compile-pointwise model mixture)
+                (catch clojure.lang.ExceptionInfo e
+                  (-> e ex-data :refusals first :reason)))))))

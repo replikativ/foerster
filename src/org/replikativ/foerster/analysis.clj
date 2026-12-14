@@ -50,8 +50,8 @@
 ;; -----------------------------------------------------------------------------
 
 (def ^:private site-fns
-  '{org.replikativ.foerster.effects/sample :latent
-    org.replikativ.foerster.core/sample :latent
+  '{org.replikativ.foerster.effects/sample :choose
+    org.replikativ.foerster.core/sample :choose
     org.replikativ.foerster.effects/observe :observed
     org.replikativ.foerster.core/observe :observed
     org.replikativ.foerster.effects/choose :choose
@@ -188,21 +188,21 @@
                             :observed [(first more) (rest more)]
                             [nil more])
         opts (options opts)
+        value-form (if (= kind :choose) (:observe opts) value-form)
         kind (if (= kind :choose) (if (contains? opts :observe) :observed :latent) kind)
-        value-form (if (and (= kind :observed) (nil? value-form)) (:observe opts) value-form)
-        ;; the distribution: a constructor of foerster.dist we can read the
-        ;; arguments of, or an expression
-        ;; A factor is already a weight expression. Analyze the whole call
-        ;; through the normal expression rules, even for functions in dist.
+        ;; Only declared constructors yield law arguments. Analyze factors
+        ;; and all other expressions through the normal expression rules.
         [ctor dist-args] (when (and (not= :factor kind) (seq? dist-form) (symbol? (first dist-form)))
                            (let [q (resolve-sym (:ns st) (:locals st) (first dist-form))]
                              (when q [q (rest dist-form)])))
-        ctor (when (and ctor (= dist-ns (namespace ctor))) (symbol (name ctor)))
+        ctor (when (and ctor (= dist-ns (namespace ctor))
+                        (::dist/constructor (meta (find-var ctor))))
+               (symbol (name ctor)))
         arg-values (if ctor
                      (mapv (fn [a] (assoc (walk st a) :form a)) dist-args)
                      [(assoc (escape! st (walk st dist-form) :distribution) :form dist-form)])
         value (when (= :observed kind) (escape! st (walk st value-form) :observed-value))
-        id-form (:id opts)
+        id-form (when-not (= kind :factor) (:id opts))
         id-value (when id-form (walk st id-form))
         n (count (:sites @state))
         site {:kind kind
@@ -601,7 +601,7 @@
       (throw (ex-info "instance needs a model whose parameters are symbols"
                       {:type ::destructured-params :params params})))
     (analyze-form (cons 'do body) {:ns ns :known (zipmap params args) :unroll-plates? true
-                                  :site-ref site-ref})))
+                                   :site-ref site-ref})))
 
 (defn instance
   "As `specialize`, but plates with known control are unrolled too: the

@@ -146,7 +146,17 @@ A custom law can be passed as a model argument. A supplied scalar prior
 also needs `dist/Continuous` for compiled random walks. The analyzer still
 needs a static site graph and expressions it can reconstruct. An opaque
 helper constructing a law can therefore prevent compilation even if the
-law implements this protocol.
+law implements this protocol. Use public factories such as `dist/normal`.
+Generated record constructors such as `dist/->Normal` are outside the
+compiler's declared constructors and may be refused. A factor must be
+a reconstructible weight expression. Calls that draw a random value
+belong at a sample site.
+
+The static compiler rejects duplicate explicit choice addresses and loops
+whose iterations the analyzer cannot resolve within its unrolling budget.
+For those models use the ordinary interpreter. Structural addresses in the
+graph describe source locations and may repeat across iterations. Use
+explicit per-iteration choice IDs when you need unique labels.
 
 `compile-pointwise` uses the same site expressions as `compile-density`.
 Its `:score!` takes a latent double array in `:addresses` order and a
