@@ -104,10 +104,17 @@
       "observe" :observe
       nil)))
 
+;; Collection conversion can read *print-length* and other task bindings.
+;; Detached replay does not restore them. Preserve Beichte's purity judgment
+;; while excluding these calls from regions that require only choice effects.
+(def ^:private binding-sensitive {:effect :pure :flags #{::binding-sensitive}})
+
 (def ^:private runtime-registry
   (beichte/extend-registry
    (beichte/default-registry)
-   {#'dist/binomial :pure #'dist/normal :pure #'dist/flip :pure #'dist/bernoulli :pure #'dist/discrete :pure
+   {#'str binding-sensitive
+    ["java.lang.String" 'valueOf] binding-sensitive
+    #'dist/binomial :pure #'dist/normal :pure #'dist/flip :pure #'dist/bernoulli :pure #'dist/discrete :pure
     ;; Class loading depends on the world turn's thread context and can run an initializer.
     ["clojure.lang.RT" 'classForName] :io
     ["clojure.lang.RT" 'classForNameNonLoading] :io
@@ -120,7 +127,7 @@
   ;; Link the declared runtime once. Individual programs retain only their
   ;; resolved targets and check them at entry and replay.
   (into {} (keep (fn [[entry _]]
-                   (when (and (var? entry) (bound? entry))
+                   (when (and (var? entry) (not (.isDynamic ^Var entry)) (bound? entry))
                      [entry (.getRawRoot ^Var entry)])))
         runtime-registry))
 

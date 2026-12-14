@@ -681,3 +681,45 @@
                                 (custom :random-walk-mh)] {:samples :all})]]
       (walk-run model [] k))
     (is (= (repeat 3 [false true]) @visited))))
+
+(deftest open-printers-never-run-speculatively
+  (let [calls (atom 0)]
+    (defmethod print-method ::custom [value writer]
+      (.write ^java.io.Writer writer (str (swap! calls inc))))
+    (try
+      (let [model (compile-model
+                   '(analysis/model []
+                                    (let [p (pr-str (with-meta [1 2] {:type ::custom}))
+                                          x (sample (dist/flip 0.5) :id :x)]
+                                      [p {:x x}])) true)]
+        (in-session
+         (fn [_ s]
+           (let [t (initial s model)]
+             (is (= "1" (first (:trace/result t))))
+             (is (= 1 @calls))))))
+      (finally (remove-method print-method ::custom)))))
+
+(deftest dynamic-reads-stay-in-the-model-task
+  (let [model (compile-model
+               '(analysis/model []
+                                (let [x (sample (dist/flip 0.5) :id :x)]
+                                  [x *print-readably*])) true)]
+    (in-session
+     (fn [_ s]
+       (let [t (initial s #(binding [*print-readably* false] (model)))]
+         (is (false? (second (:trace/result t))))
+         (is (not (region/terminal? t))))))))
+
+(deftest string-conversion-respects-task-bindings
+  (doseq [conversion ['(str [x 2]) '(String/valueOf [x 2])]]
+    (let [model (compile-model
+                 (list 'analysis/model []
+                       (list 'let '[x (sample (dist/flip 0.5) :id :x :init false)] conversion)) true)]
+      (in-session
+       (fn [_ s]
+         (let [t (initial s #(binding [*print-length* 1] (model)))
+               candidate (replay t :x {:x true} {})
+               ordinary (replay t :x {:x true} {::trace/regions? false})]
+           (is (= "[false ...]" (:trace/result t)))
+           (is (= "[true ...]" (:trace/result ordinary)))
+           (is (= (:trace/result ordinary) (:trace/result candidate)))))))))
