@@ -757,3 +757,21 @@ fixed-address finite-support Gibbs with other Markov descriptors. It requires
 fixed site structure and unchanged auxiliary choices. See the
 [incremental inference guide](incremental-inference.org) for prefix fallback,
 unsupported dynamic structures, resource ownership and complexity limits.
+
+### Observation scores from compiled random walks
+
+For a static JVM model built with `analysis/model`, request observation
+scores when you need WAIC or PSIS-LOO.
+
+```clojure
+(infer/infer (fn [] (model data))
+             {:method :rmh :compiled? true :pointwise? true
+              :iterations 10000 :burn 1000 :chains 4})
+```
+
+Pass the resulting measure to `diagnostics/waic` or `diagnostics/loo`.
+Give each observation a distinct address, for example `:id [:y i]` inside
+a loop. Factors affect acceptance and stay outside the observation rows.
+Storage grows with retained draws times observations. Omit `:pointwise?`
+for the default latent-only traces. When using `compiled/rmh` directly,
+pass a `compiled/compile-pointwise` plan to request the same output.

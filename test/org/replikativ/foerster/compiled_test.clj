@@ -4,6 +4,7 @@
             [org.replikativ.foerster.benchmark-test :as b]
             [org.replikativ.foerster.inference.compiled :as c]
             [org.replikativ.foerster.dist :as dist]
+            [org.replikativ.foerster.diagnostics :as diag]
             [org.replikativ.foerster.effects :refer [factor observe sample]]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.runtime.gfi :as gfi]
@@ -420,3 +421,73 @@
            (try (c/compile-pointwise model mixture)
                 (catch clojure.lang.ExceptionInfo e
                   (-> e ex-data :refusals first :reason)))))))
+
+(deftest pointwise-rmh-retains-the-accepted-observations
+  (let [model (a/model [k]
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (observe (dist/binomial-logit 10 x) k :id :count)
+                         (factor (* -0.5 x x) :id :penalty)
+                         (observe (dist/normal x 1.0) 1.0 :id :reading)
+                         x))
+        run (fn [plan]
+              (b/run-infer 2 #(c/rmh plan {:iterations 400 :burn 50 :chains 2
+                                           :step-size 1.5 :seed [17 19]})))
+        scalar (run (c/compile-model model 7))
+        pointwise (run (c/compile-pointwise model 7))
+        values #(mapv m/get-value (m/get-contexts %))
+        draws (values pointwise)]
+    (is (= [350 350] (:chain-lengths pointwise)))
+    (is (= (values scalar) draws))
+    (is (< 1 (count (distinct draws)) (count draws)))
+    (is (every? empty? (diag/pointwise-log-likelihood scalar)))
+    (is (= (mapv (fn [x] {:count (dist/logpdf (dist/binomial-logit 10 x) 7)
+                          :reading (dist/logpdf (dist/normal x 1.0) 1.0)}) draws)
+           (diag/pointwise-log-likelihood pointwise)))
+    (doseq [diagnostic [diag/loo diag/waic]]
+      (is (= #{:count :reading} (set (keys (:pointwise (diagnostic pointwise)))))))))
+
+(deftest pointwise-rmh-refuses-ambiguous-traces
+  ;; Unrolled structural addresses label source locations rather than
+  ;; unique observations. A map would silently lose one of the two.
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (loop [i 0]
+                           (when (< i 2)
+                             (observe (dist/normal x 1.0) 0.0)
+                             (recur (inc i))))
+                         x))
+        plan (c/compile-pointwise model)
+        error (promise)]
+    ((c/rmh plan {:iterations 2}) #(deliver error :unexpected) #(deliver error %))
+    (is (= ::c/duplicate-address (:type (ex-data (deref error 2000 nil)))))))
+
+(deftest pointwise-output-through-infer
+  (let [run (fn [retain?]
+              (b/run-infer 3 #(infer/infer (fn [] (normal-mean [0.3 1.5]))
+                                           {:method :rmh :compiled? true :pointwise? retain?
+                                            :iterations 50 :chains 2 :seed [1 2]})))
+        plain (run false)
+        scored (run true)]
+    (is (= (mapv m/get-value (m/get-contexts plain)) (mapv m/get-value (m/get-contexts scored))))
+    (is (= #{[:y 0] [:y 1]} (set (keys (first (diag/pointwise-log-likelihood scored))))))
+    (is (every? empty? (diag/pointwise-log-likelihood plain)))
+    (doseq [diagnostic [diag/loo diag/waic]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #":pointwise\? true" (diagnostic plain))))))
+
+(deftest diagnostics-require-the-same-observations-in-every-draw
+  (let [draw (fn [address]
+               [(m/sample-particle nil {address {:observed? true :log-prob -1.0}}) 0.0])
+        empty-draw [(m/sample-particle nil {}) 0.0]]
+    (doseq [diagnostic [diag/loo diag/waic]
+            draws [[empty-draw (draw :a)] [(draw :a) empty-draw] [(draw :a) (draw :b)]]]
+      (is (= ::diag/inconsistent-pointwise-scores
+             (try (diagnostic (m/markov-measure draws))
+                  (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))))))
+
+(deftest rmh-needs-a-coordinate-to-move
+  (let [model (a/model [] (observe (dist/normal 0.0 1.0) 0.0 :id :y) 1)]
+    (doseq [compile-model [c/compile-model c/compile-pointwise]]
+      (let [error (promise)]
+        ((c/rmh (compile-model model) {:iterations 1})
+         #(deliver error :unexpected) #(deliver error %))
+        (is (= ::c/no-latents (:type (ex-data (deref error 2000 nil)))))))))
