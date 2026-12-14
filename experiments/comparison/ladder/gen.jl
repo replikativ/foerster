@@ -134,16 +134,16 @@ function main(src, dst, level, n, repeats, names...)
     open(dst, "w") do out
         for rep in 0:parse(Int, repeats)-1, case in rows
             println(rep, " ", case["name"])
-            start = time_ns()
-            chains = [chain(case, budget, 41 + 4rep + i) for i in 1:4]
-            seconds = (time_ns() - start) * 1e-9
+            trial = @timed [chain(case, budget, 41 + 4rep + i) for i in 1:4]
+            chains = trial.value
             draws = reduce(vcat, chains)
             @assert all(isfinite, draws)
             row = delete!(copy(case), "args")
             merge!(row, Dict("system"=>"gen", "backend"=>"dynamic", "method"=>"rmh",
                              "version"=>string(Base.pkgversion(Gen)), "rep"=>rep, "budget"=>budget,
                              "mean"=>mean(draws), "sd"=>std(draws, corrected=false),
-                             "draws"=>length(draws), "chains"=>chains, "seconds"=>seconds,
+                             "draws"=>length(draws), "chains"=>chains, "seconds"=>trial.time,
+                             "allocated_bytes"=>trial.bytes,
                              "status"=>"ok"))
             println(out, JSON.json(row))
             flush(out)

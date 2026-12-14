@@ -77,8 +77,8 @@ python3 "$b/report.py" "$d/cases.json" small 1 "$d/trace.jsonl" --names survival
 All runners accept trailing model names. Use matching `--names` in the report.
 Change `small` to `medium` or `large` and choose new output files. A useful
 first pass for execution coverage is 64 MH moves or 128 particles and one
-repetition. At Foerster 2ade5e5, medium and large radon trigger the JVM
-method size limit in both automatic RMH and population scoring. The
+repetition. Before #148, medium and large radon exceeded the JVM method size limit.
+Keep these cases in coverage runs to detect regressions in indexed plates. The
 Foerster runner logs exceptions, writes error rows, continues, and exits
 nonzero after the panel. Its harness has a 120 s inference timeout per run.
 The planner's `unsupported` rows preserve the requested kernel. Use `trace`
@@ -110,11 +110,18 @@ as a separate experiment. It has different moves and can be expensive.
   mean error greater than 0.25 reference SD or relative SD error greater
   than 25%. For MH, it recomputes rank R-hat and bulk ESS from the exported
   chains using ArviZ, flagging R-hat above 1.01 or ESS below 400. It
-  suppresses warm rates for a group if any measured repetition fails.
+  suppresses warm rates for a group if any repetition fails, including
+  the first. The error and mixing columns describe subsequent repetitions
+  when available. A single repetition reports its own diagnostics.
   `--strict` also exits nonzero on quality flags and unsupported cases.
   These are screening thresholds for one scalar. They do not establish
   calibration of the entire posterior.
-- For a future Raster backend, start with golf to isolate observation count
+- `warm_alloc_MB` reports the median allocated megabytes per warm trial
+  when available. Foerster uses the JVM-wide HotSpot thread allocation
+  counter, including other JVM threads. Gen uses Julia's `@timed` bytes.
+  Neither measures retained memory. PyMC leaves this blank because Python
+  heap tracing would miss native allocations.
+- For further Raster work, use golf to isolate observation count
   at fixed posterior geometry. Then compare indexed gathers in radon,
   sequential dependencies in tracking and volatility, and conditional
   execution in the pulse model. Keep the same inputs, target quantity and
@@ -123,8 +130,8 @@ as a separate experiment. It has different moves and can be expensive.
 
 ## Focused replay comparison
 
-For a shorter diagnostic comparison, run one compiled control and three
-trace cases on the same CPUs. The two single-latent models (counts and
+For a shorter diagnostic comparison, run three continuous models and
+one transdimensional model on the same CPUs. The two single-latent models (counts and
 survival) remove site selection and dimension changes as explanations for
 a throughput gap. Pulse adds dimension changes. The implementations
 retain different amounts of information per draw. Profile before attributing
@@ -192,4 +199,6 @@ at `-0.5 * b²`, and return the accumulator. The algebraically equivalent
 version starts at `b²`, adds squares in both loops and returns
 `-0.5 * acc` in the final loop's exit branch. Both passed the gradient
 check. The latter spent much more time in reverse mode on Raster 0.2.1674.
-Check both shapes before treating one as representative of general AD.
+To test the second shape, append `exit` to the Raster command and use a
+separate destination. Run the report separately for each shape. Both
+variants check all coordinates against central differences.

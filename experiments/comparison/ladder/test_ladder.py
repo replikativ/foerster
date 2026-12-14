@@ -63,6 +63,13 @@ class Fixtures(unittest.TestCase):
         )
         self.assertAlmostEqual(0.4 * bf / (0.6 + 0.4 * bf), row["reference"][0])
 
+    def test_quality_gate_includes_first_trial(self):
+        warm = {"status": "ok", "backend": "compiled"}
+        self.assertEqual(report.panel_status([dict(warm, status="mixing"), warm]), ["mixing"])
+        self.assertEqual(report.panel_status([{"status": "error"}, warm]), ["error"])
+        with self.assertRaises(ValueError):
+            report.panel_status([dict(warm, backend="trace"), warm])
+
     def test_audit(self):
         case = self.cases[0][0]
         mean, sd = case["reference"]

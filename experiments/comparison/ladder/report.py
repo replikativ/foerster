@@ -65,6 +65,8 @@ def check(row):
             raise ValueError("Invalid chains")
         if draws.size != row["draws"] or abs(draws.mean() - row["mean"]) > 1e-7:
             raise ValueError("Inconsistent draws")
+        if not math.isclose(draws.std(), row["sd"], rel_tol=1e-3, abs_tol=1e-7):
+            raise ValueError("Inconsistent spread")
         row["ess"] = float(az.ess(draws, method="bulk"))
         row["rhat"] = float(az.rhat(draws, method="rank"))
         if not (
@@ -74,6 +76,13 @@ def check(row):
     elif row["draws"] != n:
         raise ValueError("Wrong population size")
     row["status"] = "+".join(flags) or "ok"
+
+
+def panel_status(rows):
+    backends = {r.get("backend") for r in rows if r["status"] != "error"}
+    if len(backends) > 1:
+        raise ValueError("Mixed backends in one comparison group")
+    return sorted({r["status"] for r in rows} - {"ok"})
 
 
 def main():
@@ -100,15 +109,13 @@ def main():
         group[row["rep"]] = row
         failed |= row["status"] == "error"
     print(
-        "model system method budget backend first_s warm_s max_abs_error_sd max_sd_error max_rhat min_ess warm_ess/s status"
+        "model system method budget backend first_s warm_s max_abs_error_sd max_sd_error max_rhat min_ess warm_ess/s warm_alloc_MB status"
     )
     for key, group in sorted(groups.items()):
         rows = [group[i] for i in range(1, args.rounds)] or [group[0]]
-        status = sorted({r["status"] for r in rows} - {"ok"})
+        status = panel_status(group.values())
         failed |= args.strict and bool(status)
         cold = group[0]
-        if cold["status"] == "error":
-            status.append("first-error")
         warm = args.rounds > 1 and not status
         vals = []
         for k, fn in [
@@ -124,7 +131,12 @@ def main():
             if warm and vals[-1]
             else None
         )
-        metrics = [cold.get("seconds"), vals[0] if warm else None, *vals[1:], rate]
+        allocated = (
+            statistics.median(r["allocated_bytes"] for r in rows) / 1e6
+            if warm and all("allocated_bytes" in r for r in rows)
+            else None
+        )
+        metrics = [cold.get("seconds"), vals[0] if warm else None, *vals[1:], rate, allocated]
         print(
             *key,
             cold.get("backend", "-"),

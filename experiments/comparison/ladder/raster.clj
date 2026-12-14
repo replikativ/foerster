@@ -29,16 +29,30 @@
           (recur (inc i) (n/- acc (n/* 0.5 (n/* r r)))))
         acc))))
 
-(defn- prepare [[groups counties floors ys]]
+(deftm scaled-exit-lp [b :- Double offsets :- (Array double) groups :- Long county :- (Array long)
+                       floors :- (Array double) ys :- (Array double) cnt :- Long] :- Double
+  (let [prior (loop [i 0 acc (n/* b b)]
+                (if (< i groups)
+                  (let [z (n// (ra/aget offsets i) 0.4)]
+                    (recur (inc i) (n/+ acc (n/* z z))))
+                  acc))]
+    (loop [i 0 acc prior]
+      (if (< i cnt)
+        (let [mu (n/+ (ra/aget offsets (ra/aget county i)) (n/* b (ra/aget floors i)))
+              r (n// (n/- (ra/aget ys i) mu) 0.75)]
+          (recur (inc i) (n/+ acc (n/* r r))))
+        (n/* -0.5 acc)))))
+
+(defn- prepare [lp [groups counties floors ys]]
   (let [dim (inc groups)
         data [groups (long-array counties) (double-array floors) (double-array ys) (count ys)]
         density (rb/raster-block
                  {:block/id :radon :block/target :complete-conditional
                   :block/latents [{:name :floor :shape [] :support :real}
                                   {:name :offsets :shape [groups] :support :real}]}
-                 #'radon-lp {:args (fn [^doubles theta inputs]
-                                     (into [(aget theta 0) (java.util.Arrays/copyOfRange theta 1 (int dim))] inputs))
-                             :theta [0 1]})
+                 lp {:args (fn [^doubles theta inputs]
+                             (into [(aget theta 0) (java.util.Arrays/copyOfRange theta 1 (int dim))] inputs))
+                     :theta [0 1]})
         ld (block/capability density :log-density)
         x (double-array (map #(* 0.1 (Math/sin %)) (range dim)))
         [v g] ((block/capability density :value+grad) x data)
@@ -52,7 +66,7 @@
       (throw (ex-info "Raster gradient check failed" {:groups groups})))
     #(task (sample (block/block-dist density data) :id :theta :init (vec (repeat dim 0.0))))))
 
-(defn -main [src dst level n repeats]
+(defn -main [src dst level n repeats & [shape]]
   (try
     (let [fixture (first (filter #(and (= "radon" (:name %)) (= level (:level %)))
                                  (json/read-str (slurp src) :key-fn keyword)))
@@ -60,7 +74,9 @@
           rounds (parse-long repeats)
           _ (assert (and fixture (>= budget 8) (pos? rounds)))
           start (System/nanoTime)
-          model (prepare (:args fixture))
+          shape (or shape "direct")
+          lp (case shape "direct" #'radon-lp "exit" #'scaled-exit-lp)
+          model (prepare lp (:args fixture))
           setup (/ (- (System/nanoTime) start) 1e9)]
       (with-open [out (io/writer dst)]
         (dotimes [rep rounds]
@@ -72,7 +88,7 @@
                 chains (diag/chains p first)
                 summary (diag/summary p first)
                 row (merge (dissoc fixture :args) (select-keys summary [:mean :sd :draws])
-                           {:system "foerster-raster" :backend "cpu" :method "nuts" :status "ok"
+                           {:system "foerster-raster" :backend (str "cpu-" shape) :method "nuts" :status "ok"
                             :rep rep :budget budget :seconds seconds :setup-seconds setup :chains chains})]
             (prn (dissoc row :chains))
             (flush)

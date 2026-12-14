@@ -116,6 +116,14 @@
   {"radon" radon "volatility" volatility "golf" golf "tracking" tracking "decay" decay
    "survival" survival "counts" inflated "outliers" outliers "regime" regime "pulse" pulse})
 
+(defn- allocated-bytes []
+  (let [bean (java.lang.management.ManagementFactory/getThreadMXBean)]
+    (when (and (instance? com.sun.management.ThreadMXBean bean)
+               (.isThreadAllocatedMemorySupported ^com.sun.management.ThreadMXBean bean)
+               (.isThreadAllocatedMemoryEnabled ^com.sun.management.ThreadMXBean bean))
+      (let [n (.getTotalThreadAllocatedBytes ^com.sun.management.ThreadMXBean bean)]
+        (when (>= n 0) n)))))
+
 (defn trial [models {:keys [name args step] :as fixture} method budget rep]
   (let [app (apply a/application (models name) args)
         opts (merge {:seed [41 rep] :executor (execution/synchronous-executor)}
@@ -131,14 +139,17 @@
                     :backend backend :reasons (vec (distinct (map :reason reasons))))]
     (if (= :unsupported backend)
       (assoc base :status :unsupported)
-      (let [t (System/nanoTime)
+      (let [before (allocated-bytes)
+            t (System/nanoTime)
             p (harness/run-infer (+ 41 rep) #(infer/infer app opts))
             seconds (/ (- (System/nanoTime) t) 1e9)
+            after (allocated-bytes)
             {:keys [mean sd draws rhat ess-bulk]} (diag/summary p identity)
             expected (if (= method "rmh") (* 4 (- budget (quot budget 4))) budget)]
         (when-not (and (= draws expected) (every? #(Double/isFinite (double %)) [mean sd]))
           (throw (ex-info "Invalid posterior" {:case name :draws draws :expected expected})))
         (cond-> (assoc base :seconds seconds :mean mean :sd sd :draws draws :status :ok)
+          (and before after (>= after before)) (assoc :allocated_bytes (- after before))
           rhat (assoc :chains (diag/chains p identity)
                       :rhat (when (Double/isFinite rhat) rhat)
                       :ess (when (Double/isFinite ess-bulk) ess-bulk))
