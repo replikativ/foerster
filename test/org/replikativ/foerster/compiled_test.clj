@@ -301,3 +301,16 @@
     (let [score (dist/prepare-observation 7)]
       (doseq [law [custom (->OffsetLaw 2 calls) ordinary (dist/poisson 2.0) custom]]
         (is (= (dist/logpdf law 7) (score law)))))))
+
+(deftest large-plates-carry-the-running-score-in-model-order
+  (let [ys (vec (take 1000 (cycle [1.0 1e8 0.5 -1.0])))
+        joint (:log-density (c/compile-density normal-mean ys))
+        {:keys [size score!]} (c/compile-pointwise normal-mean ys)
+        out (double-array size)]
+    (doseq [mu [0.2 -0.1]]
+      (let [x (double-array [mu])
+            prior (dist/logpdf (dist/normal 0.0 1.0) mu)
+            scores (mapv #(dist/logpdf (dist/normal mu 1.0) %) ys)]
+        (is (= (reduce + prior scores) (joint x)))
+        (is (= (into [prior (reduce + 0.0 scores) prior] scores)
+               (vec (score! x out))))))))

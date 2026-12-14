@@ -90,22 +90,46 @@
         (fn [law]
           (if (choice/standard-scoring?) (score law) (dist/logpdf law value)))))))
 
-(defn- pointwise-form [x sites terms dimension]
-  (let [out (with-meta (gensym "scores") {:tag 'doubles})
-        total (fn [kinds]
-                `(+ 0.0 ~@(keep-indexed (fn [i [_ site]]
-                                          (when (kinds (:kind site)) `(aget ~out ~(+ 2 i))))
-                                        sites)))]
-    `(fn [~(with-meta x {:tag 'doubles}) ~out]
-       (when (or (identical? ~x ~out)
-                 (not= (alength ~x) ~dimension)
-                 (not= (alength ~out) ~(+ 2 (count sites))))
-         (throw (ex-info "Expected distinct latent and score buffers of the compiled sizes"
-                         {:dimension ~dimension :size ~(+ 2 (count sites))})))
-       ~@(map-indexed (fn [i term] `(aset ~out ~(+ 2 i) (double ~term))) terms)
-       (aset ~out 0 (double ~(total #{:latent})))
-       (aset ~out 1 (double ~(total #{:observed :factor})))
+(defn- pointwise-step [out sites terms indices]
+  (let [total (fn [slot kinds]
+                `(aset ~out ~slot
+                       (double (+ (aget ~out ~slot)
+                                  ~@(for [i indices :when (kinds (:kind (val (sites i))))]
+                                      `(aget ~out ~(+ i 2)))))))]
+    `(do
+       ~@(for [i indices] `(aset ~out ~(+ 2 i) (double ~(terms i))))
+       ~(total 0 #{:latent})
+       ~(total 1 #{:observed :factor})
        ~out)))
+
+(defn- score-form [x sites terms dimension pointwise?]
+  ;; Split unrolled plates into methods to leave room under the JVM's 64 KiB
+  ;; bytecode limit. Carry the running sum across boundaries, never a sum of
+  ;; partial sums. A single large expression can still exceed the limit.
+  (let [x (with-meta x {:tag 'doubles})
+        out (with-meta (gensym "scores") {:tag 'doubles})
+        acc (if pointwise? out (gensym "joint"))
+        step (fn [indices]
+               (if pointwise?
+                 (pointwise-step out sites terms indices)
+                 `(+ ~acc ~@(map terms indices))))
+        chunks (partition-all 128 (range (count terms)))
+        names (mapv (fn [_] (gensym "part")) chunks)
+        bindings (vec (mapcat (fn [name indices] [name `(fn [~x ~acc] ~(step indices))])
+                              names chunks))
+        body (if pointwise?
+               `(fn [~x ~out]
+                  (when (or (identical? ~x ~out)
+                            (not= (alength ~x) ~dimension)
+                            (not= (alength ~out) ~(+ 2 (count sites))))
+                    (throw (ex-info "Expected distinct latent and score buffers of the compiled sizes"
+                                    {:dimension ~dimension :size ~(+ 2 (count sites))})))
+                  (aset ~out 0 0.0)
+                  (aset ~out 1 0.0)
+                  ~@(map (fn [name] `(~name ~x ~out)) names)
+                  ~out)
+               `(fn [~x] ~(reduce (fn [sum name] `(~name ~x ~sum)) 0.0 names)))]
+    `(let ~bindings ~body)))
 
 (defn- compile-instance [model args mode]
   (let [g (apply analysis/instance model args)
@@ -134,9 +158,7 @@
           inputs (gensym "inputs")
           bind (vec (mapcat (fn [p i] [p `(nth ~inputs ~i)]) params (range)))
           terms (mapv term (range) sites)
-          score (if (= mode :pointwise)
-                  (pointwise-form x sites terms (count latents))
-                  `(fn [~(with-meta x {:tag 'doubles})] (+ 0.0 ~@terms)))
+          score (score-form x (vec sites) terms (count latents) (= mode :pointwise))
           scorer `(fn [~inputs ~prepared] (let ~bind ~score))
           draw `(fn [~inputs]
                   (let ~bind
