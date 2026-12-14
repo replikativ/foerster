@@ -692,6 +692,23 @@
       (is (= :trace (:backend (infer/explain-inference (a/application model kind) {:method :rmh}))) (str kind))
       (is (thrown? clojure.lang.ExceptionInfo (c/compile-model model kind)) (str kind)))))
 
+(deftest eager-evaluation-must-survive-on-every-path
+  (let [model (a/model [kind]
+                       (let [x (sample (dist/normal 0 1) :id :x)]
+                         (if (= kind :branch)
+                           (let [v (nth [1] (int x))] (if (neg? x) v false))
+                           (if (= kind :vector)
+                             (nth [x (do [(nth [1] (int x))] nil)] 0)
+                             (if (= kind :missing)
+                               (nth [x (do (nth [1 nil] (int x)) nil)] 0)
+                               (if (= kind :keys)
+                                 (nth [x (do {nil :a (identity x) :b x :c} nil)] 0)
+                                 (loop [i (nth [x 0] 1) v 0]
+                                   (if (zero? i) (recur 1 (nth [1] (int x))) x))))))))]
+    (doseq [kind [:branch :vector :missing :keys :recur]]
+      (is (= :trace (:backend (infer/explain-inference (a/application model kind) {:method :rmh}))) (str kind))
+      (is (thrown? clojure.lang.ExceptionInfo (c/compile-model model kind)) (str kind)))))
+
 (deftest nested-laws-use-the-site-constructor-contract
   (let [model (a/model []
                        (let [x (sample (dist/normal 0.0 1.0) :id :x)
@@ -765,3 +782,27 @@
     (doseq [opts [{:method :rmh} {:method :tempered :proposal :independent}]]
       (with-redefs [dist/poisson (fn [& _] (throw (AssertionError. "speculative nested constructor")))]
         (is (= :compiled (:backend (infer/explain-inference (a/application nested) opts))))))))
+
+(deftest constructor-evaluation-follows-control-flow
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0 1) :id :x)
+                             law (if (pos? x) (dist/normal x 1) (dist/normal x 2))]
+                         (observe (identity law) 1 :id :y)
+                         x))
+        joint (:log-density (c/compile-model model))]
+    (doseq [opts [{:method :rmh} {:method :tempered :proposal :independent}]]
+      (is (= :compiled (:backend (infer/explain-inference (a/application model) opts)))))
+    (doseq [x [-1.0 1.0]]
+      (is (= (+ (dist/logpdf (dist/normal 0 1) x)
+                (dist/logpdf (dist/normal x (if (pos? x) 1 2)) 1))
+             (joint (double-array [x]))))))
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0 1) :id :x)
+                             law (dist/normal 0 1)
+                             _ (long law)]
+                         (observe law 1 :id :y)
+                         x))]
+    (is (thrown? clojure.lang.ExceptionInfo (c/compile-model model)))
+    (doseq [opts [{:method :rmh} {:method :tempered :proposal :independent}]]
+      (is (= :discarded-expression (-> (infer/explain-inference (a/application model) opts)
+                                       :reasons first :reason))))))
