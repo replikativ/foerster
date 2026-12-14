@@ -691,3 +691,20 @@
     (doseq [kind [:map :set :do :let]]
       (is (= :trace (:backend (infer/explain-inference (a/application model kind) {:method :rmh}))) (str kind))
       (is (thrown? clojure.lang.ExceptionInfo (c/compile-model model kind)) (str kind)))))
+
+(deftest eager-evaluation-must-survive-on-every-path
+  (let [model (a/model [kind]
+                       (let [x (sample (dist/normal 0 1) :id :x)]
+                         (if (= kind :branch)
+                           (let [v (nth [1] (int x))] (if (neg? x) v false))
+                           (if (= kind :vector)
+                             (nth [x (do [(nth [1] (int x))] nil)] 0)
+                             (if (= kind :missing)
+                               (nth [x (do (nth [1 nil] (int x)) nil)] 0)
+                               (if (= kind :keys)
+                                 (nth [x (do {nil :a (identity x) :b x :c} nil)] 0)
+                                 (loop [i (nth [x 0] 1) v 0]
+                                   (if (zero? i) (recur 1 (nth [1] (int x))) x))))))))]
+    (doseq [kind [:branch :vector :missing :keys :recur]]
+      (is (= :trace (:backend (infer/explain-inference (a/application model kind) {:method :rmh}))) (str kind))
+      (is (thrown? clojure.lang.ExceptionInfo (c/compile-model model kind)) (str kind)))))

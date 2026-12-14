@@ -379,6 +379,30 @@
 
       :else result)))
 
+(defn- require-evaluation
+  "Record an evaluation at its source, before a binding, do or recur can
+  discard the value. Pure calls can still throw. Folded values, direct site
+  reads and proven vector slots have already discharged that obligation."
+  [{:keys [site-ref record? state]} v]
+  (if (and site-ref record? (not (:known? v)) (nil? (:exact v)) (not (::slots v)))
+    (let [id (Object.)]
+      (swap! state update ::required (fnil conj #{}) id)
+      (update v ::required (fnil conj #{}) id))
+    v))
+
+(defn- branch-reads
+  "Dependencies may come from either arm. An eager evaluation from before
+  the branch must survive in the test or BOTH arms. An evaluation local
+  to one arm only needs to survive within that arm."
+  [before t a b]
+  (let [v (reads t a b)]
+    (if-let [all (::required v)]
+      (assoc v ::required
+             (set/union (set/difference all before)
+                        (or (::required t) #{})
+                        (set/intersection (or (::required a) #{}) (or (::required b) #{}))))
+      v)))
+
 (defn- walk-call [{:keys [ns locals env] :as st} form]
   (let [[f & args] form
         q (resolve-sym ns locals f)]
@@ -400,9 +424,10 @@
             r (if (every? :known? vs) (invoke q f (map :value vs)) ::fail)]
         (when (and (:automatic? st) (= ::fail r) (every? :known? vs))
           (decline! :failed-constant))
-        (specialize-call st q vs (if (= ::fail r)
-                                   (assoc (apply reads vs) :expr expr)
-                                   (known r expr))))
+        (require-evaluation st
+                            (specialize-call st q vs (if (= ::fail r)
+                                                       (assoc (apply reads vs) :expr expr)
+                                                       (known r expr)))))
 
       (:automatic? st) (decline! :unknown-call)
       :else
@@ -413,18 +438,6 @@
   (some (fn [x] (and (seq? x) (symbol? (first x))
                      (contains? site-fns (resolve-sym ns locals (first x)))))
         (tree-seq coll? seq form)))
-
-(defn- strict-value
-  "A dynamic expression evaluated for a binding or statement may throw.
-  Require its evaluation to survive in a site argument or the result.
-  Direct site reads and vectors of proven slots need no such check."
-  [{:keys [site-ref record? state]} v]
-  (if (and site-ref record? (seq (:reads v)) (nil? (:exact v))
-           (not (::slots v)) (seq? (:expr v)))
-    (let [id (Object.)]
-      (swap! state update ::required (fnil conj #{}) id)
-      (update v ::required (fnil conj #{}) id))
-    v))
 
 (defn- check-literal-keys!
   "Rebuilding a literal must not silently deduplicate its keys after
@@ -454,10 +467,10 @@
       (case op
         quote (known (second form) form)
         var const
-        do (if (seq args) (do (doseq [a (butlast args)] (strict-value st (walk st a))) (walk st (last args))) const)
+        do (if (seq args) (do (doseq [a (butlast args)] (walk st a)) (walk st (last args))) const)
         let* (let [[bvec & body] args
                    st' (reduce (fn [st [s init]]
-                                 (-> st (update :env assoc s (strict-value st (walk st init))) (update :locals conj s)))
+                                 (-> st (update :env assoc s (walk st init)) (update :locals conj s)))
                                st (partition 2 bvec))]
                (walk st' (cons 'do body)))
         loop* (walk-loop st form)
@@ -474,9 +487,10 @@
                ;; a known test: only the branch taken runs
                (walk st (if (:value t) then else))
                (let [st' (-> st (update :control set/union (:reads t)) (assoc :uncertain? true))
+                     before (::required @state #{})
                      a (walk (update st' :path conj [(:expr t) true]) then)
                      b (walk (update st' :path conj [(:expr t) false]) else)]
-                 (assoc (reads t a b)
+                 (assoc (branch-reads before t a b)
                         :expr (when (and (some? (:expr t)) (some? (:expr a))
                                          (or (nil? else) (some? (:expr b))))
                                 (list 'if (:expr t) (:expr a) (:expr b)))))))
@@ -507,18 +521,23 @@
     (map? form) (let [ks (mapv #(walk st %) (keys form))
                       vs (mapv #(walk st %) (vals form))]
                   (check-literal-keys! st ks)
-                  (cond-> (assoc (apply reads (concat ks vs))
-                                 :expr (when (every? (comp some? :expr) (concat ks vs))
-                                         (zipmap (map :expr ks) (map :expr vs))))
-                    (every? :known? (concat ks vs))
-                    (assoc :known? true :value (zipmap (map :value ks) (map :value vs)))))
+                  (require-evaluation
+                   st
+                   (cond-> (assoc (apply reads (concat ks vs))
+                                  :expr (when (every? (comp some? :expr) (concat ks vs))
+                                          (zipmap (map :expr ks) (map :expr vs))))
+                     (every? :known? (concat ks vs))
+                     (assoc :known? true :value (zipmap (map :value ks) (map :value vs))))))
     (coll? form) (let [vs (mapv #(walk st %) form)
-                       rebuild (fn [xs] (cond (vector? form) (vec xs) (set? form) (set xs) :else nil))]
-                   (when (set? form) (check-literal-keys! st vs))
-                   (cond-> (assoc (apply reads vs) :expr (when (every? (comp some? :expr) vs) (rebuild (map :expr vs))))
-                     (and (every? :known? vs) (or (vector? form) (set? form)))
-                     (assoc :known? true :value (rebuild (map :value vs)))
-                     (vector? form) (vector-slots st [] vs)))
+                       rebuild (fn [xs] (cond (vector? form) (vec xs) (set? form) (set xs) :else nil))
+                       value (cond-> (assoc (apply reads vs) :expr (when (every? (comp some? :expr) vs)
+                                                                     (rebuild (map :expr vs))))
+                               (and (every? :known? vs) (or (vector? form) (set? form)))
+                               (assoc :known? true :value (rebuild (map :value vs))))]
+                   (cond
+                     (vector? form) (vector-slots value st [] vs)
+                     (set? form) (do (check-literal-keys! st vs) (require-evaluation st value))
+                     :else value))
     :else (known form form)))
 
 ;; -----------------------------------------------------------------------------
@@ -543,7 +562,9 @@
          {:keys [sites loops unknown escapes]} @state
          marker? vector?
          strip (fn [xs] (into #{} (remove marker?) xs))]
-     (when-let [required (::required @state)]
+     ;; A symbolic loop has no concrete evaluation paths. The compiler
+     ;; reports :unresolved-loop for that graph before emitting any code.
+     (when-let [required (and (every? :unrolled (vals loops)) (::required @state))]
        (let [outputs (cons result (mapcat #(get-in % [:dist :args]) (vals sites)))]
          (when (seq (reduce set/difference required (keep ::required outputs)))
            (decline! :discarded-expression))))
