@@ -295,7 +295,7 @@
                                         {:type ::not-an-analysis-model})))]
        (with-frozen-caller (dissoc opts :world-policy)
          (fn [o]
-           (on-savepoints (compiled/rmh (apply compiled/compile-model m args)
+           (on-savepoints (compiled/rmh (apply (if (:pointwise? opts) compiled/compile-pointwise compiled/compile-model) m args)
                                         (cond-> (lt/carry {:iterations iterations :burn (or burn 0) :chains (or chains 4)
                                                            :seed (:seed opts) :executor (:executor opts)}
                                                           o)
@@ -332,8 +332,9 @@
                                         (`foerster.inference.compiled`): a model from
                                         `analysis/model` whose structure is
                                         static, else refused with the
-                                        reasons; its traces hold the latent
-                                        values only
+                                        reasons. Traces hold latent values.
+                                        :pointwise? true also retains
+                                        observation scores for LOO and WAIC
     :kernel                             :kernel (a `foerster.moves.kernel` Markov
                                         kernel) and :chains
     :pmmh                               :particles per SMC, :iterations,

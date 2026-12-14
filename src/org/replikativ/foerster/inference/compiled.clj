@@ -211,6 +211,28 @@
   [model & args]
   (compile-instance model args :model))
 
+(defn- pointwise-joint ^double [^doubles scores]
+  ;; Sum in model order, as the scalar compiler does. Adding the two
+  ;; grouped totals can change a borderline Metropolis decision.
+  (loop [i 2 total 0.0]
+    (if (= i (alength scores))
+      total
+      (recur (inc i) (+ total (aget scores i))))))
+
+(defn- trace-writer [addresses sites]
+  (let [observations (into [] (keep-indexed (fn [i {:keys [kind address observed]}]
+                                              (when (= :observed kind)
+                                                [(+ i 2) address (:value observed)]))) sites)
+        ids (into addresses (map second) observations)]
+    (when (and sites (not= (count ids) (count (set ids))))
+      (throw (ex-info "Pointwise traces require distinct latent and observation addresses"
+                      {:type ::duplicate-address})))
+    (fn [x ^doubles scores]
+      (reduce (fn [trace [i address value]]
+                (assoc trace address {:value value :observed? true :log-prob (aget scores i)}))
+              (zipmap addresses (map (fn [v] {:value v}) x))
+              observations))))
+
 (defn rmh
   "Random-walk MH on a compiled model (`compile-model`), as `foerster.core`'s
   `:rmh`: `:chains` chains (default 4) of `:iterations` moves, each moving
@@ -221,18 +243,27 @@
   chains are tasks of `:executor` (spread over its threads, as the other
   chain drivers'), or of a two-thread pool of the run's own. Resolves, as a
   CPS operation, an EmpiricalMeasure of the model's results with
-  `:chain-lengths`; a sample's trace holds its latent values only."
-  [{:keys [addresses log-density draw result]}
+  `:chain-lengths`; compile-model retains latent values only. With
+  compile-pointwise, traces also contain observed values and log probabilities
+  for diagnostics/loo and diagnostics/waic. Factors affect acceptance but
+  are not observations. Retention costs one entry per observation per draw."
+  [{:keys [addresses log-density draw result score! size sites]}
    {:keys [iterations burn step-size chains seed executor] :or {burn 0 chains 4 step-size 0.1} :as opts}]
   (fn [resolve reject]
     (try
       (let [k (count addresses)
+            trace (trace-writer addresses sites)
+            evaluate (if score!
+                       (fn [x out] (pointwise-joint (score! x out)))
+                       (fn [x _] (log-density x)))
             seeds (if seed
                     (mapv #(sp/derive-seed seed ::chain %) (range chains))
                     (vec (repeatedly chains random/fresh-seed)))
             chain (fn []
-                    (let [^doubles x (draw)]
-                      (loop [i 0 lp (double (log-density x)) out (transient [])]
+                    (let [^doubles x (draw)
+                          initial (when score! (double-array size))]
+                      (loop [i 0 lp (double (evaluate x initial)) out (transient [])
+                             current initial scratch (when score! (double-array size))]
                         (if (= i iterations)
                           (persistent! out)
                           ;; no worlds to release: a cancelled inference
@@ -241,15 +272,14 @@
                                 j (int (* k (random/uniform01)))
                                 old (aget x j)
                                 _ (aset x j (+ old (* step-size (dist/draw (dist/normal 0.0 1.0)))))
-                                lp' (double (log-density x))
+                                lp' (double (evaluate x scratch))
                                 accept? (and (== lp' lp') (< (Math/log (random/uniform01)) (- lp' lp)))
                                 lp (if accept? lp' (do (aset x j old) lp))
+                                kept (if accept? scratch current)
                                 out (if (>= i burn)
-                                      (conj! out [(m/sample-particle (result x)
-                                                                     (zipmap addresses (map (fn [v] {:value v}) x)))
-                                                  0.0])
+                                      (conj! out [(m/sample-particle (result x) (trace x kept)) 0.0])
                                       out)]
-                            (recur (inc i) lp out))))))
+                            (recur (inc i) lp out kept (if accept? current scratch)))))))
             own-executor (when-not executor (java.util.concurrent.Executors/newFixedThreadPool 2))
             executor (or executor own-executor)
             results (object-array chains)
