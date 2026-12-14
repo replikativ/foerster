@@ -744,6 +744,23 @@
                   (finite? (dist/logpdf (:dist (:note was)) (:value entry))))))
          new-entries)))
 
+(defn- add-proposal
+  "Accumulate a proposal in trace order. In both directions the NEW
+  decision determines whether the site was kept or moved symmetrically."
+  [total entry opposite forward?]
+  (let [{:keys [note value]} entry
+        decision (if forward? note (:note opposite))]
+    (if (or (not (latent? entry)) (identical? note (:note opposite))
+            (:kept? decision) (:symmetric? decision))
+      total
+      (+ total (cond
+                 forward? (:log-proposal note)
+                 (some? (:reverse-log-proposal decision)) (:reverse-log-proposal decision)
+                 ;; A reverse move proposes its target from the prior by
+                 ;; default. Other deleted sites use their replay proposal.
+                 (:moved? decision) (redraw-log-density (dissoc note :proposal) value)
+                 :else (redraw-log-density note value))))))
+
 (defn mh-log-ratio
   "Log acceptance ratio of moving from `old` to `new`, where `new` is `old`
   replayed from its earliest target with kept values elsewhere.
@@ -800,39 +817,37 @@
          log-joint (fn [es] (transduce (map (or score (comp :log-prob :note))) + 0.0 es))
          old-by-address (into {} (map (juxt :address identity)) old-entries)
          new-by-address (into {} (map (juxt :address identity)) new-entries)
-         same? (fn [a b] (and a b (identical? (:note a) (:note b))))
-         forward (transduce
-                  (comp (filter latent?)
-                        (remove #(same? % (get old-by-address (:address %))))
-                        (remove (comp :kept? :note))
-                        (remove (comp :symmetric? :note))
-                        (map (comp :log-proposal :note)))
-                  + 0.0 new-entries)
-         backward (transduce
-                   (comp (filter latent?)
-                         (remove #(same? % (get new-by-address (:address %))))
-                         (remove #(:kept? (:note (get new-by-address (:address %)))))
-                         (remove #(:symmetric? (:note (get new-by-address (:address %)))))
-                         ;; the reverse move draws its own target as the
-                         ;; move's proposal would (its `:reverse-log-proposal`,
-                         ;; else the prior), and any other site it reaches
-                         ;; afresh as a replay does: from the site's
-                         ;; `:proposal`, if it has one
-                         (map (fn [{:keys [address note value]}]
-                                (let [new-note (:note (get new-by-address address))]
-                                  (cond
-                                    ;; the proposal's own density of
-                                    ;; proposing the old value back
-                                    (some? (:reverse-log-proposal new-note)) (:reverse-log-proposal new-note)
-                                    (:moved? new-note) (redraw-log-density (dissoc note :proposal) value)
-                                    :else (redraw-log-density note value))))))
-                   + 0.0 old-entries)
-         irreversible? (irreversible-redraw? old-by-address new-entries)]
-     (if irreversible?
+         forward (reduce #(add-proposal %1 %2 (get old-by-address (:address %2)) true) 0.0 new-entries)
+         backward (reduce #(add-proposal %1 %2 (get new-by-address (:address %2)) false) 0.0 old-entries)]
+     (if (irreversible-redraw? old-by-address new-entries)
        ##-Inf
        (+ (- (log-joint new-entries) (log-joint old-entries))
           (- backward forward)
           (- (log-selection new) (log-selection old)))))))
+
+(defn- suffix-totals [t other start score forward?]
+  ;; Detached evaluation emits only plain choices and rejects duplicate
+  ;; addresses, so a suffix lookup cannot hit the shared prefix.
+  (let [order (:trace/order t)
+        entries (:trace/entries t)
+        opposite (:trace/entries other)]
+    (loop [i (long start) joint 0.0 proposal 0.0]
+      (if (= i (count order))
+        [joint proposal]
+        (let [id (nth order i)
+              entry (get entries id)]
+          ;; Leave support changes to the generic irreversibility check.
+          (when (and (= choose-site (:site entry)) (not (:redrawn? (:note entry))))
+            (recur (inc i) (+ joint (double (score entry)))
+                   (double (add-proposal proposal entry (get opposite id) forward?)))))))))
+
+(defn- detached-ratio [old new log-selection]
+  (when-let [start (region/suffix-start old new (::restart new))]
+    (let [score (tempered-score 1.0)]
+      (when-let [[before backward] (suffix-totals old new start score false)]
+        (when-let [[after forward] (suffix-totals new old start score true)]
+          (+ (- after before) (- backward forward)
+             (- (log-selection new) (log-selection old))))))))
 
 (defn changed-addresses
   "Addresses rewritten, added or removed. When the new trace lacks
@@ -1174,6 +1189,8 @@
             (let [ratio (if (or (:trace/error proposed) (and until (not (:trace/pending proposed))))
                           ##-Inf
                           (or (when local? (region/walk-ratio t proposed (first targets)))
+                              (when (and local? (nil? (::changed proposed)))
+                                (detached-ratio t proposed log-selection))
                               (mh-log-ratio t proposed log-selection (::restart proposed)
                                             (tempered-score (target-temperature opts))
                                             (::changed proposed))))

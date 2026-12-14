@@ -615,9 +615,28 @@
            (compare-walk form [[1.0 2.0 3.0] [4 7 11] [2 3 4]] 64)))))
 
 (deftest walk-recomputes-the-changing-branch
-  (let [{:keys [hits fixed]} (compare-walk branch-source [] 80)]
-    (is (= 80 hits))
-    (is (< fixed hits))))
+  (let [scan @#'trace/detached-ratio
+        changes (atom #{})
+        guards (atom nil)]
+    (with-redefs [trace/detached-ratio
+                  (fn [old next selection]
+                    (when-some [actual (scan old next selection)]
+                      (let [from (::trace/restart next)
+                            expected (trace/mh-log-ratio old next selection from (trace/tempered-score 1.0))]
+                        (when-not (= (Double/doubleToRawLongBits expected) (Double/doubleToRawLongBits actual))
+                          (throw (ex-info "Wrong detached MH ratio" {:expected expected :actual actual})))
+                        (when-not @guards
+                          (let [redraw (assoc-in next [:trace/entries :split :note :redrawn?] true)]
+                            (reset! guards [(region/suffix-start old next ::wrong-entrance)
+                                            (region/suffix-start old old from)
+                                            (scan old redraw selection)])))
+                        (swap! changes conj (compare (count (:trace/order next)) (count (:trace/order old))))
+                        actual)))]
+      (let [{:keys [hits fixed]} (compare-walk branch-source [] 80)]
+        (is (= 80 hits))
+        (is (< fixed hits))
+        (is (= [nil nil nil] @guards))
+        (is (every? @changes [-1 1]))))))
 
 (deftest walk-reuses-only-independent-observations
   (let [form '(analysis/model []
