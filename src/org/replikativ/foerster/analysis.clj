@@ -567,11 +567,39 @@
                            (if-let [probe# *probe*]
                              (vreset! probe# [@self# (vec xs#)])
                              (apply make# xs#)))
-                (cond-> {::graph '~g
+                (cond-> {::graph '~g ::owner self#
                          ::source {:ns '~(ns-name *ns*) :params '~args :body '~body}}
-                  ~(boolean definition) (assoc ::definition '~definition ::owner self#)))]
+                  ~(boolean definition) (assoc ::definition '~definition)))]
        (deliver self# f#)
        f#)))
+
+(deftype ^:private ModelApplication [model args]
+  clojure.lang.IFn
+  (invoke [_] (apply model args))
+  (applyTo [this xs] (clojure.lang.AFn/applyToHelper this xs)))
+
+(defn application
+  "A zero-argument task factory for inference, with inspectable model and
+  arguments. Evaluates arguments once and creates a fresh task on each call.
+  Pass the original analysis/model function, not a wrapper."
+  [model & args]
+  (let [{::keys [owner source]} (meta model)]
+    (when-not (and source (instance? clojure.lang.IPending owner)
+                   (realized? owner) (identical? model @owner))
+      (throw (ex-info "Expected an original analysis/model" {:type ::invalid-model})))
+    (let [params (:params source)]
+      (when-not (if (some #{'&} params)
+                  (>= (count args) (- (count params) 2))
+                  (= (count args) (count params)))
+        (throw (ex-info "Wrong number of model arguments" {:type ::invalid-arity}))))
+    (ModelApplication. model (vec args))))
+
+(defn application-parts
+  "Return [model args] for an application, nil for opaque factories.
+  Does not invoke the factory or inspect arbitrary function metadata."
+  [factory]
+  (when (instance? ModelApplication factory)
+    [(.-model ^ModelApplication factory) (.-args ^ModelApplication factory)]))
 
 (defn graph-of
   "The site graph a `model` carries, or nil."
@@ -587,8 +615,8 @@
   symbolic. The model's parameters must be plain symbols."
   [model & args]
   (let [{:keys [ns params body]} (::source (meta model))]
-    (when-not (every? symbol? params)
-      (throw (ex-info "specialize needs a model whose parameters are symbols"
+    (when-not (and (every? simple-symbol? params) (not-any? #{'&} params))
+      (throw (ex-info "specialize needs a model whose parameters are fixed simple symbols"
                       {:type ::destructured-params :params params})))
     (analyze-form (cons 'do body) {:ns ns :known (zipmap params args)})))
 
@@ -597,8 +625,8 @@
   Public graph consumers retain the familiar {:site n} representation."
   [model args site-ref]
   (let [{:keys [ns params body]} (::source (meta model))]
-    (when-not (every? symbol? params)
-      (throw (ex-info "instance needs a model whose parameters are symbols"
+    (when-not (and (every? simple-symbol? params) (not-any? #{'&} params))
+      (throw (ex-info "instance needs a model whose parameters are fixed simple symbols"
                       {:type ::destructured-params :params params})))
     (analyze-form (cons 'do body) {:ns ns :known (zipmap params args) :unroll-plates? true
                                    :site-ref site-ref})))
