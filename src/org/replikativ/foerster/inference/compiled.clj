@@ -219,7 +219,7 @@
       total
       (recur (inc i) (+ total (aget scores i))))))
 
-(defn- trace-writer [addresses sites]
+(defn ^:no-doc trace-writer [addresses sites]
   (let [observations (into [] (keep-indexed (fn [i {:keys [kind address observed]}]
                                               (when (= :observed kind)
                                                 [(+ i 2) address (:value observed)]))) sites)
