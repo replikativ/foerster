@@ -89,7 +89,24 @@
         (fn [law]
           (if (choice/standard-scoring?) (score law) (dist/logpdf law value)))))))
 
-(defn- compile-instance [model args density-only?]
+(defn- pointwise-form [x sites terms dimension]
+  (let [out (with-meta (gensym "scores") {:tag 'doubles})
+        total (fn [kinds]
+                `(+ 0.0 ~@(keep-indexed (fn [i [_ site]]
+                                          (when (kinds (:kind site)) `(aget ~out ~(+ 2 i))))
+                                        sites)))]
+    `(fn [~(with-meta x {:tag 'doubles}) ~out]
+       (when (or (identical? ~x ~out)
+                 (not= (alength ~x) ~dimension)
+                 (not= (alength ~out) ~(+ 2 (count sites))))
+         (throw (ex-info "Expected distinct latent and score buffers of the compiled sizes"
+                         {:dimension ~dimension :size ~(+ 2 (count sites))})))
+       ~@(map-indexed (fn [i term] `(aset ~out ~(+ 2 i) (double ~term))) terms)
+       (aset ~out 0 (double ~(total #{:latent})))
+       (aset ~out 1 (double ~(total #{:observed :factor})))
+       ~out)))
+
+(defn- compile-instance [model args mode]
   (let [g (apply analysis/instance model args)
         why (refusals g)]
     (when (seq why)
@@ -113,10 +130,11 @@
           {:keys [params]} (::analysis/source (meta model))
           inputs (gensym "inputs")
           bind (vec (mapcat (fn [p i] [p `(nth ~inputs ~i)]) params (range)))
-          density `(fn [~inputs ~prepared]
-                     (let ~bind
-                       (fn [~(with-meta x {:tag 'doubles})]
-                         (+ 0.0 ~@(map term sites)))))
+          terms (mapv term sites)
+          score (if (= mode :pointwise)
+                  (pointwise-form x sites terms (count latents))
+                  `(fn [~(with-meta x {:tag 'doubles})] (+ 0.0 ~@terms)))
+          scorer `(fn [~inputs ~prepared] (let ~bind ~score))
           draw `(fn [~inputs]
                   (let ~bind
                     (fn []
@@ -129,25 +147,40 @@
                      `(fn [~inputs] (let ~bind (fn [~(with-meta x {:tag 'doubles})] ~(code expr index x))))
                      `(fn [~'_] (fn [~'_] '~value))))
           compile (fn [form & extra] (apply (binding [*ns* ns] (eval form)) (vec args) extra))]
-      (let [scorer {:addresses (mapv #(:address ((:sites g) %)) latents)
-                    :log-density (compile density scorers)}]
-        (if density-only?
-          scorer
-          (assoc scorer :draw (compile draw) :result (compile result)))))))
+      (cond-> {:addresses (mapv #(:address ((:sites g) %)) latents)}
+        (= mode :pointwise)
+        (assoc :score! (compile scorer scorers)
+               :size (+ 2 (count sites))
+               :sites (mapv (fn [[_ s]]
+                              (assoc (select-keys s [:address :kind :observed])
+                                     :ctor (get-in s [:dist :ctor]))) sites))
+        (not= mode :pointwise) (assoc :log-density (compile scorer scorers))
+        (not= mode :density) (assoc :draw (compile draw) :result (compile result))))))
+
+(defn compile-pointwise
+  "Compile the same static instance as compile-model with :score! in place
+  of :log-density. Call (score! x out) with distinct double arrays, x in
+  :addresses order and out of length :size. It returns out with log prior,
+  log likelihood (including factors), then the full log score for each
+  entry in :sites in execution order. Grouping may change rounding compared
+  with the joint. Use private scratch per evaluation and discard its contents
+  if scoring throws. The compiled functions never retain the buffers."
+  [model & args]
+  (compile-instance model args :pointwise))
 
 (defn compile-density
   "Compile the static log joint alone. The score takes a double array in
   :addresses order. It neither samples nor reconstructs the model result.
   The same static eligibility checks apply as for compile-model."
   [model & args]
-  (compile-instance model args true))
+  (compile-instance model args :density))
 
 (defn compile-model
   "The model applied to `args` compiled: {:addresses [a …] :log-density
   (fn [^doubles x]) :draw (fn [] ^doubles x)}, latent values in the order of
   :addresses. Throws ::not-static with the `refusals` when it cannot be."
   [model & args]
-  (compile-instance model args false))
+  (compile-instance model args :model))
 
 (defn rmh
   "Random-walk MH on a compiled model (`compile-model`), as `foerster.core`'s

@@ -4,7 +4,7 @@
             [org.replikativ.foerster.benchmark-test :as b]
             [org.replikativ.foerster.inference.compiled :as c]
             [org.replikativ.foerster.dist :as dist]
-            [org.replikativ.foerster.effects :refer [observe sample]]
+            [org.replikativ.foerster.effects :refer [factor observe sample]]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.runtime.gfi :as gfi]
             [org.replikativ.foerster.measure :as m]
@@ -180,3 +180,36 @@
               (let [p (b/run-infer 2 #(c/rmh model {:iterations 100 :chains 2 :seed [17 19]}))]
                 (mapv (juxt m/get-value m/get-trace) (m/get-contexts p))))]
     (is (= (run ordinary) (run prepared)))))
+
+(deftest pointwise-scores-preserve-site-order-and-group-factors-with-data
+  (let [model (a/model [k]
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (observe (dist/poisson (Math/exp x)) k :id :events)
+                         (factor (- x) :id :weight)
+                         (sample (dist/normal x 1.0) :id :y)))
+        {:keys [score! sites addresses size result]} (c/compile-pointwise model 3)
+        joint (:log-density (c/compile-density model 3))
+        buffer (double-array size)]
+    (is (= [:x :y] addresses))
+    (is (= [:x :events :weight :y] (mapv :address sites)))
+    (doseq [[a b] [[0.0 0.5] [-1.0 1.0] [0.3 0.2]]]
+      (let [x (double-array [a b])
+            px (dist/logpdf (dist/normal 0.0 1.0) a)
+            py (dist/logpdf (dist/normal a 1.0) b)
+            ll (dist/logpdf (dist/poisson (Math/exp a)) 3)]
+        (is (identical? buffer (score! x buffer)))
+        (is (= [(+ px py) (- ll a) px ll (- a) py] (vec buffer)))
+        (is (= (joint x) (reduce + 0.0 (drop 2 buffer))))
+        (is (= b (result x)))))
+    (let [saved (vec buffer)]
+      (is (thrown? clojure.lang.ExceptionInfo (score! buffer buffer)))
+      (is (thrown? clojure.lang.ExceptionInfo (score! (double-array 1) buffer)))
+      (is (thrown? clojure.lang.ExceptionInfo (score! (double-array 2) (double-array 2))))
+      (is (= saved (vec buffer))))))
+
+(deftest pointwise-scoring-reuses-static-eligibility
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (when (pos? x) (observe (dist/normal x 1.0) 1.0 :id :y))
+                         x))]
+    (is (thrown? clojure.lang.ExceptionInfo (c/compile-pointwise model)))))
