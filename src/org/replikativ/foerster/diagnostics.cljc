@@ -341,6 +341,15 @@
   [measure]
   (let [ll (pointwise-log-likelihood measure)
         addresses (vec (sort-by str (keys (first ll))))]
+    (when (every? empty? ll)
+      (throw (ex-info (str "LOO and WAIC require pointwise observation scores. "
+                           "For compiled RMH, rerun with :pointwise? true.")
+                      {:type ::missing-pointwise-scores})))
+    (doseq [[i draw] (map-indexed vector ll)]
+      (when-not (and (= (count addresses) (count draw))
+                     (every? #(number? (get draw %)) addresses))
+        (throw (ex-info "LOO and WAIC require scores for the same observations in every draw."
+                        {:type ::inconsistent-pointwise-scores :draw i}))))
     [addresses (mapv (fn [a] (mapv #(get % a) ll)) addresses)]))
 
 (defn- loo-rows [addresses rows {:keys [reff] :or {reff 1.0}}]

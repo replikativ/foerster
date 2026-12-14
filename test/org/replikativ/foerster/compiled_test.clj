@@ -470,7 +470,19 @@
         scored (run true)]
     (is (= (mapv m/get-value (m/get-contexts plain)) (mapv m/get-value (m/get-contexts scored))))
     (is (= #{[:y 0] [:y 1]} (set (keys (first (diag/pointwise-log-likelihood scored))))))
-    (is (every? empty? (diag/pointwise-log-likelihood plain)))))
+    (is (every? empty? (diag/pointwise-log-likelihood plain)))
+    (doseq [diagnostic [diag/loo diag/waic]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #":pointwise\? true" (diagnostic plain))))))
+
+(deftest diagnostics-require-the-same-observations-in-every-draw
+  (let [draw (fn [address]
+               [(m/sample-particle nil {address {:observed? true :log-prob -1.0}}) 0.0])
+        empty-draw [(m/sample-particle nil {}) 0.0]]
+    (doseq [diagnostic [diag/loo diag/waic]
+            draws [[empty-draw (draw :a)] [(draw :a) empty-draw] [(draw :a) (draw :b)]]]
+      (is (= ::diag/inconsistent-pointwise-scores
+             (try (diagnostic (m/markov-measure draws))
+                  (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))))))
 
 (deftest rmh-needs-a-coordinate-to-move
   (let [model (a/model [] (observe (dist/normal 0.0 1.0) 0.0 :id :y) 1)]
