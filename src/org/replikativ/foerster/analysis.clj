@@ -521,7 +521,7 @@
                                (update :address-reads strip)
                                  ;; a known argument keeps its value if it is a scalar
                                (update-in [:dist :args]
-                                          (fn [as] (mapv #(cond-> (update % :reads strip)
+                                          (fn [as] (mapv #(cond-> (update (dissoc % ::slots) :reads strip)
                                                             (not (scalar? (:value %))) (dissoc :value))
                                                          as)))
                                (cond-> (escapes n) (assoc :escapes (escapes n))))]))
