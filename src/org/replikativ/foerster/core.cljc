@@ -320,7 +320,7 @@
            [m args] (applied-model model)]
        (with-frozen-caller (dissoc opts :world-policy)
          (fn [o]
-           (on-savepoints (compiled/rmh (if-let [graph (::planning/graph plan)]
+           (on-savepoints (compiled/rmh (if-let [graph (planning/graph plan)]
                                           (compiled/compile-graph m args (if (false? (:pointwise? opts)) :model :pointwise) graph)
                                           (apply (if (:pointwise? opts) compiled/compile-pointwise compiled/compile-model) m args))
                                         (cond-> (lt/carry {:iterations iterations :burn (or burn 0) :chains (or chains 4)

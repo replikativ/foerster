@@ -41,3 +41,6 @@
 
 (defn explain [factory opts]
   (dissoc (plan factory opts) ::graph))
+
+(defn graph [plan]
+  (::graph plan))
