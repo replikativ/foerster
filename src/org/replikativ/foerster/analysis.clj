@@ -40,6 +40,7 @@
   prints both."
   (:require [clojure.set :as set]
             [clojure.string :as str]
+            [org.replikativ.foerster.dist :as dist]
             ;; `model` expands to a task
             [org.replikativ.spindel.core]
             [org.replikativ.foerster.runtime.region :as region]))
@@ -71,7 +72,7 @@
     half-cauchy :positive, log-normal :positive, chi-squared :positive
     beta :unit-interval, dirichlet :simplex
     poisson :count, negative-binomial :count
-    bernoulli :finite, flip :finite, binomial :finite, discrete :finite,
+    bernoulli :finite, flip :finite, binomial :finite, binomial-logit :finite, discrete :finite,
     categorical :finite, uniform-discrete :finite})
 
 (def continuous #{:real :real-vector :interval :positive :unit-interval :simplex})
@@ -210,6 +211,13 @@
               :loc (when (:line (meta form))
                      (bit-and 0x3fffffff (hash [(str (ns-name (:ns st))) (:line (meta form)) (:column (meta form))])))
               :dist (cond-> {:args arg-values}
+                      ;; A supplied law has no constructor syntax. Record the
+                      ;; capability without retaining the input in the graph.
+                      (and (:unroll-plates? st) (= kind :latent) (nil? ctor)
+                           (let [{:keys [known? expr value]} (first arg-values)]
+                             (and known? (symbol? expr) (dist/distribution? value)
+                                  (dist/continuous? value))))
+                      (assoc :continuous? true)
                       ctor (assoc :ctor ctor)
                       (not ctor) (assoc :expr dist-form))
               :reads (reduce set/union (or (:reads value) #{}) (map :reads arg-values))

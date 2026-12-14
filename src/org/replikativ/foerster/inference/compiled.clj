@@ -13,10 +13,10 @@
   that density: each move evaluates the density once, as Gen's dynamic MH
   re-runs its program once, but as compiled code.
 
-  Fixed binomial and Poisson counts allow the compiler to prepare the
-  normalization constant once per observation and model instance. Each
+  Each observation can prepare a scorer from its first actual law via
+  dist/PreparedObservation. The scorer belongs to this instance. Each
   evaluation still constructs and validates the law and scores the full
-  probability mass, including that constant.
+  density, including normalization constants.
 
   A model that does not qualify is refused with the reasons, so a caller
   can fall back to the general path.
@@ -68,6 +68,7 @@
                     (if (= :factor (:kind s)) :unknown-factor :unknown-distribution))
                   (when (and (= :observed (:kind s)) (not (contains? (:observed s) :value))) :unknown-observation)
                   (when (and (= :latent (:kind s))
+                             (not (get-in s [:dist :continuous?]))
                              (not (#{:real :interval :positive :unit-interval}
                                    (get analysis/support (get-in s [:dist :ctor])))))
                     :not-continuous)]
@@ -82,11 +83,10 @@
                            f))
                  e))
 
-(defn- prepare-site [{:keys [kind dist observed]}]
-  (when (and (= kind :observed) (:ctor dist))
-    (let [known (into {} (keep-indexed (fn [i arg] (when (:known? arg) [i (:value arg)]))) (:args dist))
-          value (:value observed)]
-      (when-let [score (dist/prepare-observation (:ctor dist) known value)]
+(defn- prepare-site [{:keys [kind observed]}]
+  (when (= kind :observed)
+    (let [value (:value observed)]
+      (when-let [score (dist/prepare-observation value)]
         (fn [law]
           (if (choice/standard-scoring?) (score law) (dist/logpdf law value)))))))
 
@@ -117,21 +117,23 @@
           latents (vec (keep (fn [[n s]] (when (= :latent (:kind s)) n)) sites))
           index (zipmap latents (range))
           x (gensym "x")
-          prepared (gensym "prepared")
-          scorers (into {} (keep (fn [[n s]] (when-let [score (prepare-site s)] [n score]))) sites)
-          term (fn [[n s]]
+          ;; Capture a single table. One closed-over local per observation
+          ;; exceeds the JVM method parameter limit on modest plates.
+          prepared (with-meta (gensym "prepared") {:tag 'objects})
+          scorers (object-array (map (comp prepare-site val) sites))
+          term (fn [slot [n s]]
                  (case (:kind s)
                    :factor (code (dist-expr s) index x)
                    :latent `(dist/logpdf ~(code (dist-expr s) index x) (aget ~x ~(index n)))
                    :observed (let [law (code (dist-expr s) index x)]
-                               (if (contains? scorers n)
-                                 `((get ~prepared ~n) ~law)
+                               (if (aget scorers slot)
+                                 `((aget ~prepared ~slot) ~law)
                                  `(dist/logpdf ~law '~(:value (:observed s)))))))
           ns (the-ns (:ns (::analysis/source (meta model))))
           {:keys [params]} (::analysis/source (meta model))
           inputs (gensym "inputs")
           bind (vec (mapcat (fn [p i] [p `(nth ~inputs ~i)]) params (range)))
-          terms (mapv term sites)
+          terms (mapv term (range) sites)
           score (if (= mode :pointwise)
                   (pointwise-form x sites terms (count latents))
                   `(fn [~(with-meta x {:tag 'doubles})] (+ 0.0 ~@terms)))

@@ -979,38 +979,58 @@
   (-variance [_] (* n (sigmoid logit-p) (sigmoid (- logit-p)))))
 
 #?(:clj
-   (defn ^:no-doc prepare-observation
-     "Given a resolved constructor name, known arguments by position, and a
-     fixed observation, return a scorer over the actual law or nil. Prepare
-     only immutable counts. The ordinary constructor still validates every
-     parameter, and an unexpected law takes the ordinary scoring path."
-     [ctor known k]
-     (let [count-value? #(and (or (instance? Long %) (instance? Integer %) (double? %))
-                              (finite? %) (whole? %) (not (neg? %)))]
-       (when (count-value? k)
-         (case ctor
-           poisson
-           (let [constant (lgamma (+ k 1.0))]
-             (fn [law]
-               (if (instance? Poisson law)
-                 (poisson-log-mass (:lambda law) k constant)
-                 (logpdf law k))))
+   (do
+     (defprotocol PreparedObservation
+       (-prepare-observation [law value]
+         "Optionally return a pure, thread-safe function of a subsequent
+         law of the same class, equivalent to (logpdf law value). Return nil
+         to decline. Only value is fixed. Check any assumptions about law
+         parameters on every call and fall back to logpdf if they change.
+         Retain only immutable data. Concurrent first calls may prepare twice."))
 
-           (binomial binomial-logit)
-           (let [n (get known 0)]
-             (when (and (count-value? n) (<= k n) (< (double n) (double Long/MAX_VALUE)))
-               (let [n (long n)
-                     constant (log-choose n k)]
-                 (if (= ctor 'binomial)
-                   (fn [law]
-                     (if (and (instance? Binomial law) (= n (:n law)))
-                       (binomial-log-mass (:p law) n k constant)
-                       (logpdf law k)))
-                   (fn [law]
-                     (if (and (instance? BinomialLogit law) (= n (:n law)))
-                       (binomial-logit-mass (:logit-p law) n k constant)
-                       (logpdf law k)))))))
-           nil)))))
+     (defn- count-value? [x]
+       (and (or (instance? Long x) (instance? Integer x) (double? x))
+            (finite? x) (whole? x) (not (neg? x))))
+
+     (defn- prepare-trials [n k score]
+       (when (and (instance? Long n) (count-value? k) (<= k n))
+         (let [constant (log-choose n k)]
+           (fn [law]
+             (if (= n (:n law))
+               (score law n k constant)
+               (logpdf law k))))))
+
+     (extend-protocol PreparedObservation
+       Object
+       (-prepare-observation [_ _] nil)
+       Poisson
+       (-prepare-observation [_ k]
+         (when (count-value? k)
+           (let [constant (lgamma (+ k 1.0))]
+             (fn [law] (poisson-log-mass (:lambda law) k constant)))))
+       Binomial
+       (-prepare-observation [{:keys [n]} k]
+         (prepare-trials n k (fn [law n k c] (binomial-log-mass (:p law) n k c))))
+       BinomialLogit
+       (-prepare-observation [{:keys [n]} k]
+         (prepare-trials n k (fn [law n k c] (binomial-logit-mass (:logit-p law) n k c)))))
+
+     (defn ^:no-doc prepare-observation
+       "A bounded cache for one fixed observation. Publish one immutable
+       scorer on first use. A different law class always scores normally."
+       [value]
+       (let [cache (java.util.concurrent.atomic.AtomicReference.)]
+         (fn [law]
+           (let [score (or (.get cache)
+                           (let [fallback (fn [d] (logpdf d value))
+                                 prepared (when law (-prepare-observation law value))
+                                 cls (class law)
+                                 scorer (if prepared
+                                          (fn [d] (if (identical? cls (class d)) (prepared d) (fallback d)))
+                                          fallback)]
+                             (.compareAndSet cache nil scorer)
+                             scorer))]
+             (score law)))))))
 
 ;; =============================================================================
 ;; Truncated and censored laws, zero inflation and hurdles

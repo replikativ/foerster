@@ -155,6 +155,8 @@
     (with-redefs [dist/lgamma (fn [x] (swap! calls inc) (gamma x))]
       (let [left (:log-density (c/compile-density count-model 11 3))
             right (:log-density (c/compile-density count-model 30 19))
+            _ (left (double-array [0.3]))
+            _ (right (double-array [0.3]))
             prepared @calls]
         (is (pos? prepared))
         (doseq [x [0.1 0.5 0.9]]
@@ -167,7 +169,7 @@
                          (observe (dist/binomial (Math/abs (long x)) 0.5) 2 :id :y)
                          x))
         score (:log-density (c/compile-density model))]
-    (doseq [x [1.0 -2.0 3.0 17.0]]
+    (doseq [x [-2.0 1.0 3.0 17.0 -2.0]]
       (is (= (+ (dist/logpdf (dist/normal 0.0 1.0) x)
                 (dist/logpdf (dist/binomial (Math/abs (long x)) 0.5) 2))
              (score (double-array [x])))))))
@@ -237,3 +239,65 @@
              (try (compile-model model inc)
                   (catch clojure.lang.ExceptionInfo e
                     (-> e ex-data :refusals first :reason))))))))
+
+(defn- opaque-counts [n p] (dist/binomial n p))
+
+(deftest preparation-follows-the-law-across-bindings
+  (let [direct (a/model []
+                        (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                          (observe (dist/binomial 7 x) 3 :id :y)
+                          (observe (dist/binomial-logit 8 x) 4 :id :z)
+                          x))
+        local (a/model []
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)
+                             counts (dist/binomial 7 x)
+                             odds (dist/binomial-logit 8 x)]
+                         (observe counts 3 :id :y)
+                         (observe odds 4 :id :z)
+                         x))
+        opaque (a/model []
+                        (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                          (observe (opaque-counts 7 x) 3 :id :y)
+                          x))
+        score (fn [model]
+                (let [{:keys [score! size]} (c/compile-pointwise model)
+                      run #(vec (score! (double-array [%]) (double-array size)))]
+                  (run 0.2)
+                  (with-redefs [dist/lgamma (fn [_] (throw (Exception. "repeated normalization")))]
+                    (mapv run [0.0 0.3 1.0]))))]
+    (is (= (score direct) (score local)))
+    (is (thrown? clojure.lang.ExceptionInfo (c/compile-pointwise opaque)))))
+
+(defrecord OffsetLaw [offset calls]
+  dist/Distribution
+  (-draw [_] offset)
+  (-logpdf [_ k] (- k offset))
+  dist/PreparedObservation
+  (-prepare-observation [_ k]
+    (swap! calls inc)
+    (fn [current] (- k (:offset current)))))
+
+(deftest externally-prepared-and-ordinary-laws-compose
+  (let [model (a/model [prior custom ordinary]
+                       (let [x (sample prior :id :x)]
+                         (observe custom 7 :id :a)
+                         (observe ordinary 2 :id :b)
+                         (observe (dist/poisson (Math/exp x)) 1 :id :c)
+                         x))
+        prior (dist/normal 0.0 1.0)
+        calls (atom 0)
+        custom (->OffsetLaw 3 calls)
+        ordinary (reify dist/Distribution
+                   (-draw [_] 0)
+                   (-logpdf [_ k] (- k)))
+        {:keys [score! size]} (c/compile-pointwise model prior custom ordinary)]
+    (is (zero? @calls))
+    (doseq [x [-1.0 0.0 1.0]]
+      (let [scores (vec (score! (double-array [x]) (double-array size)))]
+        (is (= [(dist/logpdf prior x) 4.0 -2.0 (dist/logpdf (dist/poisson (Math/exp x)) 1)]
+               (subvec scores 2)))))
+    (is (= 1 @calls))
+    (is (thrown? clojure.lang.ExceptionInfo (c/compile-model model (dist/flip 0.5) custom ordinary)))
+    (let [score (dist/prepare-observation 7)]
+      (doseq [law [custom (->OffsetLaw 2 calls) ordinary (dist/poisson 2.0) custom]]
+        (is (= (dist/logpdf law 7) (score law)))))))
