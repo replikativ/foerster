@@ -9,6 +9,7 @@
             [org.replikativ.foerster.inference.compiled :as compiled]
             [org.replikativ.foerster.inference.compiled-tempering :as ct]
             [org.replikativ.foerster.measure :as m]
+            [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.execution :as execution]
             [org.replikativ.foerster.runtime.lifetime :as lt]))
@@ -98,3 +99,25 @@
     (is (thrown-with-msg? Exception #"continuation"
                           (op (fn [_] (throw (Exception. "continuation"))) (fn [_] (swap! rejected inc)))))
     (is (zero? @rejected))))
+
+(deftest trace-kernels-remain-selectable
+  (let [opts {:method :tempered :particles 32 :seed [7 8] :kernel (k/single-site-mh-kernel 2)}
+        model (fn [] (location 1.0))
+        p (b/run-infer 1 #(infer/infer model opts))]
+    (is (= 32 (count (m/get-contexts p))))
+    (is (pos? (get-in p [:rejuvenation :moves])))
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (infer/infer-op model (assoc opts :compiled? true))))))
+
+(deftest check-lifetime-during-population-creation
+  (let [l (lt/create)
+        plan (compiled/compile-pointwise location 2.0)
+        calls (atom 0)
+        cancel (fn []
+                 (when (= 4 (swap! calls inc)) (lt/cancel! l))
+                 ((:draw plan)))
+        error (promise)]
+    ((ct/tempered (assoc plan :draw cancel) 100 (lt/with {:executor (execution/synchronous-executor)} l))
+     #(deliver error :unexpected) #(deliver error %))
+    (is (lt/stopping? (deref error 2000 nil)))
+    (is (= 4 @calls))))
