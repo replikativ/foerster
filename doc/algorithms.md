@@ -760,8 +760,26 @@ unsupported dynamic structures, resource ownership and complexity limits.
 
 ### Observation scores from compiled random walks
 
-For a static JVM model built with `analysis/model`, request observation
-scores when you need WAIC or PSIS-LOO.
+For an eligible JVM application, automatic RMH runs a scalar joint density.
+It stores latent draws and one observation scorer bound to the immutable
+model data. Calling `diagnostics/loo`, `diagnostics/waic` or
+`diagnostics.arviz/inference-data` evaluates that scorer on the retained
+draws. No extra inference run or model task is needed.
+
+```clojure
+(infer/infer (analysis/application model data)
+             {:method :rmh :iterations 10000 :burn 1000 :chains 4})
+```
+
+The scorer is compiled alongside the density. Each diagnostic request
+computes its own score matrix, with private scratch space. The measure does
+not cache that matrix. Keep model bindings stable through scoring. This
+capability lives in JVM metadata on the original particle population.
+Serialization, stripping metadata or replacing the particle vector can
+discard it. Request eager scores if you need portable traces. Use
+`:pointwise? false` to omit the scorer on the automatic numeric path.
+
+Use this form to retain scores eagerly when explicitly compiling a thunk.
 
 ```clojure
 (infer/infer (fn [] (model data))
@@ -772,8 +790,8 @@ scores when you need WAIC or PSIS-LOO.
 Pass the resulting measure to `diagnostics/waic` or `diagnostics/loo`.
 Give each observation a distinct address, for example `:id [:y i]` inside
 a loop. Factors affect acceptance and stay outside the observation rows.
-Storage grows with retained draws times observations. Omit `:pointwise?`
-for the default latent-only traces. When using `compiled/rmh` directly,
+Eager storage grows with retained draws times observations. Explicit
+compilation defaults to latent-only traces. When using `compiled/rmh` directly,
 pass a `compiled/compile-pointwise` plan to request the same output.
 
 ### Compiled tempered SMC on the JVM

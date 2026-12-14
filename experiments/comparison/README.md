@@ -202,7 +202,11 @@ regressions. They do not establish calibration.
 
 * For the first five models, run four compiled random-walk MH chains with
   5,000 steps each, dropping the first 1,000. Check equality of all retained
-  results and latent coordinates with and without pointwise retention.
+  results and latent coordinates across both precompiled modes and two public
+  RMH calls. The public calls include planning and compilation in each timed
+  trial. `:auto-rmh` supports deferred diagnostics. `:explicit-rmh` forces
+  scalar compilation without a diagnostic scorer. The panel checks automatic
+  eligibility for all five models and trace selection for branching.
   The fixed step size of 0.5 deliberately exposes mixing problems. Read
   bulk ESS/s alongside R-hat. The raw rows flag R-hat above 1.01 or bulk
   ESS below 400 for the monitored scalar only.
@@ -221,6 +225,6 @@ R-hat. It rejects incomplete runs. The timer includes the inference harness
 and sample construction and excludes diagnostics and equality checks. Static
 runs use a synchronous executor. Allocation covers all JVM threads when
 available and measures cumulative allocation, not retained memory.
-Each plan is compiled once per model. Its timing is repeated on every row
+Each low-level plan is compiled once per model. Its timing is repeated on every row
 that uses it. Both SMC proposals reuse the pointwise RMH plan. Compilation
 excludes JVM startup and can include first-use costs.
