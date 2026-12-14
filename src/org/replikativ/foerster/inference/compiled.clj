@@ -42,8 +42,7 @@
   (some symbol? (tree-seq coll? seq a)))
 
 (defn- dist-expr
-  "Reconstruct a site's distribution or factor expression. Analysis records
-  a direct call into dist as a constructor and arguments even for a factor."
+  "Reconstruct a site's distribution or the analyzed weight of a factor."
   [s]
   (let [{:keys [ctor args]} (:dist s)]
     (if ctor
@@ -55,11 +54,17 @@
 (defn refusals
   "Why the instance graph `g` cannot be compiled: a vector of reasons, empty
   when it can."
-  [{:keys [sites unknown result]}]
+  [{:keys [sites loops unknown result]}]
   (vec
    (concat
     (map (fn [u] {:reason :unknown :what (:reason u)}) unknown)
     (when (nil? result) [{:reason :unknown-result}])
+    ;; A symbolic loop body describes dependencies, never a single execution.
+    (for [[id loop-info] loops :when (not (:unrolled loop-info))]
+      {:reason :unresolved-loop :loop id})
+    (for [[address n] (frequencies (keep (fn [[_ s]] (when-not (:structural? s) (:address s))) sites))
+          :when (> n 1)]
+      {:reason :duplicate-address :address address})
     (for [[n s] (sort-by key sites)
           reason [(when (symbolic-address? (:address s)) :symbolic-address)
                   (when (seq (:control s)) :value-dependent-structure)
@@ -75,10 +80,12 @@
           :when reason]
       {:reason reason :site n :address (:address s)}))))
 
+(defrecord ^:private LatentRead [site])
+
 (defn- code
   "`e` as code reading latent site n from `x` at its index in `index`."
   [e index x]
-  (walk/postwalk (fn [f] (if (and (map? f) (contains? f :site) (= 1 (count f)))
+  (walk/postwalk (fn [f] (if (instance? LatentRead f)
                            (list 'clojure.core/aget x (index (:site f)))
                            f))
                  e))
@@ -129,7 +136,7 @@
     `(let ~bindings ~body)))
 
 (defn- compile-instance [model args mode]
-  (let [g (apply analysis/instance model args)
+  (let [g (analysis/instance-with-site-ref model args ->LatentRead)
         why (refusals g)]
     (when (seq why)
       (throw (ex-info "The model's structure is not static given its data"

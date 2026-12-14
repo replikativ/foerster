@@ -113,12 +113,14 @@
            clojure.core/zero? clojure.core/pos? clojure.core/neg? clojure.core/nth clojure.core/get
            clojure.core/first clojure.core/second clojure.core/count clojure.core/vector
            clojure.core/conj clojure.core/assoc clojure.core/identity clojure.core/hash-map
-           clojure.core/sqrt clojure.core/exp clojure.core/log}
+           clojure.core/sqrt clojure.core/exp clojure.core/log
+           org.replikativ.foerster.dist/lgamma}
         (map #(symbol "org.replikativ.foerster.dist" (name %)))
         (keys support)))
 
 (defn- static-math? [f]
-  (and (symbol? f) (#{"Math" "java.lang.Math"} (namespace f))))
+  (and (symbol? f) (#{"Math" "java.lang.Math"} (namespace f))
+       (not= "random" (name f))))
 
 (defn- scalar? [v]
   (or (number? v) (keyword? v) (boolean? v) (string? v) (nil? v) (char? v)))
@@ -190,14 +192,16 @@
         value-form (if (and (= kind :observed) (nil? value-form)) (:observe opts) value-form)
         ;; the distribution: a constructor of foerster.dist we can read the
         ;; arguments of, or an expression
-        [ctor dist-args] (when (and (seq? dist-form) (symbol? (first dist-form)))
+        ;; A factor is already a weight expression. Analyze the whole call
+        ;; through the normal expression rules, even for functions in dist.
+        [ctor dist-args] (when (and (not= :factor kind) (seq? dist-form) (symbol? (first dist-form)))
                            (let [q (resolve-sym (:ns st) (:locals st) (first dist-form))]
                              (when q [q (rest dist-form)])))
         ctor (when (and ctor (= dist-ns (namespace ctor))) (symbol (name ctor)))
         arg-values (if ctor
                      (mapv (fn [a] (assoc (walk st a) :form a)) dist-args)
                      [(assoc (escape! st (walk st dist-form) :distribution) :form dist-form)])
-        value (when value-form (escape! st (walk st value-form) :observed-value))
+        value (when (= :observed kind) (escape! st (walk st value-form) :observed-value))
         id-form (:id opts)
         id-value (when id-form (walk st id-form))
         n (count (:sites @state))
@@ -237,7 +241,7 @@
       (doseq [{:keys [id]} (:loops st)]
         (swap! state update-in [:loops id :sites] (fnil conj #{}) n)))
     (case kind
-      :latent {:reads #{n} :exact n :expr {:site n}}
+      :latent {:reads #{n} :exact n :expr (if-let [ref (:site-ref st)] (ref n) {:site n})}
       :observed (or value const)
       const)))
 
@@ -450,12 +454,12 @@
   bound outside the form, which read no site; `known` {sym value} those
   whose values are given (`specialize`)."
   ([form] (analyze-form form nil))
-  ([form {:keys [ns locals unroll-plates?] given :known :or {ns *ns*}}]
+  ([form {:keys [ns locals unroll-plates? site-ref] given :known :or {ns *ns*}}]
    (let [state (atom {:sites {} :loops {} :unknown [] :escapes {}})
          st {:ns (the-ns ns) :locals (into (set locals) (keys given))
              :env (into {} (for [[sym v] given] [sym (known v sym)]))
              :control #{} :path [] :loops [] :state state :record? true
-             :unroll-plates? unroll-plates?}
+             :unroll-plates? unroll-plates? :site-ref site-ref}
          result (walk st form)
          {:keys [sites loops unknown escapes]} @state
          marker? vector?
@@ -588,16 +592,23 @@
                       {:type ::destructured-params :params params})))
     (analyze-form (cons 'do body) {:ns ns :known (zipmap params args)})))
 
+(defn ^:no-doc instance-with-site-ref
+  "Allow compilers to distinguish latent reads from ordinary model data.
+  Public graph consumers retain the familiar {:site n} representation."
+  [model args site-ref]
+  (let [{:keys [ns params body]} (::source (meta model))]
+    (when-not (every? symbol? params)
+      (throw (ex-info "instance needs a model whose parameters are symbols"
+                      {:type ::destructured-params :params params})))
+    (analyze-form (cons 'do body) {:ns ns :known (zipmap params args) :unroll-plates? true
+                                  :site-ref site-ref})))
+
 (defn instance
   "As `specialize`, but plates with known control are unrolled too: the
   model's instance graph for its data, one site per site a run meets. Its
   size grows with the data; for compiling a density (`foerster.inference.compiled`)."
   [model & args]
-  (let [{:keys [ns params body]} (::source (meta model))]
-    (when-not (every? symbol? params)
-      (throw (ex-info "instance needs a model whose parameters are symbols"
-                      {:type ::destructured-params :params params})))
-    (analyze-form (cons 'do body) {:ns ns :known (zipmap params args) :unroll-plates? true})))
+  (instance-with-site-ref model args nil))
 
 (defn children
   "The sites that read site `n`, or run only depending on it."

@@ -315,3 +315,83 @@
         (is (= (reduce + prior scores) (joint x)))
         (is (= (into [prior (reduce + 0.0 scores) prior] scores)
                (vec (score! x out))))))))
+
+(deftest a-factor-cannot-introduce-untracked-randomness
+  (let [draw (a/model [law]
+                      (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                        (factor (dist/draw law) :id :weight)
+                        x))
+        random-math (a/model [law]
+                             (let [x (sample law :id :x)]
+                               (factor (+ x (Math/random)) :id :weight)
+                               x))]
+    (doseq [model [draw random-math]
+            compile-model [c/compile-density c/compile-pointwise]]
+      (is (= :unknown-factor
+             (try (compile-model model (dist/normal 0.0 1.0))
+                  (catch clojure.lang.ExceptionInfo e
+                    (-> e ex-data :refusals first :reason))))))))
+
+(deftest literal-false-is-an-observation
+  (let [model (a/model []
+                       (let [x (sample (dist/beta 2 2) :id :x)]
+                         (observe (dist/flip x) false :id :y)
+                         x))
+        {:keys [score! size]} (c/compile-pointwise model)]
+    (is (= (Math/log 0.7) (aget ^doubles (score! (double-array [0.3]) (double-array size)) 1)))))
+
+(deftest user-data-cannot-be-mistaken-for-a-latent-read
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (observe (dist/categorical {{:site 0} 1 :other 2}) {:site 0} :id :y)
+                         [x {:site 0}]))
+        x (double-array [0.4])
+        {:keys [score! size result]} (c/compile-pointwise model)]
+    (is (= [0.4 {:site 0}] (result x)))
+    (is (= (dist/logpdf (dist/categorical {{:site 0} 1 :other 2}) {:site 0})
+           (aget ^doubles (score! x (double-array size)) 1)))))
+
+(deftest explicit-addresses-must-be-unique
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (observe (dist/normal x 1.0) 1.0 :id :y)
+                         (observe (dist/normal x 1.0) 2.0 :id :y)
+                         x))]
+    (is (= :duplicate-address
+           (try (c/compile-pointwise model)
+                (catch clojure.lang.ExceptionInfo e
+                  (-> e ex-data :refusals first :reason)))))))
+
+(deftest a-symbolic-loop-is-not-a-single-execution
+  (let [model (a/model [n]
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (loop [i 0]
+                           (observe (dist/normal x 1.0) 1.0)
+                           (when (< i (dec n)) (recur (inc i))))
+                         x))]
+    (is (= 5 (:size (c/compile-pointwise model 2))))
+    (with-redefs [a/unroll-budget 2]
+      (doseq [compile-model [c/compile-density c/compile-pointwise]]
+        (is (= :unresolved-loop
+               (try (compile-model model 4)
+                    (catch clojure.lang.ExceptionInfo e
+                      (-> e ex-data :refusals first :reason)))))))))
+
+(deftest concurrent-first-use-with-changing-trial-counts
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (observe (dist/binomial-logit (long x) x) 2 :id :y)
+                         x))
+        {:keys [score! size]} (c/compile-pointwise model)
+        gate (java.util.concurrent.CyclicBarrier. 4)
+        workers (mapv (fn [i]
+                        (future
+                          (let [out (double-array size)]
+                            (.await gate 10 java.util.concurrent.TimeUnit/SECONDS)
+                            (every? (fn [j]
+                                      (let [x (double (inc (mod (+ i j) 7)))]
+                                        (= (dist/logpdf (dist/binomial-logit (long x) x) 2)
+                                           (aget ^doubles (score! (double-array [x]) out) 3))))
+                                    (range 100)))))
+                      (range 4))]
+    (is (= [true true true true] (mapv deref workers)))))
