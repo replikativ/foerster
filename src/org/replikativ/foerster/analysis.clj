@@ -396,7 +396,10 @@
         (decline! :unknown-macro)
         (walk st (binding [*ns* ns] (macroexpand-1 form))))
 
-      (or (contains? pure-fns q) (static-math? f))
+      ;; Automatic inspection must never evaluate a law, including a
+      ;; constructor that is also foldable in ordinary dependency analysis.
+      (and (not (and (:automatic? st) (law-constructor? q)))
+           (or (contains? pure-fns q) (static-math? f)))
       (let [vs (mapv #(walk st %) args)
             exprs (map :expr vs)
             expr (when (every? some? exprs) (cons (or q f) exprs))

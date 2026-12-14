@@ -716,3 +716,21 @@
                          x))]
     (is (= :trace (:backend (infer/explain-inference (a/application model []) {:method :rmh}))))
     (is (= :compiled (:backend (infer/explain-inference (a/application model [1.0]) {:method :rmh}))))))
+
+(deftest automatic-inspection-tracks-even-foldable-constructors
+  (let [unused (a/model []
+                        (let [x (sample (dist/normal 0 1) :id :x)
+                              _ (dist/normal 0 x)
+                              law (dist/weibull 2 1)]
+                          (observe law 1.0 :id :y)
+                          x))
+        nested (a/model []
+                        (let [x (sample (dist/normal 0 1) :id :x)
+                              law (dist/hurdle 0.2 (dist/poisson 1.0))]
+                          (observe law 1 :id :y)
+                          x))]
+    (doseq [opts [{:method :rmh} {:method :tempered :proposal :independent}]]
+      (is (= :unused-constructor (-> (infer/explain-inference (a/application unused) opts)
+                                     :reasons first :reason)))
+      (with-redefs [dist/poisson (fn [& _] (throw (AssertionError. "speculative nested constructor")))]
+        (is (= :compiled (:backend (infer/explain-inference (a/application nested) opts))))))))
