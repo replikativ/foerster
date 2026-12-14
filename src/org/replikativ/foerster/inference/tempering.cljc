@@ -194,22 +194,25 @@
 ;; A model that is one block: particles are θ vectors (`foerster.population.theta`)
 ;; -----------------------------------------------------------------------------
 
+(defn ^:no-doc likelihood-path
+  "The same conditional ESS schedule for traces, numerical scores and blocks."
+  [likelihood ess-target]
+  {:start 0.0
+   :done? #(>= % 1.0)
+   :advance (fn [particles lw beta]
+              (let [ls (mapv likelihood particles)
+                    next-beta (min 1.0 (+ beta (pop/next-delta lw ls beta ess-target)))
+                    delta (- next-beta beta)]
+                {:pos next-beta
+                 :log-incr (mapv #(if (zero? delta) 0.0 (* delta %)) ls)}))
+   :exhausted (fn [beta] (ex-info "Tempering did not reach β = 1"
+                                  {:type ::too-many-steps :beta beta}))})
+
 (defn- tempered-path
-  "The geometric path q^(1-β)·t^β of a block law `dist`, from its draw density
-  q to its target t, for `population/theta-smc`: β advances by the
-  conditional-ESS rule, each particle's incremental log weight is δβ times
-  its log t − log q, and the moves at β target the path's density."
+  "A block moves from its draw density q to its target t via log t − log q."
   [dist ess-target]
   (let [rest-of (fn [q] (let [lq (dist/-draw-logpdf dist q)] (- (dist/logpdf dist q) lq)))]
-    {:start 0.0
-     :done? #(>= % 1.0)
-     :advance (fn [qs lw beta]
-                (let [ls (mapv rest-of qs)
-                      beta' (min 1.0 (+ beta (pop/next-delta lw ls beta ess-target)))
-                      delta (- beta' beta)]
-                  {:pos beta' :log-incr (mapv (fn [l] (if (zero? delta) 0.0 (* delta l))) ls)}))
-     :density #(block-mh/density dist %)
-     :exhausted (fn [beta] (ex-info "Tempering did not reach β = 1" {:type ::too-many-steps :beta beta}))}))
+    (assoc (likelihood-path rest-of ess-target) :density #(block-mh/density dist %))))
 
 (defn tempered
   "Tempered SMC of `model` (a function creating a task) with `n` particles. Options:
@@ -265,17 +268,7 @@
              fail! reject
              stats (atom {:moves 0 :accepted 0})]
          (letfn [(run-traces [ts]
-                   (let [target-path
-                         {:start 0.0 :done? #(>= % 1.0)
-                          :advance (fn [particles lw beta]
-                                     (let [ls (mapv log-likelihood particles)
-                                           delta (pop/next-delta lw ls beta ess-target)
-                                           next-beta (min 1.0 (+ beta delta))
-                                           delta (- next-beta beta)]
-                                       {:pos next-beta
-                                        :log-incr (mapv #(if (zero? delta) 0.0 (* delta %)) ls)}))
-                          :exhausted (fn [beta] (ex-info "Tempering did not reach β = 1"
-                                                         {:type ::too-many-steps :beta beta}))}
+                   (let [target-path (likelihood-path log-likelihood ess-target)
                          backend
                          {:move (fn [starts beta k steps]
                                   (let [propose (when-not kernel (adaptive-proposal (population-scales starts) scale))

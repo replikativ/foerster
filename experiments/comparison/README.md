@@ -172,3 +172,55 @@ clojure -M:effect-compiler:changepoint-bench \
 clojure -M:effect-compiler -i experiments/comparison/clj/mixed_regions.clj \
   -e '(comparison.mixed-regions/-main "target/certified-mixed.edn")'
 ```
+
+## Foerster inference regression panel
+
+Run from the repository root with a Clojure CLI and a JVM.
+
+```sh
+clojure -J-Xmx3g -J-XX:ActiveProcessorCount=4 -Sdeps '{:paths ["src" "test"]}' \
+  -M -i experiments/comparison/clj/generalization.clj \
+  -e '(try (comparison.generalization/-main "target/generalization.edn") (finally (shutdown-agents)))'
+```
+
+This is a within-Foerster check. It uses different workloads from W1–W4.
+
+| Model | Monitored output | Posterior mean and log evidence reference |
+|---|---|---|
+| Balanced Gaussian regression | slope | Gaussian conjugacy |
+| Two-group logistic regression | slope | quadrature in two independent logits |
+| Poisson counts | log rate | one-dimensional quadrature |
+| Hierarchical Gaussian | population mean | marginalize children, then quadrature |
+| Gaussian state space | final state | Kalman filter |
+| Branching simulator with an optional latent | branch probability | analytic mixture |
+
+Quadrature uses a 0.005 grid on [−12, 12]. References reuse Foerster log
+densities, so they check inference and leave distribution validation to unit
+tests. Each trial must have finite statistics and absolute errors below 0.35
+for the mean and 0.75 for SMC log evidence. These loose checks catch large
+regressions. They do not establish calibration.
+
+* For the first five models, run four compiled random-walk MH chains with
+  5,000 steps each, dropping the first 1,000. Check equality of all retained
+  results and latent coordinates with and without pointwise retention.
+  The fixed step size of 0.5 deliberately exposes mixing problems. Read
+  bulk ESS/s alongside R-hat. The raw rows flag R-hat above 1.01 or bulk
+  ESS below 400 for the monitored scalar only.
+* Run compiled tempered SMC with 2,000 particles and each Gaussian proposal.
+  Move counts are adaptive. Distinct output counts describe duplication.
+  Resampled particles can share ancestors, so we omit SMC ESS/s.
+* Check that the compiler refuses value-dependent structure, then explicitly
+  run the branching model through ordinary trace tempering with 256 particles.
+  This checks the general path separately from compiled throughput.
+
+The EDN file contains one map per trial. Methods rotate within a model and
+use matching seeds per repetition. The printed summary drops repetition 0,
+reports medians across the three remaining seeds for time, allocated bytes,
+ESS/s, moves and distinct values, and gives worst absolute errors and maximum
+R-hat. It rejects incomplete runs. The timer includes the inference harness
+and sample construction and excludes diagnostics and equality checks. Static
+runs use a synchronous executor. Allocation covers all JVM threads when
+available and measures cumulative allocation, not retained memory.
+Each plan is compiled once per model. Its timing is repeated on every row
+that uses it. Both SMC proposals reuse the pointwise RMH plan. Compilation
+excludes JVM startup and can include first-use costs.
