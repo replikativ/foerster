@@ -1,5 +1,7 @@
 # foerster against PyMC, Gen.jl and raster
 
+See the [multi-model benchmark suite](ladder/README.md) for shared Foerster, Gen and PyMC workloads at three sizes, posterior reference checks and reproducible commands.
+
 Matched models, the same data (`data/`, made by `make_data.py`), and exact
 answers to check against. Machine: 8 cores, 31 GB, JVM 25 (GraalVM), Julia
 1.11.6, PyMC 5.28.4. Run order and commands are at the top of each script.
