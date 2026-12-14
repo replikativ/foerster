@@ -539,7 +539,9 @@
         explain #(infer/explain-inference % opts)
         run (fn [extra] (b/run-infer 3 #(infer/infer app (merge opts extra))))
         calls (atom 0)]
-    (is (= {:backend :compiled :dimension 1 :observations 2} (explain app)))
+    (is (= {:backend :compiled :dimension 1 :observations 2}
+           (select-keys (explain app) [:backend :dimension :observations])))
+    (is (= #{:draw :result :log-density :diagnostics} (:requires (explain app))))
     (is (= :compiled (:backend (explain (apply a/application logistic data)))))
     (is (= :trace (:backend (infer/explain-inference app (assoc opts :world-policy :fork)))))
     (is (= :trace (:backend (infer/explain-inference app (assoc opts :execution :trace)))))

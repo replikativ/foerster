@@ -475,12 +475,14 @@
   "The site graph of a model's body `form` (see the namespace doc), symbols
   resolved in `ns` (default `*ns*`). `locals` are the model's inputs: names
   bound outside the form, which read no site; `known` {sym value} those
-  whose values are given (`specialize`)."
+  whose values are given (`specialize`). `symbolic` parameters remain in
+  emitted expressions without supplying values at analysis time."
   ([form] (analyze-form form nil))
-  ([form {:keys [ns locals unroll-plates? site-ref automatic?] given :known :or {ns *ns*}}]
+  ([form {:keys [ns locals unroll-plates? site-ref automatic? symbolic] given :known :or {ns *ns*}}]
    (let [state (atom {:sites {} :loops {} :unknown [] :escapes {}})
-         st {:ns (the-ns ns) :locals (into (set locals) (keys given))
-             :env (into {} (for [[sym v] given] [sym (known v sym)]))
+         st {:ns (the-ns ns) :locals (into (into (set locals) symbolic) (keys given))
+             :env (into (into {} (for [sym symbolic] [sym (assoc const :expr sym)]))
+                        (for [[sym v] given] [sym (known v sym)]))
              :control #{} :path [] :loops [] :state state :record? true
              :unroll-plates? unroll-plates? :site-ref site-ref :automatic? automatic?}
          result (walk st form)
@@ -601,20 +603,23 @@
   (invoke [_] (apply model args))
   (applyTo [this xs] (clojure.lang.AFn/applyToHelper this xs)))
 
+(defn- model-source [model]
+  (let [{::keys [owner source]} (meta model)]
+    (when-not (and source (instance? clojure.lang.IPending owner)
+                   (realized? owner) (identical? model @owner))
+      (throw (ex-info "Expected an original analysis/model" {:type ::invalid-model})))
+    source))
+
 (defn application
   "A zero-argument task factory for inference, with inspectable model and
   arguments. Evaluates arguments once and creates a fresh task on each call.
   Pass the original analysis/model function, not a wrapper."
   [model & args]
-  (let [{::keys [owner source]} (meta model)]
-    (when-not (and source (instance? clojure.lang.IPending owner)
-                   (realized? owner) (identical? model @owner))
-      (throw (ex-info "Expected an original analysis/model" {:type ::invalid-model})))
-    (let [params (:params source)]
-      (when-not (if (some #{'&} params)
-                  (>= (count args) (- (count params) 2))
-                  (= (count args) (count params)))
-        (throw (ex-info "Wrong number of model arguments" {:type ::invalid-arity}))))
+  (let [params (:params (model-source model))]
+    (when-not (if (some #{'&} params)
+                (>= (count args) (- (count params) 2))
+                (= (count args) (count params)))
+      (throw (ex-info "Wrong number of model arguments" {:type ::invalid-arity})))
     (ModelApplication. model (vec args))))
 
 (defn application-parts
@@ -646,15 +651,18 @@
 (defn ^:no-doc automatic-instance
   "Specialize only closed applications over inert inputs. Unlike dependency
   analysis, refuse opaque operations even when their results are discarded."
-  [model args site-ref]
-  (let [{:keys [ns params body closed?]} (::source (meta model))]
-    (when-not closed? (decline! :lexical-environment))
-    (when-not (and (every? simple-symbol? params) (not-any? #{'&} params)
-                   (= (count params) (count (set params))))
-      (decline! :unsupported-parameters))
-    (when-not (every? region/inert? args) (decline! :opaque-input))
-    (analyze-form (cons 'do body) {:ns ns :known (zipmap params args)
-                                   :unroll-plates? true :automatic? true :site-ref site-ref})))
+  ([model args site-ref] (automatic-instance model args site-ref 0))
+  ([model args site-ref runtime-count]
+   (let [{:keys [ns params body closed?]} (model-source model)]
+     (when-not closed? (decline! :lexical-environment))
+     (when-not (and (every? simple-symbol? params) (not-any? #{'&} params)
+                    (= (count params) (count (set params))))
+       (decline! :unsupported-parameters))
+     (when-not (= (count params) (+ runtime-count (count args))) (decline! :invalid-arity))
+     (when-not (every? region/inert? args) (decline! :opaque-input))
+     (analyze-form (cons 'do body) {:ns ns :known (zipmap (drop runtime-count params) args)
+                                    :symbolic (take runtime-count params)
+                                    :unroll-plates? true :automatic? true :site-ref site-ref}))))
 
 (defn ^:no-doc instance-with-site-ref
   "Allow compilers to distinguish latent reads from ordinary model data.

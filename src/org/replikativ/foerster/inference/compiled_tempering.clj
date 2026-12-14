@@ -2,8 +2,7 @@
   "The numeric particle backend for the shared tempering path. A particle
   [coordinates scores] is immutable after publication, even when resampling
   selects it repeatedly. Proposals allocate their own two arrays."
-  (:require [org.replikativ.foerster.analysis :as analysis]
-            [org.replikativ.foerster.contract :as contract]
+  (:require [org.replikativ.foerster.contract :as contract]
             [org.replikativ.foerster.dist :as d]
             [org.replikativ.foerster.inference.compiled :as compiled]
             [org.replikativ.foerster.inference.tempering :as tp]
@@ -175,8 +174,7 @@
            :or {proposal :independent ess-target 0.5 max-steps 1000} :as opts}]
   (worlds/check-options! opts #{:executor :seed :proposal :scale :ess-target :moves :waste-free :max-steps})
   (when-not (and (:score! plan) (seq (:addresses plan))
-                 (every? #(= :real (analysis/support (:ctor %)))
-                         (filter #(= :latent (:kind %)) (:sites plan))))
+                 (compiled/real-line? (:sites plan)))
     (throw (ex-info "Compiled tempering requires real-line latent sites"
                     {:type ::unsupported-latents})))
   (when-not (and (pos-int? n) (>= n 2) (pos-int? max-steps)
