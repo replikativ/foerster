@@ -167,6 +167,22 @@
   [measure]
   (mapv second (:particles measure)))
 
+#?(:clj
+   (defn ^:no-doc with-pointwise
+     "Attach a process-local diagnostic capability to this particle vector.
+     Metadata stays out of equality and printing. An edited measure cannot
+     inherit a scorer for another population or pin the original draws."
+     [measure capability]
+     (let [owner (java.lang.ref.WeakReference. (:particles measure))]
+       (vary-meta measure assoc ::pointwise
+                  (fn [particles]
+                    (when (identical? particles (.get owner))
+                      capability))))))
+
+(defn ^:no-doc pointwise-capability [measure]
+  (when-let [lookup (::pointwise (meta measure))]
+    (lookup (:particles measure))))
+
 (defn get-particles
   "The particles of `measure`: a vector of [context log-weight] pairs."
   [measure]

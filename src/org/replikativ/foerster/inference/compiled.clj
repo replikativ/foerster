@@ -139,6 +139,20 @@
 (defn ^:no-doc automatic-graph [model args]
   (analysis/automatic-instance model args ->LatentRead))
 
+(defn- observation-reader [addresses observations score!]
+  ;; Allocate scratch per request. The posterior retains the scorer and
+  ;; addresses, never a chain, a task, or a draws-by-observations cache.
+  (fn [particles]
+    (let [x (double-array (count addresses))
+          out (double-array (+ 2 (count observations)))]
+      (mapv (fn [[particle _]]
+              (dotimes [j (count addresses)]
+                (aset x j (double (m/site-value particle (addresses j)))))
+              (score! x out)
+              (reduce-kv (fn [row j address] (assoc row address (aget out (+ 2 j))))
+                         {} observations))
+            particles))))
+
 (defn ^:no-doc compile-graph [model args mode g]
   (let [why (refusals g)]
     (when (seq why)
@@ -146,6 +160,7 @@
                       {:type ::not-static :refusals why})))
     (let [sites (sort-by key (:sites g))
           latents (vec (keep (fn [[n s]] (when (= :latent (:kind s)) n)) sites))
+          addresses (mapv #(:address ((:sites g) %)) latents)
           index (zipmap latents (range))
           x (gensym "x")
           ;; Capture a single table. One closed-over local per observation
@@ -165,8 +180,11 @@
           inputs (gensym "inputs")
           bind (vec (mapcat (fn [p i] [p `(nth ~inputs ~i)]) params (range)))
           terms (mapv term (range) sites)
-          score (score-form x (vec sites) terms (count latents) (= mode :pointwise))
-          scorer `(fn [~inputs ~prepared] (let ~bind ~score))
+          scorer (fn [sites terms pointwise?]
+                   (let [score (score-form x (vec sites) terms (count latents) pointwise?)]
+                     `(fn [~inputs ~prepared] (let ~bind ~score))))
+          observed (when (= mode :deferred)
+                     (keep-indexed (fn [i [_ s]] (when (= :observed (:kind s)) i)) sites))
           draw `(fn [~inputs]
                   (let ~bind
                     (fn []
@@ -179,14 +197,21 @@
                      `(fn [~inputs] (let ~bind (fn [~(with-meta x {:tag 'doubles})] ~(code expr index x))))
                      `(fn [~'_] (fn [~'_] '~value))))
           compile (fn [form & extra] (apply (binding [*ns* ns] (eval form)) (vec args) extra))]
-      (cond-> {:addresses (mapv #(:address ((:sites g) %)) latents)}
+      (cond-> {:addresses addresses}
+        (seq observed)
+        (assoc :pointwise
+               (let [rows (mapv (vec sites) observed)
+                     ;; Terms keep their slots in the same prepared table.
+                     score! (compile (scorer rows (mapv terms observed) true) scorers)]
+                 {:score (observation-reader addresses (mapv (comp :address val) rows) score!)
+                  :observed (into {} (map (fn [[_ s]] [(:address s) (get-in s [:observed :value])])) rows)}))
         (= mode :pointwise)
-        (assoc :score! (compile scorer scorers)
+        (assoc :score! (compile (scorer sites terms true) scorers)
                :size (+ 2 (count sites))
                :sites (mapv (fn [[_ s]]
                               (assoc (select-keys s [:address :kind :observed])
                                      :ctor (get-in s [:dist :ctor]))) sites))
-        (not= mode :pointwise) (assoc :log-density (compile scorer scorers))
+        (not= mode :pointwise) (assoc :log-density (compile (scorer sites terms false) scorers))
         (not= mode :density) (assoc :draw (compile draw) :result (compile result))))))
 
 (defn- compile-instance [model args mode]
@@ -253,7 +278,7 @@
   compile-pointwise, traces also contain observed values and log probabilities
   for diagnostics/loo and diagnostics/waic. Factors affect acceptance but
   are not observations. Retention costs one entry per observation per draw."
-  [{:keys [addresses log-density draw result score! size sites]}
+  [{:keys [addresses log-density draw result score! size sites pointwise]}
    {:keys [iterations burn step-size chains seed executor] :or {burn 0 chains 4 step-size 0.1} :as opts}]
   (fn [resolve reject]
     (try
@@ -304,9 +329,10 @@
                     (when (zero? (swap! pending dec))
                       (when own-executor (.shutdown ^java.util.concurrent.ExecutorService own-executor))
                       (when-not @failed
-                        (let [chains (vec results)]
-                          (resolve (assoc (m/markov-measure (into [] cat chains))
-                                          :chain-lengths (mapv count chains)))))))
+                        (let [chains (vec results)
+                              posterior (assoc (m/markov-measure (into [] cat chains))
+                                               :chain-lengths (mapv count chains))]
+                          (resolve (cond-> posterior pointwise (m/with-pointwise pointwise)))))))
             fail! (fn [t]
                     ;; the first failure is the run's error; the chains not
                     ;; yet started are skipped

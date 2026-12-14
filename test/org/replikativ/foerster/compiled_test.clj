@@ -5,6 +5,7 @@
             [org.replikativ.foerster.inference.compiled :as c]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.diagnostics :as diag]
+            [org.replikativ.foerster.diagnostics.arviz :as arviz]
             [org.replikativ.foerster.effects :refer [factor observe sample]]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.runtime.gfi :as gfi]
@@ -592,3 +593,34 @@
   (let [error (promise)]
     ((c/rmh {} {:iterations -1}) #(deliver error :unexpected) #(deliver error %))
     (is (= ::infer/invalid-rmh-options (:type (ex-data (deref error 1000 nil)))))))
+
+(def ^:private diagnostic-model
+  (a/model [ys]
+           (let [mu (sample (dist/normal 0.0 1.0) :id :mu)]
+             (observe (dist/normal mu 1.0) (first ys) :id :a)
+             (factor (* -0.1 mu mu))
+             (let [x (sample (dist/normal mu 1.0) :id :x)]
+               (observe (dist/normal x 1.0) (second ys) :id :b)
+               x))))
+
+(deftest on-demand-observations-match-retained-scores
+  (let [app (a/application diagnostic-model [0.2 0.7])
+        run (fn [overrides]
+              (b/run-infer 5 #(infer/infer app (merge {:method :rmh :iterations 200 :burn 40
+                                                       :chains 2 :seed [9 7]} overrides))))
+        p (run {})
+        eager (run {:pointwise? true})
+        plain (run {:pointwise? false})
+        expected (diag/pointwise-log-likelihood eager)]
+    (is (= :compiled (:backend (infer/explain-inference app {:method :rmh}))))
+    (is (= (:particles plain) (:particles p)))
+    (is (= #{:mu :x} (set (keys (m/get-trace (first (m/get-contexts p)))))))
+    (is (= #{:a :b} (set (keys (first expected)))))
+    (is (= expected (diag/pointwise-log-likelihood p)))
+    (is (= (arviz/inference-data eager) (arviz/inference-data p)))
+    (is (= (diag/waic eager) (diag/waic p)))
+    (is (= (diag/loo eager) (diag/loo p)))
+    (is (every? empty? (diag/pointwise-log-likelihood plain)))
+    (is (every? empty? (diag/pointwise-log-likelihood (update p :particles pop))))
+    (let [requests (repeatedly 3 #(future (diag/pointwise-log-likelihood p)))]
+      (is (every? #(= expected (deref % 10000 nil)) (doall requests))))))

@@ -91,8 +91,9 @@
   (let [particles (m/get-particles measure)
         traces (map (comp m/get-trace first) particles)
         lengths (:chain-lengths measure)
-        observed (into {} (keep (fn [[address {:keys [observed? value]}]] (when observed? [address value])))
-                       (first traces))]
+        observed (or (:observed (m/pointwise-capability measure))
+                     (into {} (keep (fn [[address {:keys [observed? value]}]] (when observed? [address value])))
+                           (first traces)))]
     (cond-> {"posterior" (by-chain (mapv (comp variables latent-draw) traces) lengths)
              "log_likelihood" (by-chain (mapv variables (d/pointwise-log-likelihood measure)) lengths)
              "observed_data" (variables observed)}

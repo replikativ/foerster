@@ -125,10 +125,15 @@
 (defn- trial [label model args [mean log-z] plan method rep]
   (let [seed [17 rep]
         common {:seed seed :executor (execution/synchronous-executor)}
+        chain-opts (assoc common :chains 4 :iterations 5000 :burn 1000 :step-size 0.5)
         run (case method
               :trace #(infer/infer (fn [] (apply model args))
                                    {:method :tempered :particles 256 :seed seed})
-              (:rmh :pointwise-rmh) #(c/rmh plan (assoc common :chains 4 :iterations 5000 :burn 1000 :step-size 0.5))
+              (:rmh :pointwise-rmh) #(c/rmh plan chain-opts)
+              (:auto-rmh :explicit-rmh)
+              #(infer/infer (apply a/application model args)
+                            (cond-> (assoc chain-opts :method :rmh)
+                              (= :explicit-rmh method) (assoc :execution :compiled)))
               #(ct/tempered plan 2000 (assoc common :proposal method)))
         [p timing] (measure #(harness/run-infer (+ 17 rep) run))
         summary (diag/summary p identity)
@@ -153,6 +158,9 @@
                  (m/get-contexts p)))]))
 
 (defn- compile-plans [label model args]
+  (let [decision (infer/explain-inference (apply a/application model args) {:method :rmh})]
+    (when-not (= (if (= label :branching) :trace :compiled) (:backend decision))
+      (throw (ex-info "Unexpected RMH selection" {:label label :decision decision}))))
   (if (= label :branching)
     (try
       (apply c/compile-pointwise model args)
@@ -164,6 +172,9 @@
         {:trace [nil nil]}))
     (let [pointwise (measure #(apply c/compile-pointwise model args))]
       {:rmh (measure #(apply c/compile-model model args))
+       ;; Public paths pay for their own planning and compilation inside trial.
+       :auto-rmh [(select-keys (first pointwise) [:addresses]) nil]
+       :explicit-rmh [(select-keys (first pointwise) [:addresses]) nil]
        :pointwise-rmh pointwise :independent pointwise :random-walk pointwise})))
 
 (defn- median [xs]
@@ -175,7 +186,7 @@
     (when-not (= (frequencies (map (juxt :model :method :rep) rows))
                  (into {} (for [[label] (panel)
                                 method (if (= label :branching) [:trace]
-                                           [:rmh :pointwise-rmh :independent :random-walk])
+                                           [:rmh :pointwise-rmh :auto-rmh :explicit-rmh :independent :random-walk])
                                 rep (range 4)]
                             [[label method rep] 1])))
       (throw (ex-info "Missing or duplicate benchmark trials" {:path file})))
@@ -204,10 +215,10 @@
                 chains (into {} (for [[row draws] trials :when draws]
                                   [(:method row) draws]))]
             (when (and (not= label :branching)
-                       (not (and (= #{:rmh :pointwise-rmh} (set (keys chains)))
+                       (not (and (= #{:rmh :pointwise-rmh :auto-rmh :explicit-rmh} (set (keys chains)))
                                  (= 16000 (count (:rmh chains)))
-                                 (= (:rmh chains) (:pointwise-rmh chains)))))
-              (throw (ex-info "Pointwise retention changed seeded draws" {:model label :rep rep})))
+                                 (apply = (vals chains)))))
+              (throw (ex-info "RMH execution changed seeded draws" {:model label :rep rep})))
             (doseq [[row] trials]
               (.write out (str (pr-str row) "\n")))
             (.flush out)
