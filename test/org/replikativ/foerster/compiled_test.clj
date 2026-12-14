@@ -122,3 +122,61 @@
     (is (= 1 (count @outcomes)) (str (mapv first @outcomes)))
     (is (= :reject (ffirst @outcomes)))
     (is (= ::chain-failed (:type (ex-data (second (first @outcomes))))))))
+
+(def ^:private count-model
+  (a/model [n k]
+           (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+             (observe (dist/binomial n x) k :id :count)
+             (observe (dist/binomial-logit n x) k :id :logit)
+             (observe (dist/poisson (+ 1.0 x)) k :id :events)
+             x)))
+
+(defn- ordinary-count-score [n k x]
+  (+ 0.0 (dist/logpdf (dist/normal 0.0 1.0) x)
+     (dist/logpdf (dist/binomial n x) k)
+     (dist/logpdf (dist/binomial-logit n x) k)
+     (dist/logpdf (dist/poisson (+ 1.0 x)) k)))
+
+(deftest fixed-counts-preserve-the-full-log-joint
+  (doseq [[n k] [[0 0] [5 0] [5 5] [5.0 2.0] [7 3] [5 -1] [5 6] [5 0.5]]
+          :let [score (:log-density (c/compile-density count-model n k))]
+          x [0.0 0.3 1.0]]
+    (is (= (ordinary-count-score n k x) (score (double-array [x]))) (str [n k x])))
+  (let [score (:log-density (c/compile-model count-model 5 2))]
+    (is (thrown? clojure.lang.ExceptionInfo (score (double-array [1.1]))))
+    (with-redefs [dist/logpdf (constantly 2.0)]
+      (is (= 8.0 (score (double-array [0.3])))))
+    (with-redefs [dist/binomial (fn [_ _] (dist/poisson 3.0))]
+      (is (= (ordinary-count-score 5 2 0.3) (score (double-array [0.3])))))))
+
+(deftest preparation-belongs-to-one-model-instance
+  (let [calls (atom 0)
+        gamma dist/lgamma]
+    (with-redefs [dist/lgamma (fn [x] (swap! calls inc) (gamma x))]
+      (let [left (:log-density (c/compile-density count-model 11 3))
+            right (:log-density (c/compile-density count-model 30 19))
+            prepared @calls]
+        (is (pos? prepared))
+        (doseq [x [0.1 0.5 0.9]]
+          (is (not= (left (double-array [x])) (right (double-array [x])))))
+        (is (= prepared @calls))))))
+
+(deftest unknown-counts-use-the-ordinary-density
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (observe (dist/binomial (Math/abs (long x)) 0.5) 2 :id :y)
+                         x))
+        score (:log-density (c/compile-density model))]
+    (doseq [x [1.0 -2.0 3.0 17.0]]
+      (is (= (+ (dist/logpdf (dist/normal 0.0 1.0) x)
+                (dist/logpdf (dist/binomial (Math/abs (long x)) 0.5) 2))
+             (score (double-array [x])))))))
+
+(deftest preparation-preserves-seeded-moves
+  (let [ordinary (with-redefs [dist/prepare-observation (constantly nil)]
+                   (apply c/compile-model logistic data))
+        prepared (apply c/compile-model logistic data)
+        run (fn [model]
+              (let [p (b/run-infer 2 #(c/rmh model {:iterations 100 :chains 2 :seed [17 19]}))]
+                (mapv (juxt m/get-value m/get-trace) (m/get-contexts p))))]
+    (is (= (run ordinary) (run prepared)))))

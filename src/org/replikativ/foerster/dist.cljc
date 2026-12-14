@@ -343,12 +343,15 @@
   (-mean [_] (/ alpha (+ alpha beta)))
   (-variance [_] (/ (* alpha beta) (* (+ alpha beta) (+ alpha beta) (+ alpha beta 1.0)))))
 
+(defn- poisson-log-mass [lambda k log-factorial]
+  (- (* k (Math/log lambda)) lambda log-factorial))
+
 (defrecord Poisson [lambda]
   Distribution
   (-draw [_] (poisson-draw lambda))
   (-logpdf [_ k]
     (if (and (whole? k) (not (neg? k)))
-      (- (* k (Math/log lambda)) lambda (lgamma (+ k 1.0)))
+      (poisson-log-mass lambda k (lgamma (+ k 1.0)))
       ##-Inf))
   Univariate
   (-cdf [_ x]
@@ -454,14 +457,19 @@
     (let [acc (+ acc (Math/exp (-logpdf d k)))]
       (if (or (>= acc p) (>= k n)) k (recur (inc k) acc)))))
 
+(defn- log-choose [n k]
+  (- (lgamma (+ n 1.0)) (lgamma (+ k 1.0)) (lgamma (+ (- n k) 1.0))))
+
+(defn- binomial-log-mass [p n k coefficient]
+  (+ coefficient (xlogy k p) (xlogy (- n k) (- 1.0 p))))
+
 (defrecord Binomial [n p]
   ;; successes in n trials of success probability p
   Distribution
   (-draw [_] (loop [i 0 k 0] (if (= i n) k (recur (inc i) (if (< (u01) p) (inc k) k)))))
   (-logpdf [_ k]
     (if (and (whole? k) (<= 0 k n))
-      (+ (- (lgamma (+ n 1.0)) (lgamma (+ k 1.0)) (lgamma (+ (- n k) 1.0)))
-         (xlogy k p) (xlogy (- n k) (- 1.0 p)))
+      (binomial-log-mass p n k (log-choose n k))
       ##-Inf))
   Univariate
   (-cdf [d x] (lattice-cdf d n x))
@@ -913,7 +921,7 @@
       (loop [i 0 k 0] (if (= i n) k (recur (inc i) (if (< (u01) p) (inc k) k))))))
   (-logpdf [_ k]
     (if (and (whole? k) (<= 0 k n))
-      (+ (- (lgamma (+ n 1.0)) (lgamma (+ k 1.0)) (lgamma (+ (- n k) 1.0)))
+      (+ (log-choose n k)
          (- (lbeta (+ k alpha) (+ (- n k) beta)) (lbeta alpha beta)))
       ##-Inf))
   Univariate
@@ -951,6 +959,9 @@
   (-mean [_] (sigmoid logit-p))
   (-variance [_] (* (sigmoid logit-p) (sigmoid (- logit-p)))))
 
+(defn- binomial-logit-mass [logit-p n k coefficient]
+  (+ coefficient (* k (log-sigmoid logit-p)) (* (- n k) (log-sigmoid (- logit-p)))))
+
 (defrecord BinomialLogit [n logit-p]
   ;; Binomial(n, σ(logit-p))
   Distribution
@@ -958,8 +969,7 @@
                (loop [i 0 k 0] (if (= i n) k (recur (inc i) (if (< (u01) p) (inc k) k))))))
   (-logpdf [_ k]
     (if (and (whole? k) (<= 0 k n))
-      (+ (- (lgamma (+ n 1.0)) (lgamma (+ k 1.0)) (lgamma (+ (- n k) 1.0)))
-         (* k (log-sigmoid logit-p)) (* (- n k) (log-sigmoid (- logit-p))))
+      (binomial-logit-mass logit-p n k (log-choose n k))
       ##-Inf))
   Univariate
   (-cdf [d x] (lattice-cdf d n x))
@@ -967,6 +977,40 @@
   Moments
   (-mean [_] (* n (sigmoid logit-p)))
   (-variance [_] (* n (sigmoid logit-p) (sigmoid (- logit-p)))))
+
+#?(:clj
+   (defn ^:no-doc prepare-observation
+     "Given a resolved constructor name, known arguments by position, and a
+     fixed observation, return a scorer over the actual law or nil. Prepare
+     only immutable counts. The ordinary constructor still validates every
+     parameter, and an unexpected law takes the ordinary scoring path."
+     [ctor known k]
+     (let [count-value? #(and (or (instance? Long %) (instance? Integer %) (double? %))
+                              (finite? %) (whole? %) (not (neg? %)))]
+       (when (count-value? k)
+         (case ctor
+           poisson
+           (let [constant (lgamma (+ k 1.0))]
+             (fn [law]
+               (if (instance? Poisson law)
+                 (poisson-log-mass (:lambda law) k constant)
+                 (logpdf law k))))
+
+           (binomial binomial-logit)
+           (let [n (get known 0)]
+             (when (and (count-value? n) (<= k n) (< (double n) (double Long/MAX_VALUE)))
+               (let [n (long n)
+                     constant (log-choose n k)]
+                 (if (= ctor 'binomial)
+                   (fn [law]
+                     (if (and (instance? Binomial law) (= n (:n law)))
+                       (binomial-log-mass (:p law) n k constant)
+                       (logpdf law k)))
+                   (fn [law]
+                     (if (and (instance? BinomialLogit law) (= n (:n law)))
+                       (binomial-logit-mass (:logit-p law) n k constant)
+                       (logpdf law k)))))))
+           nil)))))
 
 ;; =============================================================================
 ;; Truncated and censored laws, zero inflation and hurdles

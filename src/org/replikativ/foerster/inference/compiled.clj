@@ -13,6 +13,11 @@
   that density: each move evaluates the density once, as Gen's dynamic MH
   re-runs its program once, but as compiled code.
 
+  Fixed binomial and Poisson counts allow the compiler to prepare the
+  normalization constant once per observation and model instance. Each
+  evaluation still constructs and validates the law and scores the full
+  probability mass, including that constant.
+
   A model that does not qualify is refused with the reasons, so a caller
   can fall back to the general path.
 
@@ -24,6 +29,7 @@
   being rejected, where the general path's block moves adapt scales in
   unconstrained coordinates. The chains are tasks of the run's executor."
   (:require [clojure.walk :as walk]
+            [org.replikativ.foerster.runtime.choice :as choice]
             [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.foerster.runtime.execution :as execution]
             [org.replikativ.foerster.analysis :as analysis]
@@ -75,6 +81,14 @@
                            f))
                  e))
 
+(defn- prepare-site [{:keys [kind dist observed]}]
+  (when (and (= kind :observed) (:ctor dist))
+    (let [known (into {} (keep-indexed (fn [i arg] (when (:known? arg) [i (:value arg)]))) (:args dist))
+          value (:value observed)]
+      (when-let [score (dist/prepare-observation (:ctor dist) known value)]
+        (fn [law]
+          (if (choice/standard-scoring?) (score law) (dist/logpdf law value)))))))
+
 (defn- compile-instance [model args density-only?]
   (let [g (apply analysis/instance model args)
         why (refusals g)]
@@ -85,16 +99,21 @@
           latents (vec (keep (fn [[n s]] (when (= :latent (:kind s)) n)) sites))
           index (zipmap latents (range))
           x (gensym "x")
+          prepared (gensym "prepared")
+          scorers (into {} (keep (fn [[n s]] (when-let [score (prepare-site s)] [n score]))) sites)
           term (fn [[n s]]
                  (case (:kind s)
                    :factor (code (:expr (first (get-in s [:dist :args]))) index x)
                    :latent `(dist/logpdf ~(code (dist-expr s) index x) (aget ~x ~(index n)))
-                   :observed `(dist/logpdf ~(code (dist-expr s) index x) '~(:value (:observed s)))))
+                   :observed (let [law (code (dist-expr s) index x)]
+                               (if (contains? scorers n)
+                                 `((get ~prepared ~n) ~law)
+                                 `(dist/logpdf ~law '~(:value (:observed s)))))))
           ns (the-ns (:ns (::analysis/source (meta model))))
           {:keys [params]} (::analysis/source (meta model))
           inputs (gensym "inputs")
           bind (vec (mapcat (fn [p i] [p `(nth ~inputs ~i)]) params (range)))
-          density `(fn [~inputs]
+          density `(fn [~inputs ~prepared]
                      (let ~bind
                        (fn [~(with-meta x {:tag 'doubles})]
                          (+ 0.0 ~@(map term sites)))))
@@ -109,9 +128,9 @@
                    (if expr
                      `(fn [~inputs] (let ~bind (fn [~(with-meta x {:tag 'doubles})] ~(code expr index x))))
                      `(fn [~'_] (fn [~'_] '~value))))
-          compile (fn [form] ((binding [*ns* ns] (eval form)) (vec args)))]
+          compile (fn [form & extra] (apply (binding [*ns* ns] (eval form)) (vec args) extra))]
       (let [scorer {:addresses (mapv #(:address ((:sites g) %)) latents)
-                    :log-density (compile density)}]
+                    :log-density (compile density scorers)}]
         (if density-only?
           scorer
           (assoc scorer :draw (compile draw) :result (compile result)))))))
