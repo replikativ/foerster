@@ -626,3 +626,39 @@
     (is (every? empty? (diag/pointwise-log-likelihood (update p :particles pop))))
     (let [requests (repeatedly 3 #(future (diag/pointwise-log-likelihood p)))]
       (is (every? #(= expected (deref % 10000 nil)) (doall requests))))))
+
+(deftest indexed-plates-project-a-known-slot
+  (let [model (a/model [groups ids]
+                       (let [xs (loop [i 0 acc []]
+                                  (if (< i groups)
+                                    (recur (inc i) (conj acc (sample (dist/normal 0.0 1.0) :id [:x i])))
+                                    acc))]
+                         (loop [j 0]
+                           (when (< j (count ids))
+                             (observe (dist/normal (nth xs (nth ids j)) 0.5) 0.2 :id [:y j])
+                             (recur (inc j))))
+                         (nth xs 3)))
+        ids (vec (take 257 (cycle [31 0 13 7])))
+        graph (c/automatic-graph model [32 ids])
+        {:keys [score! size result]} (c/compile-graph model [32 ids] :pointwise graph)
+        joint (:log-density (c/compile-graph model [32 ids] :deferred graph))
+        x (double-array (map #(/ % 10.0) (range 32)))
+        terms (concat (map #(dist/logpdf (dist/normal 0.0 1.0) %) x)
+                      (map #(dist/logpdf (dist/normal (aget x %) 0.5) 0.2) ids))]
+    (is (= (mapv hash-set ids) (mapv #(get-in graph [:sites (+ 32 %) :reads]) (range (count ids)))))
+    (is (= (aget x 3) (result x)))
+    (is (= (reduce + 0.0 terms) (joint x)))
+    (is (= terms (drop 2 (score! x (double-array size)))))))
+
+(deftest vector-projection-preserves-strict-evaluation
+  (let [strict (a/model []
+                        (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                          (nth [x (nth [1.0] (int x))] 0)))
+        lookup (a/model [i]
+                        (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                          (nth (conj (vector x) 2.0) i)))
+        x (double-array [3.0])]
+    (is (thrown? IndexOutOfBoundsException ((:result (c/compile-model strict)) x)))
+    (is (thrown? IndexOutOfBoundsException ((:result (c/compile-model lookup 2)) x)))
+    (is (= 3.0 ((:result (c/compile-model lookup 0)) x)))
+    (is (= 2.0 ((:result (c/compile-model lookup 1)) x)))))

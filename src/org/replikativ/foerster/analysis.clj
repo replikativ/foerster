@@ -352,6 +352,30 @@
 
       :else (first (body-pass vals false {:id nil})))))
 
+(defn- vector-slots
+  "Keep a projection only when every element is already a scalar constant
+  or a direct site read. Dropping an arbitrary pure expression could suppress
+  an exception. Never infer slots from a user-supplied collection."
+  [value st prefix elements]
+  (if (and (:site-ref st)
+           (every? #(or (some? (:exact %)) (and (:known? %) (scalar? (:value %)))) elements))
+    (assoc value ::slots (into prefix elements))
+    value))
+
+(defn- specialize-call [st q vs result]
+  (let [[v i] vs
+        slots (::slots v)]
+    (cond
+      (= q 'clojure.core/vector) (vector-slots result st [] vs)
+      (and slots (= q 'clojure.core/conj) (next vs))
+      (vector-slots result st slots (rest vs))
+
+      (and slots (= q 'clojure.core/nth) (= 2 (count vs))
+           (:known? i) (integer? (:value i)) (<= 0 (:value i)) (< (:value i) (count slots)))
+      (nth slots (:value i))
+
+      :else result)))
+
 (defn- walk-call [{:keys [ns locals env] :as st} form]
   (let [[f & args] form
         q (resolve-sym ns locals f)]
@@ -373,9 +397,9 @@
             r (if (every? :known? vs) (invoke q f (map :value vs)) ::fail)]
         (when (and (:automatic? st) (= ::fail r) (every? :known? vs))
           (decline! :failed-constant))
-        (if (= ::fail r)
-          (assoc (apply reads vs) :expr expr)
-          (known r expr)))
+        (specialize-call st q vs (if (= ::fail r)
+                                   (assoc (apply reads vs) :expr expr)
+                                   (known r expr))))
 
       (:automatic? st) (decline! :unknown-call)
       :else
@@ -464,7 +488,8 @@
                        rebuild (fn [xs] (cond (vector? form) (vec xs) (set? form) (set xs) :else nil))]
                    (cond-> (assoc (apply reads vs) :expr (when (every? :expr vs) (rebuild (map :expr vs))))
                      (and (every? :known? vs) (or (vector? form) (set? form)))
-                     (assoc :known? true :value (rebuild (map :value vs)))))
+                     (assoc :known? true :value (rebuild (map :value vs)))
+                     (vector? form) (vector-slots st [] vs)))
     :else (known form form)))
 
 ;; -----------------------------------------------------------------------------
