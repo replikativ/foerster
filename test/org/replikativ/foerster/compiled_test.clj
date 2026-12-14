@@ -727,3 +727,101 @@
     (doseq [kind [:branch :vector :missing :keys :recur]]
       (is (= :trace (:backend (infer/explain-inference (a/application model kind) {:method :rmh}))) (str kind))
       (is (thrown? clojure.lang.ExceptionInfo (c/compile-model model kind)) (str kind)))))
+
+(deftest nested-laws-use-the-site-constructor-contract
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)
+                             rate (Math/exp x)
+                             lifetime (dist/censored (dist/weibull 2.0 rate) 0.0 1.5)
+                             counts (dist/zero-inflated 0.35 (dist/poisson rate))]
+                         (observe lifetime 1.5 :id :end)
+                         (observe counts 0 :id :zero)
+                         (observe counts 4 :id :count)
+                         (observe (dist/hurdle 0.2 (dist/poisson rate)) 3 :id :hurdle)
+                         x))
+        graph (c/automatic-graph model [])
+        {:keys [size score!]} (c/compile-graph model [] :pointwise graph)
+        joint (:log-density (c/compile-graph model [] :deferred graph))]
+    (doseq [opts [{:method :rmh} {:method :tempered :proposal :independent}]]
+      (is (= :compiled (:backend (infer/explain-inference (a/application model) opts)))))
+    (doseq [x [-0.5 0.0 1.2]]
+      (let [rate (Math/exp x)
+            counts (dist/zero-inflated 0.35 (dist/poisson rate))
+            terms [(dist/logpdf (dist/normal 0.0 1.0) x)
+                   (dist/logpdf (dist/censored (dist/weibull 2.0 rate) 0.0 1.5) 1.5)
+                   (dist/logpdf counts 0)
+                   (dist/logpdf counts 4)
+                   (dist/logpdf (dist/hurdle 0.2 (dist/poisson rate)) 3)]]
+        (is (= terms (drop 2 (score! (double-array [x]) (double-array size)))))
+        (is (= (reduce + 0.0 terms) (joint (double-array [x]))))))))
+
+(deftest nested-laws-are-not-invoked-by-inspection
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0 1) :id :x)
+                             law (dist/weibull 2.0 1.0)]
+                         (observe law 0.2 :id :reading)
+                         x))
+        opaque (a/model []
+                        (let [x (sample (dist/normal 0 1) :id :x)
+                              law (dist/zero-inflated 0.1 (dist/draw (dist/normal x 1.0)))]
+                          (observe law 0 :id :bad)
+                          x))]
+    (with-redefs [dist/weibull (fn [& _] (throw (AssertionError. "speculative constructor")))]
+      (is (= :compiled (:backend (infer/explain-inference (a/application model) {:method :rmh})))))
+    (is (= :trace (:backend (infer/explain-inference (a/application opaque) {:method :rmh}))))))
+
+(deftest unused-laws-do-not-lose-validation
+  (let [model (a/model [ys]
+                       (let [x (sample (dist/normal 0 1) :id :x)
+                             law (dist/weibull 2.0 x)]
+                         (loop [i 0]
+                           (when (< i (count ys))
+                             (observe law (nth ys i) :id [:y i])
+                             (recur (inc i))))
+                         x))]
+    (is (= :trace (:backend (infer/explain-inference (a/application model []) {:method :rmh}))))
+    (is (= :compiled (:backend (infer/explain-inference (a/application model [1.0]) {:method :rmh}))))))
+
+(deftest automatic-inspection-tracks-even-foldable-constructors
+  (let [unused (a/model []
+                        (let [x (sample (dist/normal 0 1) :id :x)
+                              _ (dist/normal 0 x)
+                              law (dist/weibull 2 1)]
+                          (observe law 1.0 :id :y)
+                          x))]
+    (check-explicit-refusal unused :unused-constructor)
+    (doseq [opts [{:method :rmh} {:method :tempered :proposal :independent}]]
+      (is (= :unused-constructor (-> (infer/explain-inference (a/application unused) opts)
+                                     :reasons first :reason)))))
+  (let [nested (a/model []
+                        (let [x (sample (dist/normal 0 1) :id :x)
+                              law (dist/hurdle 0.2 (dist/poisson 1.0))]
+                          (observe law 1 :id :y)
+                          x))]
+    (doseq [opts [{:method :rmh} {:method :tempered :proposal :independent}]]
+      (with-redefs [dist/poisson (fn [& _] (throw (AssertionError. "speculative nested constructor")))]
+        (is (= :compiled (:backend (infer/explain-inference (a/application nested) opts))))))))
+
+(deftest constructor-evaluation-follows-control-flow
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0 1) :id :x)
+                             law (if (pos? x) (dist/normal x 1) (dist/normal x 2))]
+                         (observe (identity law) 1 :id :y)
+                         x))
+        joint (:log-density (c/compile-model model))]
+    (doseq [opts [{:method :rmh} {:method :tempered :proposal :independent}]]
+      (is (= :compiled (:backend (infer/explain-inference (a/application model) opts)))))
+    (doseq [x [-1.0 1.0]]
+      (is (= (+ (dist/logpdf (dist/normal 0 1) x)
+                (dist/logpdf (dist/normal x (if (pos? x) 1 2)) 1))
+             (joint (double-array [x]))))))
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0 1) :id :x)
+                             law (dist/normal 0 1)
+                             _ (long law)]
+                         (observe law 1 :id :y)
+                         x))]
+    (is (thrown? clojure.lang.ExceptionInfo (c/compile-model model)))
+    (doseq [opts [{:method :rmh} {:method :tempered :proposal :independent}]]
+      (is (= :discarded-expression (-> (infer/explain-inference (a/application model) opts)
+                                       :reasons first :reason))))))

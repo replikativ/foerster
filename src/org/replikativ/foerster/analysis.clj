@@ -186,6 +186,9 @@
 (defn- decline! [reason]
   (throw (ex-info "Model requires trace execution" {:type ::trace-required :reason reason})))
 
+(defn- law-constructor? [q]
+  (and q (= dist-ns (namespace q)) (::dist/constructor (meta (find-var q)))))
+
 (defn- record-site!
   "Record the site of `(f args…)` and return its value."
   [{:keys [state] :as st} kind form args]
@@ -207,9 +210,7 @@
         [ctor dist-args] (when (and (not= :factor kind) (seq? dist-form) (symbol? (first dist-form)))
                            (let [q (resolve-sym (:ns st) (:locals st) (first dist-form))]
                              (when q [q (rest dist-form)])))
-        ctor (when (and ctor (= dist-ns (namespace ctor))
-                        (::dist/constructor (meta (find-var ctor))))
-               (symbol (name ctor)))
+        ctor (when (law-constructor? ctor) (symbol (name ctor)))
         arg-values (if ctor
                      (mapv (fn [a] (assoc (walk st a) :form a)) dist-args)
                      [(assoc (escape! st (walk st dist-form) :distribution) :form dist-form)])
@@ -383,12 +384,15 @@
   "Record an evaluation at its source, before a binding, do or recur can
   discard the value. Pure calls can still throw. Folded values, direct site
   reads and proven vector slots have already discharged that obligation."
-  [{:keys [site-ref record? state]} v]
-  (if (and site-ref record? (not (:known? v)) (nil? (:exact v)) (not (::slots v)))
-    (let [id (Object.)]
-      (swap! state update ::required (fnil conj #{}) id)
-      (update v ::required (fnil conj #{}) id))
-    v))
+  ([st v] (require-evaluation st v :expression))
+  ([{:keys [site-ref record? state]} v kind]
+   (if (and site-ref record? (not (:known? v)) (nil? (:exact v)) (not (::slots v)))
+     (let [id (Object.)]
+       (swap! state update ::required (fnil conj #{}) id)
+       (when (= kind :constructor)
+         (swap! state update ::constructors (fnil conj #{}) id))
+       (update v ::required (fnil conj #{}) id))
+     v)))
 
 (defn- branch-reads
   "Dependencies may come from either arm. An eager evaluation from before
@@ -416,6 +420,14 @@
                                          clojure.core/when-not clojure.core/if-not} q)))
         (decline! :unknown-macro)
         (walk st (binding [*ns* ns] (macroexpand-1 form))))
+
+      ;; A constructor can validate even constant parameters. Retain
+      ;; the call as an expression and require it to reach a site.
+      (and (:site-ref st) (law-constructor? q))
+      (let [vs (mapv #(walk st %) args)
+            v (assoc (apply reads vs) :expr (when (every? (comp some? :expr) vs)
+                                              (cons q (map :expr vs))))]
+        (require-evaluation st v :constructor))
 
       (or (contains? pure-fns q) (static-math? f))
       (let [vs (mapv #(walk st %) args)
@@ -565,8 +577,11 @@
      ;; A symbolic loop has no concrete evaluation paths. The compiler
      ;; reports :unresolved-loop for that graph before emitting any code.
      (when-let [required (and (every? :unrolled (vals loops)) (::required @state))]
-       (let [outputs (cons result (mapcat #(get-in % [:dist :args]) (vals sites)))]
-         (when (seq (reduce set/difference required (keep ::required outputs)))
+       (let [site-args (mapcat #(get-in % [:dist :args]) (vals sites))
+             remaining (reduce set/difference required (keep ::required site-args))]
+         (when (some remaining (::constructors @state))
+           (decline! :unused-constructor))
+         (when (seq (set/difference remaining (or (::required result) #{})))
            (decline! :discarded-expression))))
      {:sites (into {} (for [[n s] sites]
                         [n (-> s
