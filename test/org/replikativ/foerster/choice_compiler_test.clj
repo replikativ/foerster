@@ -1,6 +1,6 @@
 (ns org.replikativ.foerster.choice-compiler-test
   (:require [clojure.test :refer [deftest is]]
-            [org.replikativ.foerster.choice-compiler :as compiler]
+            [org.replikativ.spindel.compiler :as compiler]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :as effects :refer [sample]]
@@ -27,10 +27,10 @@
 
 (defn- compile-model [form prepared?]
   (binding [*ns* (the-ns 'org.replikativ.foerster.choice-compiler-test)]
-    (compiler/install! (if prepared? effects/prepare-choice (constantly nil)))
-    (try
+    (if prepared?
       (eval form)
-      (finally (compiler/install! (constantly nil))))))
+      (with-redefs [compiler/prepare-effect (constantly nil)]
+        (eval form)))))
 
 (defn- run [factory options]
   (let [root (sp/world)
@@ -138,15 +138,15 @@
                   (let [op (dispatch w site payload address)]
                     (when (= :value (first op)) (swap! inlined conj address))
                     op))
-        replay (fn [model opts]
+        replay (fn [model {:keys [wrap move-options] :or {wrap identity} :as opts}]
                  (let [root (sp/world)
                        session (savepoint/open! root {:seed [13 37]})]
                    (try
                      (let [initial (await-op (trace/run session model (trace/policy {:init? true})
                                                         {:anchor? trace/anchor?}))
-                           move (trace/policy {:keep? true :constraints {:x true}})
+                           move (wrap (trace/policy (merge {:keep? true :constraints {:x true}} move-options)))
                            candidate (await-op (trace/reexecute initial #{:x} move
-                                                                (assoc opts ::trace/inline-observations? true)))]
+                                                                (assoc (dissoc opts :wrap :move-options) ::trace/inline-observations? true)))]
                        {:result (:trace/result candidate)
                         :weight (trace/log-weight candidate)
                         :pending (get-in candidate [:trace/pending :savepoint/address])
@@ -177,6 +177,25 @@
       (reset! inlined [])
       (is (= (replay ordinary {}) (replay prepared {::trace/replay? true})))
       (is (empty? @inlined))
+      (let [calls (atom [])
+            opts {:wrap (fn [policy]
+                          (with-meta (fn [sp old]
+                                       (swap! calls conj (:savepoint/address sp))
+                                       (policy sp old))
+                            (meta policy)))}
+            baseline (replay ordinary opts)
+            expected @calls]
+        (is (some #{:before} expected))
+        (reset! calls [])
+        (is (= baseline (replay prepared opts)))
+        (is (= expected @calls))
+        (is (empty? @inlined)))
+      (reset! inlined [])
+      (doseq [opts [{:anchor? (fn [sp] (trace/anchor? sp))}
+                    {:move-options {:interventions {:before {:do 2.0}}}}
+                    {:move-options {:simulate-observed? true}}]]
+        (is (= (replay ordinary opts) (replay prepared opts)))
+        (is (empty? @inlined)))
       (let [original dist/logpdf]
         (with-redefs [dist/logpdf (fn [law value] (+ 1.0 (original law value)))]
           (is (= (replay ordinary {}) (replay prepared {})))

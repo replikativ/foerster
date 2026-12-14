@@ -1,7 +1,6 @@
 (ns comparison.mixed-regions
   "Measure terminal replay across asynchronous and world-ownership boundaries."
   (:require [org.replikativ.foerster.analysis :as analysis]
-            [org.replikativ.foerster.choice-compiler :as sites]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [observe sample]]
@@ -15,7 +14,6 @@
   (:import [com.sun.management ThreadMXBean]
            [java.lang.management ManagementFactory]))
 
-(sites/install!)
 (def before
   '(sp/await (sp/task (sp/sleep 1)
                       (swap! counts update :prefix inc)

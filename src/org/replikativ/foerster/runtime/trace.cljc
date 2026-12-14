@@ -32,7 +32,7 @@
             [org.replikativ.foerster.runtime.region :as region]
             [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.foerster.tracked :as tracked]
-            [org.replikativ.foerster.effects :as effects]
+            [org.replikativ.foerster.effects]
             [org.replikativ.spindel.core :as spindel]
             [org.replikativ.spindel.trace :as trace]
             [org.replikativ.spindel.savepoint :as sp]
@@ -158,6 +158,13 @@
         state (spindel/world-state from)]
     (spindel/swap-world! to merge (select-keys state [:inference :savepoint/trace :savepoint/handlers]))
     child))
+
+(defn- original-policy?
+  "A wrapper may copy metadata while adding checks or callbacks. Only
+  the original function can authorize a shortcut around its invocation."
+  [p]
+  (let [owner (::policy-owner (meta p))]
+    (and (volatile? owner) (identical? p @owner))))
 
 (defn policy-options
   "The options a `policy` was made from, or nil for another function."
@@ -392,7 +399,10 @@
          prepared (if (seq (:interventions opts))
                     (assoc opts ::intervention-pairs (vec (intervention-pairs (:interventions opts))))
                     opts)]
-     (let [f (with-meta
+     ;; Bind identity once before publication. Keep the reference local to
+     ;; this policy so neither worlds nor policies need a global registry.
+     (let [owner (volatile! nil)
+           f (with-meta
                (fn [sp old-entry]
                  (let [site (:savepoint/site sp)]
                    (cond
@@ -430,8 +440,8 @@
                      {:value nil}
 
                      :else (fallback sp old-entry))))
-               {::options opts})]
-       f))))
+               {::options opts ::policy-owner owner})]
+       (vreset! owner f)))))
 
 (defn site-law
   "How `policy` (made by `policy`) decides the latent sample site `sp`, for a
@@ -589,7 +599,7 @@
   ([session f policy opts]
    (let [region? (and (::regions? opts) (nil? (:until opts))
                       (identical? anchor? (:anchor? opts))
-                      (contains? (meta policy) ::options) (region/policy-supported? (policy-options policy)))
+                      (original-policy? policy) (region/policy-supported? (policy-options policy)))
          op (trace/run session (if region? #(region/authorized-task f) f)
                        (controlling policy nil region?) (select-keys opts [:anchor? :until]))]
      (fn [resolve reject]
@@ -917,13 +927,12 @@
 
 (defn- inline-observation-policy [move {:keys [until] :as opts}]
   (let [{:keys [interventions noise simulate-observed? temperature]} (policy-options move)]
-    (when (and (effects/inline-observations?)
-               (contains? (meta move) ::options)
+    (when (and (original-policy? move)
                (nil? until)
                (or (identical? (:anchor? opts) anchor?)
                    (identical? (:anchor? opts) canonical-anchor?))
                (empty? interventions) (nil? noise) (not simulate-observed?)
-               (or (nil? temperature) (number? temperature)))
+               (or (nil? temperature) #?(:clj (double? temperature) :cljs (number? temperature))))
       (partial inline-observation temperature))))
 
 (defn- replay-move
@@ -944,7 +953,7 @@
          region? (and (::regions? opts) (region/authorized? t) (nil? (:until opts))
                       (identical? anchor? anchor)
                       (not (::replay? opts))
-                      (contains? (meta move) ::options)
+                      (original-policy? move)
                       (region/policy-supported? local-options))
          local (when region? (region/candidate t from local-options (:seed opts)))
          finish (if (::proposal-summary? opts) with-proposal-summary with-latent)]
@@ -985,7 +994,7 @@
   sites `t` holds constrained at the same value, and its interventions name
   targets and cannot read the trace prefix."
   [move t targets]
-  (when-let [opts (policy-options move)]
+  (when-let [opts (when (original-policy? move) (policy-options move))]
     (and (:keep? opts)
          (every? cheap-move-options (keys opts))
          (or (nil? (:draw opts))

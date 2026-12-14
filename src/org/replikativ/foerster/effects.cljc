@@ -10,6 +10,8 @@
   recorded directly. A prepared observation can also be recorded directly
   when the replay's handler admits it."
   (:require [org.replikativ.spindel.core :as spindel]
+            #?(:clj [org.replikativ.spindel.compiler :as compiler])
+            #?(:clj [org.replikativ.spindel.trace :as trace])
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.foerster.tracked :as tracked]
             [org.replikativ.foerster.dist :as dist])
@@ -67,13 +69,6 @@
 ;; =============================================================================
 ;; Choose Effect Handler
 ;; =============================================================================
-
-(defonce ^:private prepared-dispatch (atom nil))
-
-(defn ^:no-doc install-inline-observations! [dispatch]
-  (reset! prepared-dispatch dispatch))
-
-(defn ^:no-doc inline-observations? [] (some? @prepared-dispatch))
 
 (defn- forward-choose
   "A choose site outside inference: forward simulation. A site is addressed
@@ -243,7 +238,7 @@
           (choose-op ctx (when-let [i (:id offsets)] (nth args i))
                      {:dist (first args) :observed? true :value (second args)
                       :options {} :site (:site ctx)}
-                     @prepared-dispatch)
+                     #?(:clj trace/prepared-op :cljs nil))
           (let [options (if offsets
                           (reduce-kv (fn [opts k i] (assoc opts k (nth args i))) {} offsets)
                           (site-options! (nthnext args option-start)))]
@@ -272,7 +267,10 @@
   ([] (register-probabilistic-effects! "org.replikativ.foerster.effects"))
   ([ns-name]
    (doseq [[n h] handlers]
-     (spindel/register-effect! (symbol ns-name (name n)) h))))
+     (let [sym (symbol ns-name (name n))]
+       (spindel/register-effect! sym h)
+       #?(:clj (when (contains? choice-required-args n)
+                 (compiler/register-effect-preparer! sym prepare-choice)))))))
 
 ;; Auto-register on namespace load
 (register-probabilistic-effects!)
