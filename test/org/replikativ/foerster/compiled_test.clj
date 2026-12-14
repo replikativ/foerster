@@ -4,9 +4,10 @@
             [org.replikativ.foerster.benchmark-test :as b]
             [org.replikativ.foerster.inference.compiled :as c]
             [org.replikativ.foerster.dist :as dist]
-            [org.replikativ.foerster.effects :refer [observe sample]]
+            [org.replikativ.foerster.effects :refer [factor observe sample]]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.runtime.gfi :as gfi]
+            [org.replikativ.foerster.runtime.choice :as choice]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.execution :as sched]))
@@ -122,3 +123,300 @@
     (is (= 1 (count @outcomes)) (str (mapv first @outcomes)))
     (is (= :reject (ffirst @outcomes)))
     (is (= ::chain-failed (:type (ex-data (second (first @outcomes))))))))
+
+(def ^:private count-model
+  (a/model [n k]
+           (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+             (observe (dist/binomial n x) k :id :count)
+             (observe (dist/binomial-logit n x) k :id :logit)
+             (observe (dist/poisson (+ 1.0 x)) k :id :events)
+             x)))
+
+(defn- ordinary-count-score [n k x]
+  (+ 0.0 (dist/logpdf (dist/normal 0.0 1.0) x)
+     (dist/logpdf (dist/binomial n x) k)
+     (dist/logpdf (dist/binomial-logit n x) k)
+     (dist/logpdf (dist/poisson (+ 1.0 x)) k)))
+
+(deftest fixed-counts-preserve-the-full-log-joint
+  (doseq [[n k] [[0 0] [5 0] [5 5] [5.0 2.0] [7 3] [5 -1] [5 6] [5 0.5]]
+          :let [score (:log-density (c/compile-density count-model n k))]
+          x [0.0 0.3 1.0]]
+    (is (= (ordinary-count-score n k x) (score (double-array [x]))) (str [n k x])))
+  (let [score (:log-density (c/compile-model count-model 5 2))]
+    (is (thrown? clojure.lang.ExceptionInfo (score (double-array [1.1]))))
+    (with-redefs [dist/logpdf (constantly 2.0)]
+      (is (= 8.0 (score (double-array [0.3])))))
+    (with-redefs [dist/binomial (fn [_ _] (dist/poisson 3.0))]
+      (is (= (ordinary-count-score 5 2 0.3) (score (double-array [0.3])))))))
+
+(deftest preparation-belongs-to-one-model-instance
+  (let [calls (atom 0)
+        gamma dist/lgamma]
+    (with-redefs [dist/lgamma (fn [x] (swap! calls inc) (gamma x))]
+      (let [left (:log-density (c/compile-density count-model 11 3))
+            right (:log-density (c/compile-density count-model 30 19))
+            _ (left (double-array [0.3]))
+            _ (right (double-array [0.3]))
+            prepared @calls]
+        (is (pos? prepared))
+        (doseq [x [0.1 0.5 0.9]]
+          (is (not= (left (double-array [x])) (right (double-array [x])))))
+        (is (= prepared @calls))))))
+
+(deftest unknown-counts-use-the-ordinary-density
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (observe (dist/binomial (Math/abs (long x)) 0.5) 2 :id :y)
+                         x))
+        score (:log-density (c/compile-density model))]
+    (doseq [x [-2.0 1.0 3.0 17.0 -2.0]]
+      (is (= (+ (dist/logpdf (dist/normal 0.0 1.0) x)
+                (dist/logpdf (dist/binomial (Math/abs (long x)) 0.5) 2))
+             (score (double-array [x])))))))
+
+(deftest preparation-preserves-seeded-moves
+  (let [ordinary (with-redefs [choice/prepare-observation (constantly nil)]
+                   (apply c/compile-model logistic data))
+        prepared (apply c/compile-model logistic data)
+        run (fn [model]
+              (let [p (b/run-infer 2 #(c/rmh model {:iterations 100 :chains 2 :seed [17 19]}))]
+                (mapv (juxt m/get-value m/get-trace) (m/get-contexts p))))]
+    (is (= (run ordinary) (run prepared)))))
+
+(deftest pointwise-scores-preserve-site-order-and-group-factors-with-data
+  (let [model (a/model [k]
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (observe (dist/poisson (Math/exp x)) k :id :events)
+                         (factor (- x) :id :weight)
+                         (sample (dist/normal x 1.0) :id :y)))
+        {:keys [score! sites addresses size result]} (c/compile-pointwise model 3)
+        joint (:log-density (c/compile-density model 3))
+        buffer (double-array size)]
+    (is (= [:x :y] addresses))
+    (is (= [:latent :observed :factor :latent] (mapv :kind sites)))
+    (is (= [:x :events :y] (mapv :address (remove #(= :factor (:kind %)) sites))))
+    (doseq [[a b] [[0.0 0.5] [-1.0 1.0] [0.3 0.2]]]
+      (let [x (double-array [a b])
+            px (dist/logpdf (dist/normal 0.0 1.0) a)
+            py (dist/logpdf (dist/normal a 1.0) b)
+            ll (dist/logpdf (dist/poisson (Math/exp a)) 3)]
+        (is (identical? buffer (score! x buffer)))
+        (is (= [(+ px py) (- ll a) px ll (- a) py] (vec buffer)))
+        (is (= (joint x) (reduce + 0.0 (drop 2 buffer))))
+        (is (= b (result x)))))
+    (let [saved (vec buffer)]
+      (is (thrown? clojure.lang.ExceptionInfo (score! buffer buffer)))
+      (is (thrown? clojure.lang.ExceptionInfo (score! (double-array 1) buffer)))
+      (is (thrown? clojure.lang.ExceptionInfo (score! (double-array 2) (double-array 2))))
+      (is (= saved (vec buffer))))))
+
+(deftest pointwise-scoring-reuses-static-eligibility
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (when (pos? x) (observe (dist/normal x 1.0) 1.0 :id :y))
+                         x))]
+    (is (thrown? clojure.lang.ExceptionInfo (c/compile-pointwise model)))))
+
+(deftest factors-score-the-entire-expression
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (factor (dist/lgamma (+ 1.0 x)) :id :weight)
+                         x))
+        x (double-array [2.0])
+        likelihood (dist/lgamma 3.0)
+        {:keys [score! size]} (c/compile-pointwise model)
+        scores (vec (score! x (double-array size)))]
+    (is (= likelihood (scores 1) (scores 3)))
+    (is (= (+ (dist/logpdf (dist/normal 0.0 1.0) 2.0) likelihood)
+           ((:log-density (c/compile-density model)) x)))))
+
+(deftest opaque-factors-are-refused
+  (let [model (a/model [score]
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (factor (score x) :id :weight)
+                         x))]
+    (doseq [compile-model [c/compile-density c/compile-pointwise]]
+      (is (= :unknown-factor
+             (try (compile-model model inc)
+                  (catch clojure.lang.ExceptionInfo e
+                    (-> e ex-data :refusals first :reason))))))))
+
+(defn- opaque-counts [n p] (dist/binomial n p))
+
+(deftest preparation-follows-the-law-across-bindings
+  (let [direct (a/model []
+                        (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                          (observe (dist/binomial 7 x) 3 :id :y)
+                          (observe (dist/binomial-logit 8 x) 4 :id :z)
+                          x))
+        local (a/model []
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)
+                             counts (dist/binomial 7 x)
+                             odds (dist/binomial-logit 8 x)]
+                         (observe counts 3 :id :y)
+                         (observe odds 4 :id :z)
+                         x))
+        opaque (a/model []
+                        (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                          (observe (opaque-counts 7 x) 3 :id :y)
+                          x))
+        score (fn [model]
+                (let [{:keys [score! size]} (c/compile-pointwise model)
+                      run #(vec (score! (double-array [%]) (double-array size)))]
+                  (run 0.2)
+                  (with-redefs [dist/lgamma (fn [_] (throw (Exception. "repeated normalization")))]
+                    (mapv run [0.0 0.3 1.0]))))]
+    (is (= (score direct) (score local)))
+    (is (thrown? clojure.lang.ExceptionInfo (c/compile-pointwise opaque)))))
+
+(defrecord OffsetLaw [offset calls]
+  dist/Distribution
+  (-draw [_] offset)
+  (-logpdf [_ k] (- k offset))
+  dist/PreparedObservation
+  (-prepare-observation [_ k]
+    (swap! calls inc)
+    (fn [current] (- k (:offset current)))))
+
+(deftest externally-prepared-and-ordinary-laws-compose
+  (let [model (a/model [prior custom ordinary]
+                       (let [x (sample prior :id :x)]
+                         (observe custom 7 :id :a)
+                         (observe ordinary 2 :id :b)
+                         (observe (dist/poisson (Math/exp x)) 1 :id :c)
+                         x))
+        prior (dist/normal 0.0 1.0)
+        calls (atom 0)
+        custom (->OffsetLaw 3 calls)
+        ordinary (reify dist/Distribution
+                   (-draw [_] 0)
+                   (-logpdf [_ k] (- k)))
+        {:keys [score! size]} (c/compile-pointwise model prior custom ordinary)]
+    (is (zero? @calls))
+    (doseq [x [-1.0 0.0 1.0]]
+      (let [scores (vec (score! (double-array [x]) (double-array size)))]
+        (is (= [(dist/logpdf prior x) 4.0 -2.0 (dist/logpdf (dist/poisson (Math/exp x)) 1)]
+               (subvec scores 2)))))
+    (is (= 1 @calls))
+    (is (thrown? clojure.lang.ExceptionInfo (c/compile-model model (dist/flip 0.5) custom ordinary)))
+    (let [score (choice/prepare-observation 7)]
+      (doseq [law [custom (->OffsetLaw 2 calls) ordinary (dist/poisson 2.0) custom]]
+        (is (= (dist/logpdf law 7) (score law)))))))
+
+(deftest large-plates-carry-the-running-score-in-model-order
+  (let [ys (vec (take 1000 (cycle [1.0 1e8 0.5 -1.0])))
+        joint (:log-density (c/compile-density normal-mean ys))
+        {:keys [size score!]} (c/compile-pointwise normal-mean ys)
+        out (double-array size)]
+    (doseq [mu [0.2 -0.1]]
+      (let [x (double-array [mu])
+            prior (dist/logpdf (dist/normal 0.0 1.0) mu)
+            scores (mapv #(dist/logpdf (dist/normal mu 1.0) %) ys)]
+        (is (= (reduce + prior scores) (joint x)))
+        (is (= (into [prior (reduce + 0.0 scores) prior] scores)
+               (vec (score! x out))))))))
+
+(deftest a-factor-cannot-introduce-untracked-randomness
+  (let [draw (a/model [law]
+                      (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                        (factor (dist/draw law) :id :weight)
+                        x))
+        random-math (a/model [law]
+                             (let [x (sample law :id :x)]
+                               (factor (+ x (Math/random)) :id :weight)
+                               x))]
+    (doseq [model [draw random-math]
+            compile-model [c/compile-density c/compile-pointwise]]
+      (is (= :unknown-factor
+             (try (compile-model model (dist/normal 0.0 1.0))
+                  (catch clojure.lang.ExceptionInfo e
+                    (-> e ex-data :refusals first :reason))))))))
+
+(deftest literal-false-is-an-observation
+  (let [model (a/model []
+                       (let [x (sample (dist/beta 2 2) :id :x)]
+                         (observe (dist/flip x) false :id :y)
+                         x))
+        {:keys [score! size]} (c/compile-pointwise model)]
+    (is (= (Math/log 0.7) (aget ^doubles (score! (double-array [0.3]) (double-array size)) 1)))))
+
+(deftest user-data-cannot-be-mistaken-for-a-latent-read
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (observe (dist/categorical {{:site 0} 1 :other 2}) {:site 0} :id :y)
+                         [x {:site 0}]))
+        x (double-array [0.4])
+        {:keys [score! size result]} (c/compile-pointwise model)]
+    (is (= [0.4 {:site 0}] (result x)))
+    (is (= (dist/logpdf (dist/categorical {{:site 0} 1 :other 2}) {:site 0})
+           (aget ^doubles (score! x (double-array size)) 1)))))
+
+(deftest explicit-addresses-must-be-unique
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (observe (dist/normal x 1.0) 1.0 :id :y)
+                         (observe (dist/normal x 1.0) 2.0 :id :y)
+                         x))]
+    (is (= :duplicate-address
+           (try (c/compile-pointwise model)
+                (catch clojure.lang.ExceptionInfo e
+                  (-> e ex-data :refusals first :reason)))))))
+
+(deftest a-symbolic-loop-is-not-a-single-execution
+  (let [model (a/model [n]
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (loop [i 0]
+                           (observe (dist/normal x 1.0) 1.0)
+                           (when (< i (dec n)) (recur (inc i))))
+                         x))]
+    (is (= 5 (:size (c/compile-pointwise model 2))))
+    (with-redefs [a/unroll-budget 2]
+      (doseq [compile-model [c/compile-density c/compile-pointwise]]
+        (is (= :unresolved-loop
+               (try (compile-model model 4)
+                    (catch clojure.lang.ExceptionInfo e
+                      (-> e ex-data :refusals first :reason)))))))))
+
+(deftest concurrent-first-use-with-changing-trial-counts
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (observe (dist/binomial-logit (long x) x) 2 :id :y)
+                         x))
+        {:keys [score! size]} (c/compile-pointwise model)
+        gate (java.util.concurrent.CyclicBarrier. 4)
+        workers (mapv (fn [i]
+                        (future
+                          (let [out (double-array size)]
+                            (.await gate 10 java.util.concurrent.TimeUnit/SECONDS)
+                            (every? (fn [j]
+                                      (let [x (double (inc (mod (+ 1 i j) 7)))]
+                                        (= (dist/logpdf (dist/binomial-logit (long x) x) 2)
+                                           (aget ^doubles (score! (double-array [x]) out) 3))))
+                                    (range 100)))))
+                      (range 4))]
+    (is (= [true true true true] (mapv deref workers)))))
+
+(deftest supplied-laws-honor-the-runtime-choice-options
+  (let [model (a/model [law]
+                       (let [x (sample (dist/normal 0 1) :id :x)]
+                         (sample law :observe 2.0 :id :y)
+                         (factor x :id :y)
+                         x))
+        law (dist/normal 0 1)
+        {:keys [addresses sites size score!]} (c/compile-pointwise model law)]
+    (is (= [:x] addresses))
+    (is (= [:latent :observed :factor] (mapv :kind sites)))
+    (is (= (+ (dist/logpdf law 2.0) 0.5)
+           (aget ^doubles (score! (double-array [0.5]) (double-array size)) 1)))))
+
+(deftest law-constructors-cannot-be-arbitrary-distribution-operations
+  (let [model (a/model [mixture]
+                       (let [x (sample (dist/normal 0 1) :id :x)]
+                         (observe (dist/draw mixture) 0.0 :id :y)
+                         x))
+        mixture (dist/categorical {(dist/normal 0 1) 1 (dist/normal 3 1) 1})]
+    (is (= :unknown-distribution
+           (try (c/compile-pointwise model mixture)
+                (catch clojure.lang.ExceptionInfo e
+                  (-> e ex-data :refusals first :reason)))))))

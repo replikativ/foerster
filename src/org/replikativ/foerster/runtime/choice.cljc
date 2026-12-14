@@ -8,6 +8,30 @@
   ;; A replaced scorer may have effects. Only ordinary publication may call it.
   (identical? library-logpdf dist/logpdf))
 
+#?(:clj
+   (defn prepare-observation
+     "One fixed observation. Publish an immutable scorer on first use,
+     or false for ordinary scoring. A changed law class or a replaced
+     logpdf always takes the ordinary path."
+     [value]
+     (let [cache (java.util.concurrent.atomic.AtomicReference.)]
+       (fn [law]
+         (let [cached (.get cache)]
+           (cond
+             (false? cached) (dist/logpdf law value)
+             (not (standard-scoring?)) (dist/logpdf law value)
+             cached (cached law)
+             :else
+             (let [prepared (when law (dist/-prepare-observation law value))
+                   cls (class law)
+                   score (if prepared
+                           (fn [d] (if (identical? cls (class d))
+                                     (prepared d)
+                                     (dist/logpdf d value)))
+                           false)]
+               (.compareAndSet cache nil score)
+               (if score (score law) (dist/logpdf law value)))))))))
+
 (defn observed [law value temperature]
   (let [score (dist/logpdf law value)
         target (cond (nil? temperature) score
