@@ -663,6 +663,21 @@
     (is (= 3.0 ((:result (c/compile-model lookup 0)) x)))
     (is (= 2.0 ((:result (c/compile-model lookup 1)) x)))))
 
+(deftest projection-preserves-literal-checks-and-false-values
+  (let [collisions (a/model [as-map]
+                            (let [x (sample (dist/normal 0 1) :id :x)]
+                              (if as-map {x :a (nth [x] 0) :b} #{x (nth [x] 0)})))]
+    (doseq [as-map [true false]]
+      (is (= :trace (:backend (infer/explain-inference (a/application collisions as-map) {:method :rmh}))))
+      (is (thrown? clojure.lang.ExceptionInfo (c/compile-model collisions as-map)))))
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0 1) :id :x)
+                             flag (nth (vector x false) 1)]
+                         [x flag (if (pos? x) flag true) {:flag flag}]))
+        result (:result (c/compile-model model))]
+    (is (= [3.0 false false {:flag false}] (result (double-array [3.0]))))
+    (is (= [-3.0 false true {:flag false}] (result (double-array [-3.0]))))))
+
 (deftest nested-laws-use-the-site-constructor-contract
   (let [model (a/model []
                        (let [x (sample (dist/normal 0.0 1.0) :id :x)
@@ -723,14 +738,15 @@
                               _ (dist/normal 0 x)
                               law (dist/weibull 2 1)]
                           (observe law 1.0 :id :y)
-                          x))
-        nested (a/model []
+                          x))]
+    (doseq [opts [{:method :rmh} {:method :tempered :proposal :independent}]]
+      (is (= :unused-constructor (-> (infer/explain-inference (a/application unused) opts)
+                                     :reasons first :reason)))))
+  (let [nested (a/model []
                         (let [x (sample (dist/normal 0 1) :id :x)
                               law (dist/hurdle 0.2 (dist/poisson 1.0))]
                           (observe law 1 :id :y)
                           x))]
     (doseq [opts [{:method :rmh} {:method :tempered :proposal :independent}]]
-      (is (= :unused-constructor (-> (infer/explain-inference (a/application unused) opts)
-                                     :reasons first :reason)))
       (with-redefs [dist/poisson (fn [& _] (throw (AssertionError. "speculative nested constructor")))]
         (is (= :compiled (:backend (infer/explain-inference (a/application nested) opts))))))))

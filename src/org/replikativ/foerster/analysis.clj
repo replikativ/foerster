@@ -431,6 +431,15 @@
                      (contains? site-fns (resolve-sym ns locals (first x)))))
         (tree-seq coll? seq form)))
 
+(defn- check-literal-keys!
+  "Rebuilding a literal must not silently deduplicate its keys after
+  specialization. Leave duplicate checking to the original model."
+  [{:keys [site-ref record? state]} values]
+  (when (and site-ref record? (> (count values) 1)
+             (every? (comp some? :expr) values)
+             (not (apply distinct? (map :expr values))))
+    (swap! state update :unknown conj {:reason :collapsed-literal})))
+
 (defn walk
   "The value `form` computes, recording the sites it runs into `(:state st)`."
   [{:keys [env state] :as st} form]
@@ -471,7 +480,8 @@
                      a (walk (update st' :path conj [(:expr t) true]) then)
                      b (walk (update st' :path conj [(:expr t) false]) else)]
                  (assoc (reads t a b)
-                        :expr (when (and (:expr t) (:expr a) (or (nil? else) (:expr b)))
+                        :expr (when (and (some? (:expr t)) (some? (:expr a))
+                                         (or (nil? else) (some? (:expr b))))
                                 (list 'if (:expr t) (:expr a) (:expr b)))))))
         case* (let [[_e _shift _mask default imap] (rest form)
                     t (walk st (second form))
@@ -499,14 +509,16 @@
     ;; a collection holds its elements: where they go is where it goes
     (map? form) (let [ks (mapv #(walk st %) (keys form))
                       vs (mapv #(walk st %) (vals form))]
+                  (check-literal-keys! st ks)
                   (cond-> (assoc (apply reads (concat ks vs))
-                                 :expr (when (every? :expr (concat ks vs))
+                                 :expr (when (every? (comp some? :expr) (concat ks vs))
                                          (zipmap (map :expr ks) (map :expr vs))))
                     (every? :known? (concat ks vs))
                     (assoc :known? true :value (zipmap (map :value ks) (map :value vs)))))
     (coll? form) (let [vs (mapv #(walk st %) form)
                        rebuild (fn [xs] (cond (vector? form) (vec xs) (set? form) (set xs) :else nil))]
-                   (cond-> (assoc (apply reads vs) :expr (when (every? :expr vs) (rebuild (map :expr vs))))
+                   (when (set? form) (check-literal-keys! st vs))
+                   (cond-> (assoc (apply reads vs) :expr (when (every? (comp some? :expr) vs) (rebuild (map :expr vs))))
                      (and (every? :known? vs) (or (vector? form) (set? form)))
                      (assoc :known? true :value (rebuild (map :value vs)))
                      (vector? form) (vector-slots st [] vs)))
