@@ -318,12 +318,16 @@
 (defn involutive-kernel
   "A Markov-chain kernel making `num-iterations` involutive MH moves
   (`foerster.moves.involutive/step`): `move` is {:propose :log-q :involution},
-  optionally :check?. It composes with the other chain kernels through
+  optionally :check? and :proposal-state. The latter supplies `:init` and
+  `:update` functions for a cached proposal view (see `involutive/step`).
+  It composes with the other chain kernels through
   `cycle` and `mixture`. Chains only: population programs refuse it, since
   it gives back the state it leaves. Output options as for every chain
   kernel."
   [num-iterations move & [opts]]
-  {:pre [(pos-int? num-iterations) (fn? (:propose move)) (fn? (:log-q move)) (fn? (:involution move))]}
+  {:pre [(pos-int? num-iterations) (fn? (:propose move)) (fn? (:log-q move)) (fn? (:involution move))
+         (or (nil? (:proposal-state move))
+             (let [{:keys [init update]} (:proposal-state move)] (and (fn? init) (fn? update))))]}
   (chain-output (->InvolutiveKernel num-iterations move) opts))
 
 (defrecord ProposalMHKernel [num-iterations proposal args]

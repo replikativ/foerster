@@ -106,6 +106,14 @@
                   [entry])))]
       (into (sorted-map) (nodes 0 (count ys) 1)))))
 
+(defn- node-moves [conditionals choices node]
+  (let [left (* 2 node)]
+    (cond
+      (contains? choices [:mean node]) [:refresh (when (get-in conditionals [node :can-split?]) :split)]
+      (and (true? (get choices [:split node]))
+           (contains? choices [:mean left])
+           (contains? choices [:mean (inc left)])) [nil :merge])))
+
 (defn- eligible [conditionals choices]
   (reduce-kv
    (fn [eligible node {:keys [can-split?]}]
@@ -124,47 +132,78 @@
          :else eligible)))
    {:leaves [] :topology []} conditionals))
 
-(defn- split-merge [ys leaf-sd obs-sd check? & [{:keys [refresh-only?]}]]
+(defn- index-moves [conditionals choices previous nodes]
+  (letfn [(patch [index node kind]
+            (if kind (assoc index node kind) (dissoc index node)))]
+    (let [updated (reduce (fn [indexes node]
+                            (let [[refresh topology] (node-moves conditionals choices node)]
+                              (-> indexes (update :leaves patch node refresh) (update :topology patch node topology))))
+                          (:indexes previous) nodes)]
+      (if (= updated (:indexes previous))
+        previous
+        {:indexes updated
+         :selections (into {} (map (fn [[k idx]] [k (delay (mapv (fn [[node kind]] [kind node]) idx))])) updated)}))))
+
+(defn- proposal-state [conditionals check?]
+  {:init (fn [choices]
+           (index-moves conditionals choices {:indexes {:leaves (sorted-map) :topology (sorted-map)}} (keys conditionals)))
+   :update (fn [previous choices {:keys [added removed changed]}]
+             (let [nodes (into #{}
+                               (comp (mapcat (fn [[kind node]]
+                                               (case kind :mean [node (quot node 2)] :split [node] [])))
+                                     (filter #(contains? conditionals %)))
+                               (concat (keys added) removed (filter #(= :split (first %)) (keys changed))))]
+               (let [view (if (seq nodes) (index-moves conditionals choices previous nodes) previous)]
+                 (when check?
+                   (doseq [[category expected] (eligible conditionals choices)]
+                     (assert (= expected (force (get-in view [:selections category]))))))
+                 view)))})
+
+(defn- split-merge [ys leaf-sd obs-sd check? & [{:keys [refresh-only? indexed?]}]]
   (let [conditionals (leaf-conditionals ys leaf-sd obs-sd)
+        from (if indexed? identity #(eligible conditionals %))
+        candidates (if indexed? #(get-in %1 [:indexes %2]) get)
+        selection (if indexed? #(force (get-in %1 [:selections %2])) get)
         law (fn [node] (get-in conditionals [node :law]))
         child-flag (fn [node] (when (get-in conditionals [node :can-split?]) [:split node]))
         scored-nodes (fn [kind node]
                        (if (= :split kind) [(* 2 node) (inc (* 2 node))] [node]))
-        log-q (fn [{:keys [leaves topology]} [kind node values]]
-                (let [candidates (if (= :refresh kind) leaves topology)
-                      category-p (if (or refresh-only? (empty? topology)) 1.0 0.5)]
-                  (if (some #{[kind node]} candidates)
-                    (+ (Math/log (/ category-p (count candidates)))
+        log-q (fn [moves [kind node values]]
+                (let [pool (candidates moves (if (= :refresh kind) :leaves :topology))
+                      category-p (if (or refresh-only? (empty? (candidates moves :topology))) 1.0 0.5)]
+                  (if (if indexed? (= kind (get pool node)) (some #{[kind node]} pool))
+                    (+ (Math/log (/ category-p (count pool)))
                        (reduce + (map #(dist/logpdf (law %1) %2) (scored-nodes kind node) values)))
                     ##-Inf)))]
-    {:propose (fn [choices]
-                (let [{:keys [leaves topology] :as moves} (eligible conditionals choices)
-                      [kind node] (random/pick-uniformly
-                                   (if (and (not refresh-only?) (seq topology) (random/below? 0.5)) topology leaves))
-                      values (mapv #(dist/draw (law %)) (scored-nodes kind node))
-                      aux [kind node values]]
-                  {:aux aux :log-q (log-q moves aux)}))
-     :log-q (fn [choices aux] (log-q (eligible conditionals choices) aux))
-     :check? check?
-     :involution
-     (fn [choices [kind node [value other]]]
-       (let [left (* 2 node) right (inc left)
-             mean [:mean node] child-l [:mean left] child-r [:mean right]
-             flags (keep child-flag [left right])]
-         (case kind
-           :split {:choices (into {[:split node] true child-l value child-r other}
-                                  (map #(vector % false)) flags)
-                   :aux [:merge node [(get choices mean)]]
-                   :removed #{mean}
-                   :log-jacobian 0.0}
-           :merge {:choices {[:split node] false mean value}
-                   :aux [:split node [(get choices child-l) (get choices child-r)]]
+    (cond-> {:propose (fn [input]
+                        (let [moves (from input)
+                              category (if (and (not refresh-only?) (seq (candidates moves :topology)) (random/below? 0.5)) :topology :leaves)
+                              [kind node] (random/pick-uniformly (selection moves category))
+                              values (mapv #(dist/draw (law %)) (scored-nodes kind node))
+                              aux [kind node values]]
+                          {:aux aux :log-q (log-q moves aux)}))
+             :log-q (fn [input aux] (log-q (from input) aux))
+             :check? check?
+             :involution
+             (fn [choices [kind node [value other]]]
+               (let [left (* 2 node) right (inc left)
+                     mean [:mean node] child-l [:mean left] child-r [:mean right]
+                     flags (keep child-flag [left right])]
+                 (case kind
+                   :split {:choices (into {[:split node] true child-l value child-r other}
+                                          (map #(vector % false)) flags)
+                           :aux [:merge node [(get choices mean)]]
+                           :removed #{mean}
+                           :log-jacobian 0.0}
+                   :merge {:choices {[:split node] false mean value}
+                           :aux [:split node [(get choices child-l) (get choices child-r)]]
                    ;; The reverse deterministically restores eligible child flags as false.
-                   :removed (into #{child-l child-r} flags)
-                   :log-jacobian 0.0}
-           :refresh {:choices {mean value}
-                     :aux [:refresh node [(get choices mean)]]
-                     :log-jacobian 0.0})))}))
+                           :removed (into #{child-l child-r} flags)
+                           :log-jacobian 0.0}
+                   :refresh {:choices {mean value}
+                             :aux [:refresh node [(get choices mean)]]
+                             :log-jacobian 0.0})))}
+      indexed? (assoc :proposal-state (proposal-state conditionals check?)))))
 
 (defn- run-case [fixture n draws burn executor method check?]
   (let [args (case-data fixture n)
@@ -173,11 +212,12 @@
         opts {:samples :all :burn burn}
         kernel (case method
                  "prior" (k/single-site-mh-kernel (+ draws burn) opts)
-                 ("split-merge" "refresh") (let [[ys _ leaf-sd obs-sd] args]
-                                             (k/involutive-kernel (+ draws burn)
-                                                                  (split-merge ys leaf-sd obs-sd check?
-                                                                               {:refresh-only? (= "refresh" method)})
-                                                                  opts)))
+                 ("split-merge" "refresh" "indexed") (let [[ys _ leaf-sd obs-sd] args]
+                                                       (k/involutive-kernel (+ draws burn)
+                                                                            (split-merge ys leaf-sd obs-sd check?
+                                                                                         {:refresh-only? (= "refresh" method)
+                                                                                          :indexed? (= "indexed" method)})
+                                                                            opts)))
         start (System/nanoTime)
         chains
         (mapv (fn [seed]
