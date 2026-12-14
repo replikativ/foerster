@@ -40,6 +40,7 @@
   prints both."
   (:require [clojure.set :as set]
             [clojure.string :as str]
+            [org.replikativ.foerster.analysis.fold :as fold]
             [org.replikativ.foerster.dist :as dist]
             ;; `model` expands to a task
             [org.replikativ.spindel.core]
@@ -121,10 +122,6 @@
         (map #(symbol "org.replikativ.foerster.dist" (name %)))
         (keys support)))
 
-(defn- static-math? [f]
-  (and (symbol? f) (#{"Math" "java.lang.Math"} (namespace f))
-       (not= "random" (name f))))
-
 (defn- scalar? [v]
   (or (number? v) (keyword? v) (boolean? v) (string? v) (nil? v) (char? v)))
 
@@ -132,17 +129,8 @@
   "The value of a constant `v`, written `expr` in expressions (`v` itself if
   it is a scalar)."
   [v expr]
-  {:reads #{} :exact nil :expr (if (scalar? v) v expr) :known? true :value v})
-
-(defn- invoke
-  "The result of the pure function `q` (or static `Math` method `f`) on
-  `args`, or ::fail."
-  [q f args]
-  (try
-    (if q
-      (apply @(find-var q) args)
-      (clojure.lang.Reflector/invokeStaticMethod "java.lang.Math" (name f) (object-array args)))
-    (catch Exception _ ::fail)))
+  (cond-> {:reads #{} :exact nil :expr (if (scalar? v) v expr) :known? true :value v}
+    (region/inert? v) (assoc ::inert true)))
 
 (defn- resolve-sym
   "The fully qualified symbol `sym` names in `ns`, or nil for a local, a
@@ -429,17 +417,20 @@
                                               (cons q (map :expr vs))))]
         (require-evaluation st v :constructor))
 
-      (or (contains? pure-fns q) (static-math? f))
+      (or (contains? pure-fns q) (and (nil? q) (fold/math-call? f (count args))))
       (let [vs (mapv #(walk st %) args)
             exprs (map :expr vs)
             expr (when (every? some? exprs) (cons (or q f) exprs))
-            r (if (every? :known? vs) (invoke q f (map :value vs)) ::fail)]
-        (when (and (:automatic? st) (= ::fail r) (every? :known? vs))
-          (decline! :failed-constant))
+            folded (when (and q (every? ::inert vs))
+                     (fold/evaluate q (mapv :value vs)))]
+        (when (:automatic? st)
+          (when (= ::fold/failed folded) (decline! :failed-constant))
+          (when (and (= q 'org.replikativ.foerster.dist/lgamma) (not (dist/standard-lgamma?)))
+            (decline! :replaced-function)))
         (require-evaluation st
-                            (specialize-call st q vs (if (= ::fail r)
-                                                       (assoc (apply reads vs) :expr expr)
-                                                       (known r expr)))))
+                            (specialize-call st q vs (if (vector? folded)
+                                                       (known (first folded) expr)
+                                                       (assoc (apply reads vs) :expr expr)))))
 
       (:automatic? st) (decline! :unknown-call)
       :else
@@ -545,7 +536,8 @@
                        value (cond-> (assoc (apply reads vs) :expr (when (every? (comp some? :expr) vs)
                                                                      (rebuild (map :expr vs))))
                                (and (every? :known? vs) (or (vector? form) (set? form)))
-                               (assoc :known? true :value (rebuild (map :value vs))))]
+                               (assoc :known? true :value (rebuild (map :value vs)))
+                               (and (vector? form) (every? ::inert vs)) (assoc ::inert true))]
                    (cond
                      (vector? form) (vector-slots value st [] vs)
                      (set? form) (do (check-literal-keys! st vs) (require-evaluation st value))
@@ -590,7 +582,7 @@
                                (update :address-reads strip)
                                  ;; a known argument keeps its value if it is a scalar
                                (update-in [:dist :args]
-                                          (fn [as] (mapv #(cond-> (update (dissoc % ::slots ::required) :reads strip)
+                                          (fn [as] (mapv #(cond-> (update (dissoc % ::slots ::required ::inert) :reads strip)
                                                             (not (scalar? (:value %))) (dissoc :value))
                                                          as)))
                                (cond-> (escapes n) (assoc :escapes (escapes n))))]))
@@ -730,7 +722,7 @@
 
 (defn specialize
   "The site graph of the `model` applied to `args`: its inputs are known, so
-  calls of `pure-fns` on known values are evaluated, an `if` with a known test
+  supported intrinsics on inert constants are folded, an `if` with a known test
   walks only the branch taken, and a sequential loop whose control becomes
   known is unrolled (up to `unroll-budget` iterations) — its sites get
   concrete addresses, edges between iterations and `:iterations`. Plates stay
