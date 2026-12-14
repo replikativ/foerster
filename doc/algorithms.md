@@ -775,3 +775,41 @@ a loop. Factors affect acceptance and stay outside the observation rows.
 Storage grows with retained draws times observations. Omit `:pointwise?`
 for the default latent-only traces. When using `compiled/rmh` directly,
 pass a `compiled/compile-pointwise` plan to request the same output.
+
+### Compiled tempered SMC on the JVM
+
+Use this path for a trusted `analysis/model` with explicit inputs, fixed
+sites, distinct addresses and scalar priors on the real line. The model
+must remain valid under arbitrary real-valued proposals. For example,
+express a positive rate as the exponential of an unconstrained latent.
+Use trace-based tempering for branching models, bounded or unknown latent
+support, world state, or a composable Markov `:kernel`.
+
+```clojure
+(infer/infer (fn [] (model data))
+             {:method :tempered :compiled? true :particles 2000
+              :proposal :independent :ess-target 0.5 :seed [17 19]})
+```
+
+Both paths use the same conditional ESS schedule, weight accounting,
+systematic resampling and waste-free retention. Compiled particles store
+coordinates and site scores. The final measure retains observation scores,
+temperatures, move counts and an evidence estimate with the same
+`:unverified` status as ordinary adaptive tempering.
+
+* `:independent` fits a Gaussian to the selected particles, adding 1e-6
+  to the covariance diagonal. It uses the reverse and forward proposal
+  densities in the acceptance ratio. The fit is fixed for that stage.
+* `:random-walk` proposes a joint Gaussian displacement using marginal
+  standard deviations times `:scale` (default 2.38) divided by the square
+  root of the dimension. Only this proposal takes `:scale`.
+
+A numeric move updates all coordinates. Set `:moves` to a fixed count
+between retained states, including zero for pure resampling. By default
+the backend repeats moves while absolute correlation with the starting
+population decreases by more than 0.01 in over 90% of coordinates. It
+fails after 100 sweeps without convergence. With `:waste-free P`, P must
+divide the particle count and leave at least two parents when moving.
+Each population runs on one executor worker. Supply an explicit seed to
+repeat a run. Use `compiled-tempering/tempered` with a reused
+`compiled/compile-pointwise` plan to amortize compilation.

@@ -41,6 +41,7 @@
             [org.replikativ.foerster.runtime.lifetime :as lt]
             #?(:clj [org.replikativ.foerster.analysis :as analysis])
             #?(:clj [org.replikativ.foerster.inference.compiled :as compiled])
+            #?(:clj [org.replikativ.foerster.inference.compiled-tempering :as numeric])
             [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :as effects]))
@@ -135,6 +136,12 @@
   (check-options! opts (conj (into particle-options smc-options) :batch))
   (particles model-task num-particles opts))
 
+#?(:clj
+   (defn- applied-model [model]
+     (or (analysis/applied model)
+         (throw (ex-info ":compiled? needs a model made by foerster.analysis/model"
+                         {:type ::not-an-analysis-model})))))
+
 (defn tempered-infer-op
   "Tempered SMC (`foerster.inference.tempering`): `num-particles` complete runs of
   `model-task`, moved from the prior to the posterior through the targets
@@ -149,13 +156,31 @@
   particle in a fork of one frozen fork of the caller's world, without
   incremental reuse).
 
+  On the JVM, :compiled? true requests numeric particles for static models
+  with real-line latents. Choose :proposal :independent (default) or
+  :random-walk. Use the trace backend for :kernel or :world-policy :fork.
+
   Returns a CPS operation resolving the EmpiricalMeasure; `:temperatures` holds the
   schedule."
   [model-task num-particles & [opts]]
   (refuse-authority! opts "Tempered SMC")
-  (check-options! opts #{:ess-target :moves :kernel :scale :waste-free :max-steps :executor :seed :world-policy :world-opts})
-  (with-frozen-caller opts
-    #(on-savepoints (tempering/tempered model-task num-particles (canonical/run-options %)))))
+  (let [common #{:ess-target :moves :scale :waste-free :max-steps :executor :seed :world-policy}
+        options (dissoc opts :compiled?)]
+    (if (:compiled? opts)
+      #?(:clj
+         (do
+           (check-options! options (conj common :proposal))
+           (when-not (= :fresh (:world-policy options :fresh))
+             (throw (ex-info "Compiled tempering runs without worlds" {:type ::invalid-world-policy})))
+           (let [[model args] (applied-model model-task)]
+             (with-frozen-caller options
+               #(on-savepoints (numeric/tempered (apply compiled/compile-pointwise model args)
+                                                 num-particles (dissoc % :world-policy))))))
+         :cljs (throw (ex-info ":compiled? runs on the JVM" {:type ::compiled-on-cljs})))
+      (do
+        (check-options! options (conj common :kernel :world-opts))
+        (with-frozen-caller options
+          #(on-savepoints (tempering/tempered model-task num-particles (canonical/run-options %))))))))
 
 (defn parallel-tempering-infer-op
   "Non-reversible parallel tempering (`foerster.inference.parallel-tempering`) of a
@@ -244,7 +269,7 @@
   (let [particles #{:particles}
         sweeps #{:particles :iterations}
         chains #{:iterations :chains :burn}]
-    {:enumerate #{} :importance particles :smc particles :tempered particles
+    {:enumerate #{} :importance particles :smc particles :tempered (conj particles :kernel)
      :parallel-tempering #{:chains}
      :pimh sweeps :pgibbs sweeps :pgas sweeps :ipmcmc sweeps :bbvi sweeps
      :mh chains :rmh (conj chains :step-size) :nuts (conj chains :step-size)
@@ -290,9 +315,7 @@
                                       "pass it to the model as data. Refused: " (vec misplaced))
                                  {:type ::invalid-world-policy :options (vec misplaced)
                                   :world-policy (:world-policy opts) :supported #{:fresh}}))))
-           [m args] (or (analysis/applied model)
-                        (throw (ex-info ":compiled? needs a model made by foerster.analysis/model"
-                                        {:type ::not-an-analysis-model})))]
+           [m args] (applied-model model)]
        (with-frozen-caller (dissoc opts :world-policy)
          (fn [o]
            (on-savepoints (compiled/rmh (apply (if (:pointwise? opts) compiled/compile-pointwise compiled/compile-model) m args)
@@ -357,7 +380,7 @@
       :enumerate (enumeration model rest-opts)
       :importance (importance-sampling-op model particles rest-opts)
       :smc (smc-infer-op model particles rest-opts)
-      :tempered (tempered-infer-op model particles rest-opts)
+      :tempered (tempered-infer-op model particles (cond-> rest-opts kernel (assoc :kernel kernel)))
       :parallel-tempering (parallel-tempering-infer-op model (or chains 10) rest-opts)
       :pimh (pimh-infer-op model particles iterations rest-opts)
       :pgibbs (pgibbs-infer-op model particles iterations rest-opts)
