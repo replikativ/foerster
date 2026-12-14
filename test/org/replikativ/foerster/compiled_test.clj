@@ -213,3 +213,27 @@
                          (when (pos? x) (observe (dist/normal x 1.0) 1.0 :id :y))
                          x))]
     (is (thrown? clojure.lang.ExceptionInfo (c/compile-pointwise model)))))
+
+(deftest factors-score-the-entire-expression
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (factor (dist/lgamma (+ 1.0 x)) :id :weight)
+                         x))
+        x (double-array [2.0])
+        likelihood (dist/lgamma 3.0)
+        {:keys [score! size]} (c/compile-pointwise model)
+        scores (vec (score! x (double-array size)))]
+    (is (= likelihood (scores 1) (scores 3)))
+    (is (= (+ (dist/logpdf (dist/normal 0.0 1.0) 2.0) likelihood)
+           ((:log-density (c/compile-density model)) x)))))
+
+(deftest opaque-factors-are-refused
+  (let [model (a/model [score]
+                       (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                         (factor (score x) :id :weight)
+                         x))]
+    (doseq [compile-model [c/compile-density c/compile-pointwise]]
+      (is (= :unknown-factor
+             (try (compile-model model inc)
+                  (catch clojure.lang.ExceptionInfo e
+                    (-> e ex-data :refusals first :reason))))))))

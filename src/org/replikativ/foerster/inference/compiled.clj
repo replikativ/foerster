@@ -42,8 +42,8 @@
   (some symbol? (tree-seq coll? seq a)))
 
 (defn- dist-expr
-  "The expression of site `s`'s distribution: its constructor applied to its
-  arguments' expressions, or the expression it was given."
+  "Reconstruct a site's distribution or factor expression. Analysis records
+  a direct call into dist as a constructor and arguments even for a factor."
   [s]
   (let [{:keys [ctor args]} (:dist s)]
     (if ctor
@@ -64,7 +64,8 @@
           reason [(when (symbolic-address? (:address s)) :symbolic-address)
                   (when (seq (:control s)) :value-dependent-structure)
                   (when (seq (:path s)) :unknown-test)
-                  (when (and (not= :factor (:kind s)) (nil? (dist-expr s))) :unknown-distribution)
+                  (when (nil? (dist-expr s))
+                    (if (= :factor (:kind s)) :unknown-factor :unknown-distribution))
                   (when (and (= :observed (:kind s)) (not (contains? (:observed s) :value))) :unknown-observation)
                   (when (and (= :latent (:kind s))
                              (not (#{:real :interval :positive :unit-interval}
@@ -120,7 +121,7 @@
           scorers (into {} (keep (fn [[n s]] (when-let [score (prepare-site s)] [n score]))) sites)
           term (fn [[n s]]
                  (case (:kind s)
-                   :factor (code (:expr (first (get-in s [:dist :args]))) index x)
+                   :factor (code (dist-expr s) index x)
                    :latent `(dist/logpdf ~(code (dist-expr s) index x) (aget ~x ~(index n)))
                    :observed (let [law (code (dist-expr s) index x)]
                                (if (contains? scorers n)
