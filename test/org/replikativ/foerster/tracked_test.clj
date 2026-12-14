@@ -560,6 +560,10 @@
         (is (not (cheap? (move t a (itrace/policy {:keep? true
                                                    :draw (fn [sp old] (when (#{[:z 0] [:z 1]} (:savepoint/address sp))
                                                                         {:value (not (:value old)) :symmetric? true}))}))))))
+      (testing "a wrapper can require the whole replay even if it copies policy metadata"
+        (let [policy (itrace/policy {:keep? true})
+              wrapper (with-meta (fn [sp old] (policy sp old)) (meta policy))]
+          (is (not (cheap? (move t a wrapper))))))
       (testing "a targeted :draw is cheap"
         (is (cheap? (move t a (itrace/policy {:keep? true
                                               :draw (itrace/targeted #{a} (fn [_ old] {:value (not (:value old))

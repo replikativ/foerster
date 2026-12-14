@@ -12,7 +12,6 @@ jobs:
           name: Test the experimental JVM compiler
           command: >-
             clojure -M:test:effect-compiler -d experiments
-            -n org.replikativ.foerster.choice-compiler-test
             -n org.replikativ.foerster.terminal-compiler-test
 
 workflows:

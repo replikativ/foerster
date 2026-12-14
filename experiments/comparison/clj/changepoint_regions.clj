@@ -4,7 +4,6 @@
   clojure -M:effect-compiler:changepoint-bench -i experiments/comparison/clj/changepoint_regions.clj -e '(comparison.changepoint-regions/-main \"target/changepoint-regions.edn\")'"
   (:require [clojure.data.json :as json]
             [org.replikativ.foerster.analysis :as analysis]
-            [org.replikativ.foerster.choice-compiler :as sites]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.moves.involutive :as involutive]
@@ -19,7 +18,6 @@
            [java.lang.management ManagementFactory]
            [java.util.concurrent.atomic LongAdder]))
 
-(sites/install!)
 (load-file "experiments/comparison/clj/changepoint.clj")
 
 (def model-source

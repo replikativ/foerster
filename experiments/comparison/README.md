@@ -127,11 +127,22 @@ sweep and a longer run at eight observations.
 
 ### Certified replay
 
-The JVM experiment is available in this checkout with `:effect-compiler`.
-Call `org.replikativ.foerster.terminal-compiler/install!` before compiling an
-`analysis/model`. Involutive and random-walk MH can use detached replay, and
-single-site MH can use prepared observations during world replay. The
-compiler checks the model's terminal region and its runtime inputs. Mixed
+Foerster registers choice preparation with Spindel when the JVM loads the
+effects. Ordinary task bodies with literal option keys get precomputed
+argument offsets. The handler still receives all arguments in source order.
+On eligible MH replay, an ordinary double-valued Normal
+observation with only an optional ID can be scored and recorded in the
+current world turn. Spindel must admit the turn and the active policy must
+allow it. A wrapped policy, frontier, custom anchor, intervention, unsupported law or
+replaced scorer keeps ordinary publication. The next observation is assessed
+independently, even after an await. Unhandled and tracked sites retain their
+own semantics. This requires no installation or model annotation.
+
+Detached replay remains a separate JVM experiment available with
+`:effect-compiler`. Call `org.replikativ.foerster.terminal-compiler/install!`
+before compiling an `analysis/model`. Involutive and random-walk MH can
+use detached replay. The compiler checks the terminal region and its
+runtime inputs. Mixed
 models can keep an async prefix in the world and replay an eligible suffix
 locally. Unsupported calls and data use ordinary world replay.
 The detached region also requires an isolated task turn. With
