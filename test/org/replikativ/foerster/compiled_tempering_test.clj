@@ -121,3 +121,29 @@
      #(deliver error :unexpected) #(deliver error %))
     (is (lt/stopping? (deref error 2000 nil)))
     (is (= 4 @calls))))
+
+(def bounded-location
+  (a/model [] (sample (d/beta 2.0 2.0) :id :x)))
+
+(deftest proposal-semantics-determine-which-capabilities-are-required
+  (let [app (a/application location 2.0)
+        opts {:method :tempered :particles 128 :seed [11 7] :moves 2}
+        explain #(infer/explain-inference app (merge opts %))
+        run (fn [more] (b/run-infer 3 #(infer/infer app (merge opts more))))]
+    (is (= :trace (:backend (explain {}))))
+    (is (= (run {}) (run {:execution :trace})))
+    (doseq [proposal [:independent :random-walk]]
+      (let [request {:proposal proposal}
+            decision (explain request)]
+        (is (= :compiled (:backend decision)))
+        (is (= #{:draw :result :score! :real-line} (:requires decision)))
+        (is (every? (:provides decision) (:requires decision)))
+        (is (= (run request) (run (assoc request :compiled? true))))))
+    (doseq [more [{:kernel (k/single-site-mh-kernel 1)} {:world-policy :fork} {:execution :trace}]]
+      (is (= :unsupported (:backend (explain (assoc more :proposal :independent)))))
+      (is (thrown? clojure.lang.ExceptionInfo (run (assoc more :proposal :independent)))))
+    (let [bounded (a/application bounded-location)
+          decision (infer/explain-inference bounded (assoc opts :proposal :independent))]
+      (is (= :compiled (:backend (infer/explain-inference bounded {:method :rmh}))))
+      (is (= :unsupported (:backend decision)))
+      (is (= #{:real-line} (get-in decision [:reasons 0 :missing]))))))

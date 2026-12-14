@@ -868,5 +868,81 @@ Use `:execution :trace` for full world traces or `:execution :compiled`
 to request the existing trusted compiler explicitly (legacy `:compiled?`).
 A forced backend in an explanation is a request, validated when run.
 Seeds reproduce draws within a backend. The two backends use different
-random streams and retain different trace details. Tempering still requires
-explicit selection because the numeric backend changes the proposal.
+random streams and retain different trace details. Numeric tempering requires a
+population proposal or explicit compilation.
+
+### Model capabilities and mixed execution
+
+The JVM planner checks what an algorithm needs before emitting code.
+`infer/explain-inference` accepts `:method :rmh` or `:method :tempered`.
+An inspected numeric candidate reports `:provides`, `:requires`, the
+dimension and observation count. Missing capabilities appear in
+`:reasons`. The internal plan binds the graph to the application so it
+cannot accidentally specialize one dataset and run another.
+
+| Request | Required numeric capabilities | If unavailable |
+|---|---|---|
+| Automatic RMH | prior draw, result, joint density, deferred diagnostics | Trace RMH |
+| RMH with eager scores | prior draw, result, site scores | Trace RMH |
+| Tempering with a population proposal | prior draw, result, prior and likelihood scores, real-line coordinates | Refuse the requested proposal |
+| Default tempering or a trace kernel | Uses the trace driver | Keep the kernel and world policy |
+
+For example, `(infer/infer fit {:method :tempered :particles 2000 :proposal :independent})`
+selects the population backend for an eligible application. Omit the proposal
+to keep the existing trace sweep. Forcing compilation still uses the trusted
+compiler contract. Selection and code emission happen outside particle and
+proposal loops. There is no process-wide model cache.
+
+#### A conditional inside a simulator
+
+Here `a`, `planning`, `block` and `d` refer to Foerster's `analysis`,
+`inference.planning`, `block` and `dist` namespaces. Define the inner
+model at namespace scope. The first argument stays symbolic. The remaining
+arguments fix the observed data and site layout at compilation.
+
+```clojure
+(def residual
+  (a/model [forecast ys]
+    (let [bias (sample (d/normal 0.0 1.0) :id :bias)]
+      (loop [i 0]
+        (when (< i (count ys))
+          (observe (d/normal (+ (nth forecast i) bias) 1.0)
+                   (nth ys i) :id [:y i])
+          (recur (inc i))))
+      bias)))
+
+(defn simulator-model [ys simulate]
+  (let [b (planning/conditional-block :residual residual ys)]
+    (fn []
+      (task
+        (let [branch (sample (d/flip 0.5) :id :branch)
+              forecast (simulate branch)
+              [bias] (sample (block/block-dist b forecast) :id :residual)]
+          [branch bias])))))
+```
+
+Use ordinary RMH on the returned factory. The outer program keeps Spindel
+savepoints. The block uses the current forecast for local proposals and
+the trace driver writes accepted coordinates back. Changing the branch
+recomputes the forecast with the same compiled block. Observation keys for
+diagnostics are nested under the block site, e.g. `[:residual [:y 0]]`.
+
+This boundary is explicit. Grouping sites changes the transition schedule.
+Use immutable numerical inputs of the expected shape. The first parameter
+can affect distribution arguments, but it cannot determine the presence,
+address or observed value of a site. Use real-line scalar latents with a
+well-defined density for every proposal. The block returns its latent
+vector in site order. Include **every** factor affected by those coordinates
+in the conditional, exactly once. Write-back checks for outside score
+changes, but does not prove this property. Use ordinary traces if it is
+uncertain. No gradients are synthesized. A gradient-based move requires
+a block providing `:value+grad`.
+
+The runtime GFI owns simulation, assessment, replay and the lifetime of
+trace sessions. The planner does not acquire those resources during
+inspection. Numeric blocks expose functions for a local target. The
+population path continues to own tempering schedules, selection and
+evidence accounting. The graph-based local enumeration plan in
+`analysis.derive` controls a separate SMC proposal. These contracts let
+different implementations share scores without treating trace operations
+or proposal algorithms as interchangeable.

@@ -107,7 +107,7 @@
        ~(total 1 #{:observed :factor})
        ~out)))
 
-(defn- score-form [x sites terms dimension pointwise?]
+(defn- score-form [x sites terms dimension pointwise? runtime]
   ;; Split unrolled plates into methods to leave room under the JVM's 64 KiB
   ;; bytecode limit. Carry the running sum across boundaries, never a sum of
   ;; partial sums. A single large expression can still exceed the limit.
@@ -120,10 +120,10 @@
                  `(+ ~acc ~@(map terms indices))))
         chunks (partition-all 128 (range (count terms)))
         names (mapv (fn [_] (gensym "part")) chunks)
-        bindings (vec (mapcat (fn [name indices] [name `(fn [~x ~acc] ~(step indices))])
+        bindings (vec (mapcat (fn [name indices] [name `(fn [~x ~acc ~@runtime] ~(step indices))])
                               names chunks))
         body (if pointwise?
-               `(fn [~x ~out]
+               `(fn [~x ~out ~@runtime]
                   (when (or (identical? ~x ~out)
                             (not= (alength ~x) ~dimension)
                             (not= (alength ~out) ~(+ 2 (count sites))))
@@ -131,13 +131,36 @@
                                     {:dimension ~dimension :size ~(+ 2 (count sites))})))
                   (aset ~out 0 0.0)
                   (aset ~out 1 0.0)
-                  ~@(map (fn [name] `(~name ~x ~out)) names)
+                  ~@(map (fn [name] `(~name ~x ~out ~@runtime)) names)
                   ~out)
-               `(fn [~x] ~(reduce (fn [sum name] `(~name ~x ~sum)) 0.0 names)))]
+               `(fn [~x ~@runtime] ~(reduce (fn [sum name] `(~name ~x ~sum ~@runtime)) 0.0 names)))]
     `(let ~bindings ~body)))
 
-(defn ^:no-doc automatic-graph [model args]
-  (analysis/automatic-instance model args ->LatentRead))
+(defn ^:no-doc automatic-graph
+  ([model args] (automatic-graph model args 0))
+  ([model args runtime-count]
+   (analysis/automatic-instance model args ->LatentRead runtime-count)))
+
+(defn ^:no-doc real-line? [sites]
+  (every? #(= :real (analysis/support (get-in % [:dist :ctor] (:ctor %))))
+          (filter #(= :latent (:kind %)) sites)))
+
+(defn ^:no-doc describe
+  "Capabilities available after static eligibility checks. Materialize
+  only the scoring functions requested by the algorithm."
+  [g]
+  (let [sites (vals (:sites g))
+        dimension (count (filter #(= :latent (:kind %)) sites))]
+    (if (zero? dimension)
+      {:reasons [{:reason :no-latents}]}
+      {:dimension dimension
+       :observations (count (filter #(= :observed (:kind %)) sites))
+       :provides (cond-> #{:draw :result :log-density :score! :diagnostics}
+                   (real-line? sites) (conj :real-line))})))
+
+(defn- score-row [observations ^doubles out]
+  (reduce-kv (fn [row j address] (assoc row address (aget out (+ 2 j))))
+             {} observations))
 
 (defn- observation-reader [addresses observations score!]
   ;; Allocate scratch per request. The posterior retains the scorer and
@@ -149,8 +172,7 @@
               (dotimes [j (count addresses)]
                 (aset x j (double (m/site-value particle (addresses j)))))
               (score! x out)
-              (reduce-kv (fn [row j address] (assoc row address (aget out (+ 2 j))))
-                         {} observations))
+              (score-row observations out))
             particles))))
 
 (defn ^:no-doc compile-graph [model args mode g]
@@ -158,7 +180,7 @@
     (when (seq why)
       (throw (ex-info "The model's structure is not static given its data"
                       {:type ::not-static :refusals why})))
-    (let [sites (sort-by key (:sites g))
+    (let [sites (vec (sort-by key (:sites g)))
           latents (vec (keep (fn [[n s]] (when (= :latent (:kind s)) n)) sites))
           addresses (mapv #(:address ((:sites g) %)) latents)
           index (zipmap latents (range))
@@ -178,16 +200,17 @@
           ns (the-ns (:ns (::analysis/source (meta model))))
           {:keys [params]} (::analysis/source (meta model))
           inputs (gensym "inputs")
-          bind (vec (mapcat (fn [p i] [p `(nth ~inputs ~i)]) params (range)))
+          runtime (when (= mode :conditional) (take 1 params))
+          bind (vec (mapcat (fn [p i] [p `(nth ~inputs ~i)]) (drop (count runtime) params) (range)))
           terms (mapv term (range) sites)
           scorer (fn [sites terms pointwise?]
-                   (let [score (score-form x (vec sites) terms (count latents) pointwise?)]
+                   (let [score (score-form x (vec sites) terms (count latents) pointwise? runtime)]
                      `(fn [~inputs ~prepared] (let ~bind ~score))))
-          observed (when (= mode :deferred)
-                     (keep-indexed (fn [i [_ s]] (when (= :observed (:kind s)) i)) sites))
+          slots (fn [kind] (keep-indexed (fn [i [_ s]] (when (= kind (:kind s)) i)) sites))
+          observed (when (#{:deferred :conditional} mode) (slots :observed))
           draw `(fn [~inputs]
                   (let ~bind
-                    (fn []
+                    (fn [~@runtime]
                       (let [~x (double-array ~(count latents))]
                         ~@(for [n latents]
                             `(aset ~x ~(index n) (double (dist/draw ~(code (dist-expr ((:sites g) n)) index x)))))
@@ -200,11 +223,21 @@
       (cond-> {:addresses addresses}
         (seq observed)
         (assoc :pointwise
-               (let [rows (mapv (vec sites) observed)
+               (let [rows (mapv sites observed)
+                     names (mapv (comp :address val) rows)
                      ;; Terms keep their slots in the same prepared table.
                      score! (compile (scorer rows (mapv terms observed) true) scorers)]
-                 {:score (observation-reader addresses (mapv (comp :address val) rows) score!)
-                  :observed (into {} (map (fn [[_ s]] [(:address s) (get-in s [:observed :value])])) rows)}))
+                 (if (= mode :conditional)
+                   (fn [theta input]
+                     (let [out (double-array (+ 2 (count names)))]
+                       (score! theta out input)
+                       (score-row names out)))
+                   {:score (observation-reader addresses names score!)
+                    :observed (into {} (map (fn [[_ s]] [(:address s) (get-in s [:observed :value])])) rows)})))
+        (= mode :conditional)
+        (assoc :sample (compile draw)
+               :sample-log-density (let [indices (slots :latent)]
+                                     (compile (scorer (mapv sites indices) (mapv terms indices) false) scorers)))
         (= mode :pointwise)
         (assoc :score! (compile (scorer sites terms true) scorers)
                :size (+ 2 (count sites))
@@ -212,7 +245,7 @@
                               (assoc (select-keys s [:address :kind :observed])
                                      :ctor (get-in s [:dist :ctor]))) sites))
         (not= mode :pointwise) (assoc :log-density (compile (scorer sites terms false) scorers))
-        (not= mode :density) (assoc :draw (compile draw) :result (compile result))))))
+        (not (#{:density :conditional} mode)) (assoc :draw (compile draw) :result (compile result))))))
 
 (defn- compile-instance [model args mode]
   (compile-graph model args mode (analysis/instance-with-site-ref model args ->LatentRead)))

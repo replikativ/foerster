@@ -228,3 +228,38 @@ available and measures cumulative allocation, not retained memory.
 Each low-level plan is compiled once per model. Its timing is repeated on every row
 that uses it. Both SMC proposals reuse the pointwise RMH plan. Compilation
 excludes JVM startup and can include first-use costs.
+
+## Planning and conditional execution
+
+Run from the repository root. For the paired source comparison set
+`BASE` to the commit before shared capability planning (the tree of #146).
+The same benchmark script runs on both classpaths.
+
+```sh
+mkdir -p target/planning/base
+git archive "$BASE" src | tar -x -C target/planning/base
+for mode in base auto auto base; do
+  root=src
+  if [ "$mode" = base ]; then root=target/planning/base/src; fi
+  clojure -J-XX:ActiveProcessorCount=3 -J-Xmx2g \
+    -Sdeps "{:paths [\"$root\" \"test\"]}" -M -i experiments/comparison/clj/planning.clj \
+    -e "(try (comparison.planning/-main \"$mode\") (finally (shutdown-agents)))"
+done
+clojure -J-XX:ActiveProcessorCount=3 -J-Xmx2g -Sdeps '{:paths ["src" "test"]}' \
+  -M -i experiments/comparison/clj/conditional.clj \
+  -e '(try (comparison.conditional/-main) (finally (shutdown-agents)))'
+```
+
+The first script reports public inference latency in milliseconds including
+planning and compilation. Both versions run automatic RMH. For tempered
+SMC the baseline forces the independent Gaussian backend and the new code
+selects it from the proposal. Compare fingerprints by method and seed, then
+drop seeds 0–2 per process and compare medians. Fingerprints are a quick
+check. Unit tests compare complete measures for the two proposal families.
+
+The second script times generation of a conditional block separately,
+then alternates compiled and handwritten implementations within the same
+JVM. Each trial runs 250 outer iterations with a binary branch, a forecast,
+and one local bias coordinate. It checks every returned draw, visits to
+both branches and simulator calls. Drop the first pair for timing. This is
+a check of integration cost and replay boundaries, not a convergence study.
