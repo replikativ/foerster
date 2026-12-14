@@ -692,6 +692,25 @@
       (is (= :trace (:backend (infer/explain-inference (a/application model kind) {:method :rmh}))) (str kind))
       (is (thrown? clojure.lang.ExceptionInfo (c/compile-model model kind)) (str kind)))))
 
+(defn- check-explicit-refusal [model reason]
+  (doseq [compile-fn [c/compile-model c/compile-density c/compile-pointwise]]
+    (let [error (try (compile-fn model) nil (catch clojure.lang.ExceptionInfo e e))]
+      (is (= ::c/not-static (:type (ex-data error))))
+      (is (= [{:reason reason}] (:refusals (ex-data error)))))))
+
+(deftest explicit-compilers-translate-analysis-refusals
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0 1) :id :x)]
+                         (nth [1] (int x))
+                         x))]
+    (check-explicit-refusal model :discarded-expression)
+    (is (= :discarded-expression (-> (infer/explain-inference (a/application model) {:method :rmh})
+                                     :reasons first :reason))))
+  (let [error (ex-info "Unrelated analysis failure" {:type ::unexpected})]
+    (with-redefs [a/instance-with-site-ref (fn [& _] (throw error))]
+      (is (identical? error (try (c/compile-model logistic)
+                                 (catch clojure.lang.ExceptionInfo e e)))))))
+
 (deftest eager-evaluation-must-survive-on-every-path
   (let [model (a/model [kind]
                        (let [x (sample (dist/normal 0 1) :id :x)]
