@@ -491,3 +491,27 @@
         ((c/rmh (compile-model model) {:iterations 1})
          #(deliver error :unexpected) #(deliver error %))
         (is (= ::c/no-latents (:type (ex-data (deref error 2000 nil)))))))))
+
+(deftest applications-are-inspectable-without-running-a-factory
+  (let [ys [1.0 2.0]
+        app (a/application normal-mean ys)
+        calls (atom 0)
+        opaque (with-meta #(do (swap! calls inc) (normal-mean ys)) (meta normal-mean))]
+    (is (= [normal-mean [ys]] (a/application-parts app)))
+    (is (nil? (a/application-parts opaque)))
+    (is (thrown? clojure.lang.ExceptionInfo (a/application opaque ys)))
+    (is (thrown? clojure.lang.ExceptionInfo (a/application normal-mean)))
+    (is (zero? @calls))
+    (doseq [compiled? [false true]]
+      (with-redefs [a/applied (fn [_] (throw (ex-info "Unexpected probe" {})))]
+        (let [p (b/run-infer 3 #(infer/infer app {:method :rmh :compiled? compiled?
+                                                  :iterations 8 :chains 2 :seed [1 2]}))]
+          (is (= [8 8] (:chain-lengths p))))))))
+
+(deftest variadic-applications-are-trace-only
+  (let [model (a/model [x & xs] (sample (dist/normal x 1.0) :id :z) (count xs))
+        app (a/application model 1.0 2.0 3.0)]
+    (is (thrown? clojure.lang.ExceptionInfo (a/application model)))
+    (is (thrown? clojure.lang.ExceptionInfo (c/compile-model model 1.0 2.0 3.0)))
+    (is (= 2 (m/get-value (first (m/get-contexts
+                                  (b/run-infer 7 #(infer/infer app {:method :rmh :iterations 2 :chains 1})))))))))

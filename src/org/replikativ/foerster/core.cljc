@@ -138,7 +138,8 @@
 
 #?(:clj
    (defn- applied-model [model]
-     (or (analysis/applied model)
+     (or (analysis/application-parts model)
+         (analysis/applied model)
          (throw (ex-info ":compiled? needs a model made by foerster.analysis/model"
                          {:type ::not-an-analysis-model})))))
 
@@ -391,7 +392,7 @@
       :rmh (if (:compiled? rest-opts)
              (compiled-rmh model iterations burn step-size chains (dissoc rest-opts :compiled?))
              (kernel-infer-op model (k/random-walk-mh-kernel iterations (merge chain-output (when step-size {:step-size step-size})))
-                              (or chains 4) rest-opts))
+                              (or chains 4) (dissoc rest-opts :compiled?)))
       :nuts (let [nuts-opts [:target-accept :max-depth :metric :inverse-metric :jitter]]
               (kernel-infer-op model (k/within-gibbs
                                       (k/nuts-kernel iterations (cond-> (merge chain-output (select-keys rest-opts nuts-opts))

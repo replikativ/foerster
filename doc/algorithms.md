@@ -813,3 +813,19 @@ divide the particle count and leave at least two parents when moving.
 Each population runs on one executor worker. Supply an explicit seed to
 repeat a run. Use `compiled-tempering/tempered` with a reused
 `compiled/compile-pointwise` plan to amortize compilation.
+
+### Inspectable JVM model applications
+
+`(analysis/application model data)` is a zero-argument task factory. It
+evaluates the arguments once and builds a fresh task per invocation.
+Pass it anywhere inference expects `(fn [] (model data))`. Calling
+`(model data)` directly still constructs a Spindel task.
+
+```clojure
+(def fit (analysis/application regression xs ys))
+(infer/infer fit {:method :rmh :iterations 10000})
+```
+
+`analysis/application-parts` returns the original model and its argument
+vector without running a task. Existing thunks remain supported. Explicit
+compilation of a legacy thunk still invokes it once under a probe.
