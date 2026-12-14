@@ -123,6 +123,38 @@ distribution needs gradients (`foerster.inference.gradient/PDistGradient`): the
 normal, gamma, beta, flip, exponential, Dirichlet, discrete and uniform have
 them.
 
+### Preparing an observation on the JVM
+
+The static compiler in `org.replikativ.foerster.inference.compiled` can
+reuse work for a fixed observation. A distribution may implement
+`dist/PreparedObservation`. Its `-prepare-observation` method receives
+the first actual law and the observed value. Return nil to use ordinary
+scoring, or return a function of a subsequent law of the same class.
+Only the observation is fixed. The scorer must match `dist/logpdf`,
+including normalization and values outside the support.
+
+For example, a Binomial scorer can reuse the log binomial coefficient
+while the number of trials stays fixed. It must read the current success
+probability on every call and fall back to `dist/logpdf` if the number
+of trials changes. A change of law class automatically uses ordinary
+scoring. Preparation and scoring must be pure and thread-safe. Chains
+share a scorer per site and compiled instance, and simultaneous first
+calls may prepare independently. Avoid capturing the first law or model
+state in the scorer.
+
+A custom law can be passed as a model argument. A supplied scalar prior
+also needs `dist/Continuous` for compiled random walks. The analyzer still
+needs a static site graph and expressions it can reconstruct. An opaque
+helper constructing a law can therefore prevent compilation even if the
+law implements this protocol.
+
+`compile-pointwise` uses the same site expressions as `compile-density`.
+Its `:score!` takes a latent double array in `:addresses` order and a
+separate output double array of length `:size`. Entries 0 and 1 contain
+the log prior and log likelihood, including factors in the latter.
+The remaining entries follow `:sites` order. Give each chain private
+output storage and copy any scores you want to retain before reusing it.
+
 ## Reproducibility
 
 Every draw comes from `org.replikativ.foerster.random`: a xoshiro128**

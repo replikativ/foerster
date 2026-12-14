@@ -85,10 +85,7 @@
 
 (defn- prepare-site [{:keys [kind observed]}]
   (when (= kind :observed)
-    (let [value (:value observed)]
-      (when-let [score (dist/prepare-observation value)]
-        (fn [law]
-          (if (choice/standard-scoring?) (score law) (dist/logpdf law value)))))))
+    (choice/prepare-observation (:value observed))))
 
 (defn- pointwise-step [out sites terms indices]
   (let [total (fn [slot kinds]

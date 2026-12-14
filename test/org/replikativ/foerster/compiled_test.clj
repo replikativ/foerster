@@ -7,6 +7,7 @@
             [org.replikativ.foerster.effects :refer [factor observe sample]]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.runtime.gfi :as gfi]
+            [org.replikativ.foerster.runtime.choice :as choice]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.execution :as sched]))
@@ -175,7 +176,7 @@
              (score (double-array [x])))))))
 
 (deftest preparation-preserves-seeded-moves
-  (let [ordinary (with-redefs [dist/prepare-observation (constantly nil)]
+  (let [ordinary (with-redefs [choice/prepare-observation (constantly nil)]
                    (apply c/compile-model logistic data))
         prepared (apply c/compile-model logistic data)
         run (fn [model]
@@ -298,7 +299,7 @@
                (subvec scores 2)))))
     (is (= 1 @calls))
     (is (thrown? clojure.lang.ExceptionInfo (c/compile-model model (dist/flip 0.5) custom ordinary)))
-    (let [score (dist/prepare-observation 7)]
+    (let [score (choice/prepare-observation 7)]
       (doseq [law [custom (->OffsetLaw 2 calls) ordinary (dist/poisson 2.0) custom]]
         (is (= (dist/logpdf law 7) (score law)))))))
 

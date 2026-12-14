@@ -1013,24 +1013,7 @@
          (prepare-trials n k (fn [law n k c] (binomial-log-mass (:p law) n k c))))
        BinomialLogit
        (-prepare-observation [{:keys [n]} k]
-         (prepare-trials n k (fn [law n k c] (binomial-logit-mass (:logit-p law) n k c)))))
-
-     (defn ^:no-doc prepare-observation
-       "A bounded cache for one fixed observation. Publish one immutable
-       scorer on first use. A different law class always scores normally."
-       [value]
-       (let [cache (java.util.concurrent.atomic.AtomicReference.)]
-         (fn [law]
-           (let [score (or (.get cache)
-                           (let [fallback (fn [d] (logpdf d value))
-                                 prepared (when law (-prepare-observation law value))
-                                 cls (class law)
-                                 scorer (if prepared
-                                          (fn [d] (if (identical? cls (class d)) (prepared d) (fallback d)))
-                                          fallback)]
-                             (.compareAndSet cache nil scorer)
-                             scorer))]
-             (score law)))))))
+         (prepare-trials n k (fn [law n k c] (binomial-logit-mass (:logit-p law) n k c)))))))
 
 ;; =============================================================================
 ;; Truncated and censored laws, zero inflation and hurdles
