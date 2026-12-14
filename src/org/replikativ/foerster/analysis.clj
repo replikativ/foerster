@@ -180,6 +180,9 @@
   [st forms how]
   (apply reads (map #(escape! st (walk st %) how) forms)))
 
+(defn- decline! [reason]
+  (throw (ex-info "Model requires trace execution" {:type ::trace-required :reason reason})))
+
 (defn- record-site!
   "Record the site of `(f args…)` and return its value."
   [{:keys [state] :as st} kind form args]
@@ -187,6 +190,12 @@
         [value-form opts] (case kind
                             :observed [(first more) (rest more)]
                             [nil more])
+        _ (when (and (:automatic? st)
+                     (not (and (even? (count opts))
+                               (= (count opts) (* 2 (count (options opts))))
+                               (every? (case kind :choose #{:id :observe} :factor #{} #{:id})
+                                       (take-nth 2 opts)))))
+            (decline! :site-options))
         opts (options opts)
         value-form (if (= kind :choose) (:observe opts) value-form)
         kind (if (= kind :choose) (if (contains? opts :observe) :observed :latent) kind)
@@ -204,6 +213,9 @@
         value (when (= :observed kind) (escape! st (walk st value-form) :observed-value))
         id-form (when-not (= kind :factor) (:id opts))
         id-value (when id-form (walk st id-form))
+        _ (when (and (:automatic? st) (:record? st) (not= kind :factor)
+                     (not (and (:known? id-value) (:value id-value))))
+            (decline! :implicit-or-dynamic-address))
         n (count (:sites @state))
         site {:kind kind
               :address (cond (:known? id-value) (:value id-value)
@@ -346,20 +358,26 @@
     (cond
       (contains? site-fns q) (record-site! st (site-fns q) form args)
 
-      (contains? spin-macros q) (walk st (cons 'do args))
+      (contains? spin-macros q) (if (:automatic? st) (decline! :nested-task) (walk st (cons 'do args)))
 
       (macro? ns locals f)
-      (walk st (binding [*ns* ns] (macroexpand-1 form)))
+      (if (and (:automatic? st) (not ('#{clojure.core/let clojure.core/loop clojure.core/when
+                                         clojure.core/when-not clojure.core/if-not} q)))
+        (decline! :unknown-macro)
+        (walk st (binding [*ns* ns] (macroexpand-1 form))))
 
       (or (contains? pure-fns q) (static-math? f))
       (let [vs (mapv #(walk st %) args)
             exprs (map :expr vs)
             expr (when (every? some? exprs) (cons (or q f) exprs))
             r (if (every? :known? vs) (invoke q f (map :value vs)) ::fail)]
+        (when (and (:automatic? st) (= ::fail r) (every? :known? vs))
+          (decline! :failed-constant))
         (if (= ::fail r)
           (assoc (apply reads vs) :expr expr)
           (known r expr)))
 
+      (:automatic? st) (decline! :unknown-call)
       :else
       (reads (if (symbol? f) (get env f const) (walk st f))
              (walk-args st args {:call f})))))
@@ -374,10 +392,15 @@
   [{:keys [env state] :as st} form]
   (cond
     ;; a name not bound in the model: an input or a global
-    (symbol? form) (get env form {:reads #{} :exact nil :expr form})
+    (symbol? form) (if (and (:automatic? st) (not (contains? env form)))
+                     (decline! :free-variable)
+                     (get env form {:reads #{} :exact nil :expr form}))
 
     (and (seq? form) (seq form))
     (let [[op & args] form]
+      (when (and (:automatic? st) (special-symbol? op)
+                 (not (contains? '#{do let* loop* recur if} op)))
+        (decline! :unsupported-form))
       (case op
         quote (known (second form) form)
         var const
@@ -454,12 +477,12 @@
   bound outside the form, which read no site; `known` {sym value} those
   whose values are given (`specialize`)."
   ([form] (analyze-form form nil))
-  ([form {:keys [ns locals unroll-plates? site-ref] given :known :or {ns *ns*}}]
+  ([form {:keys [ns locals unroll-plates? site-ref automatic?] given :known :or {ns *ns*}}]
    (let [state (atom {:sites {} :loops {} :unknown [] :escapes {}})
          st {:ns (the-ns ns) :locals (into (set locals) (keys given))
              :env (into {} (for [[sym v] given] [sym (known v sym)]))
              :control #{} :path [] :loops [] :state state :record? true
-             :unroll-plates? unroll-plates? :site-ref site-ref}
+             :unroll-plates? unroll-plates? :site-ref site-ref :automatic? automatic?}
          result (walk st form)
          {:keys [sites loops unknown escapes]} @state
          marker? vector?
@@ -568,7 +591,7 @@
                              (vreset! probe# [@self# (vec xs#)])
                              (apply make# xs#)))
                 (cond-> {::graph '~g ::owner self#
-                         ::source {:ns '~(ns-name *ns*) :params '~args :body '~body}}
+                         ::source {:ns '~(ns-name *ns*) :closed? ~(empty? &env) :params '~args :body '~body}}
                   ~(boolean definition) (assoc ::definition '~definition)))]
        (deliver self# f#)
        f#)))
@@ -619,6 +642,19 @@
       (throw (ex-info "specialize needs a model whose parameters are fixed simple symbols"
                       {:type ::destructured-params :params params})))
     (analyze-form (cons 'do body) {:ns ns :known (zipmap params args)})))
+
+(defn ^:no-doc automatic-instance
+  "Specialize only closed applications over inert inputs. Unlike dependency
+  analysis, refuse opaque operations even when their results are discarded."
+  [model args site-ref]
+  (let [{:keys [ns params body closed?]} (::source (meta model))]
+    (when-not closed? (decline! :lexical-environment))
+    (when-not (and (every? simple-symbol? params) (not-any? #{'&} params)
+                   (= (count params) (count (set params))))
+      (decline! :unsupported-parameters))
+    (when-not (every? region/inert? args) (decline! :opaque-input))
+    (analyze-form (cons 'do body) {:ns ns :known (zipmap params args)
+                                   :unroll-plates? true :automatic? true :site-ref site-ref})))
 
 (defn ^:no-doc instance-with-site-ref
   "Allow compilers to distinguish latent reads from ordinary model data.

@@ -515,3 +515,80 @@
     (is (thrown? clojure.lang.ExceptionInfo (c/compile-model model 1.0 2.0 3.0)))
     (is (= 2 (m/get-value (first (m/get-contexts
                                   (b/run-infer 7 #(infer/infer app {:method :rmh :iterations 2 :chains 1})))))))))
+
+(def ^:private planner-calls (atom 0))
+
+(def ^:private effectful
+  (a/model []
+           (swap! planner-calls inc)
+           (sample (dist/normal 0.0 1.0) :id :x)))
+
+(def ^:private initialized
+  (a/model [] (sample (dist/normal 0.0 1.0) :id :x :init 1.0)))
+
+(def ^:private branching
+  (a/model []
+           (if (sample (dist/flip 0.5) :id :z)
+             (sample (dist/normal 0.0 1.0) :id :x)
+             0.0)))
+
+(deftest automatic-rmh-planning
+  (let [app (a/application normal-mean [0.1 0.2])
+        opts {:method :rmh :seed [7 4] :iterations 50 :chains 2}
+        explain #(infer/explain-inference % opts)
+        run (fn [extra] (b/run-infer 3 #(infer/infer app (merge opts extra))))
+        calls (atom 0)]
+    (is (= {:backend :compiled :dimension 1 :observations 2} (explain app)))
+    (is (= :compiled (:backend (explain (apply a/application logistic data)))))
+    (is (= :trace (:backend (infer/explain-inference app (assoc opts :world-policy :fork)))))
+    (is (= :trace (:backend (infer/explain-inference app (assoc opts :execution :trace)))))
+    (is (= :trace (:backend (explain #(swap! calls inc)))))
+    (is (= :trace (:backend (explain (a/application normal-mean (lazy-seq (swap! calls inc) [1.0]))))))
+    (is (zero? @calls))
+    (reset! planner-calls 0)
+    (doseq [model [effectful branching initialized]]
+      (is (= :trace (:backend (explain (a/application model))))))
+    (is (zero? @planner-calls))
+    (is (thrown? clojure.lang.ExceptionInfo (run {:compiled? true :execution :trace})))
+    (is (thrown? clojure.lang.ExceptionInfo (run {:execution :unknown})))
+    (is (thrown? clojure.lang.ExceptionInfo (run {:unknown-option true})))
+    (is (= (mapv m/get-value (m/get-contexts (run {:execution :compiled})))
+           (mapv m/get-value (m/get-contexts (run {})))))
+    (is (= [50 50] (:chain-lengths (run {:execution :trace}))))))
+
+(def ^:private factor-options
+  (a/model []
+           (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+             (factor (- x) :id (swap! planner-calls inc))
+             x)))
+
+(deftest planning-preserves-site-options-and-validates-chain-sizes
+  (let [app (a/application normal-mean [0.0])]
+    (reset! planner-calls 0)
+    (is (= :trace (:backend (infer/explain-inference (a/application factor-options) {:method :rmh}))))
+    (is (zero? @planner-calls))
+    (doseq [backend [:auto :compiled :trace]
+            bad [{:iterations -1} {:chains 0} {:burn 10} {:step-size 0.0}]]
+      (is (thrown? clojure.lang.ExceptionInfo
+                   (infer/infer-op app (merge {:method :rmh :iterations 10 :execution backend} bad)))))))
+
+(def ^:private impossible-initial
+  (a/model []
+           (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+             (observe (dist/flip 0.0) true :id :bad)
+             x)))
+
+(deftest compiled-walks-reject-impossible-initial-states
+  (doseq [mode [:auto :compiled :trace]]
+    (let [error (try (b/run-infer 11 #(infer/infer-op (a/application impossible-initial)
+                                                      {:method :rmh :execution mode :iterations 2 :chains 1}))
+                     (catch clojure.lang.ExceptionInfo e e))]
+      ;; on-savepoints wraps failures from numeric operations.
+      (is (= ::infer/impossible-initial-state
+             (:type (ex-data (if (= ::infer/inference-failed (:type (ex-data error)))
+                               (ex-cause error) error))))))))
+
+(deftest direct-numeric-walks-validate-before-drawing
+  (let [error (promise)]
+    ((c/rmh {} {:iterations -1}) #(deliver error :unexpected) #(deliver error %))
+    (is (= ::infer/invalid-rmh-options (:type (ex-data (deref error 1000 nil)))))))
