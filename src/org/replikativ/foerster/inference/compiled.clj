@@ -175,11 +175,14 @@
               (score-row observations out))
             particles))))
 
+(defn- not-static [why cause]
+  (ex-info "The model's structure is not static given its data"
+           {:type ::not-static :refusals why} cause))
+
 (defn ^:no-doc compile-graph [model args mode g]
   (let [why (refusals g)]
     (when (seq why)
-      (throw (ex-info "The model's structure is not static given its data"
-                      {:type ::not-static :refusals why})))
+      (throw (not-static why nil)))
     (let [sites (vec (sort-by key (:sites g)))
           latents (vec (keep (fn [[n s]] (when (= :latent (:kind s)) n)) sites))
           addresses (mapv #(:address ((:sites g) %)) latents)
@@ -248,7 +251,14 @@
         (not (#{:density :conditional} mode)) (assoc :draw (compile draw) :result (compile result))))))
 
 (defn- compile-instance [model args mode]
-  (compile-graph model args mode (analysis/instance-with-site-ref model args ->LatentRead)))
+  (let [graph (try
+                (analysis/instance-with-site-ref model args ->LatentRead)
+                (catch clojure.lang.ExceptionInfo e
+                  (let [{:keys [type reason]} (ex-data e)]
+                    (if (= ::analysis/trace-required type)
+                      (throw (not-static [{:reason reason}] e))
+                      (throw e)))))]
+    (compile-graph model args mode graph)))
 
 (defn compile-pointwise
   "Compile the same static instance as compile-model with :score! in place

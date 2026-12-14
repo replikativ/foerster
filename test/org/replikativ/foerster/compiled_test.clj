@@ -626,3 +626,104 @@
     (is (every? empty? (diag/pointwise-log-likelihood (update p :particles pop))))
     (let [requests (repeatedly 3 #(future (diag/pointwise-log-likelihood p)))]
       (is (every? #(= expected (deref % 10000 nil)) (doall requests))))))
+
+(deftest indexed-plates-project-a-known-slot
+  (let [model (a/model [groups ids]
+                       (let [xs (loop [i 0 acc []]
+                                  (if (< i groups)
+                                    (recur (inc i) (conj acc (sample (dist/normal 0.0 1.0) :id [:x i])))
+                                    acc))]
+                         (loop [j 0]
+                           (when (< j (count ids))
+                             (observe (dist/normal (nth xs (nth ids j)) 0.5) 0.2 :id [:y j])
+                             (recur (inc j))))
+                         (nth xs 3)))
+        ids (vec (take 257 (cycle [31 0 13 7])))
+        graph (c/automatic-graph model [32 ids])
+        {:keys [score! size result]} (c/compile-graph model [32 ids] :pointwise graph)
+        joint (:log-density (c/compile-graph model [32 ids] :deferred graph))
+        x (double-array (map #(/ % 10.0) (range 32)))
+        terms (concat (map #(dist/logpdf (dist/normal 0.0 1.0) %) x)
+                      (map #(dist/logpdf (dist/normal (aget x %) 0.5) 0.2) ids))]
+    (is (= (mapv hash-set ids) (mapv #(get-in graph [:sites (+ 32 %) :reads]) (range (count ids)))))
+    (is (= (aget x 3) (result x)))
+    (is (= (reduce + 0.0 terms) (joint x)))
+    (is (= terms (drop 2 (score! x (double-array size)))))))
+
+(deftest vector-projection-preserves-strict-evaluation
+  (let [strict (a/model []
+                        (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                          (nth [x (nth [1.0] (int x))] 0)))
+        lookup (a/model [i]
+                        (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                          (nth (conj (vector x) 2.0) i)))
+        x (double-array [3.0])]
+    (is (thrown? IndexOutOfBoundsException ((:result (c/compile-model strict)) x)))
+    (is (thrown? IndexOutOfBoundsException ((:result (c/compile-model lookup 2)) x)))
+    (is (= 3.0 ((:result (c/compile-model lookup 0)) x)))
+    (is (= 2.0 ((:result (c/compile-model lookup 1)) x)))))
+
+(deftest projection-preserves-literal-checks-and-false-values
+  (let [collisions (a/model [as-map]
+                            (let [x (sample (dist/normal 0 1) :id :x)]
+                              (if as-map {x :a (nth [x] 0) :b} #{x (nth [x] 0)})))]
+    (doseq [as-map [true false]]
+      (is (= :trace (:backend (infer/explain-inference (a/application collisions as-map) {:method :rmh}))))
+      (is (thrown? clojure.lang.ExceptionInfo (c/compile-model collisions as-map)))))
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0 1) :id :x)
+                             flag (nth (vector x false) 1)]
+                         [x flag (if (pos? x) flag true) {:flag flag}]))
+        result (:result (c/compile-model model))]
+    (is (= [3.0 false false {:flag false}] (result (double-array [3.0]))))
+    (is (= [-3.0 false true {:flag false}] (result (double-array [-3.0]))))))
+
+(deftest projection-does-not-hide-strict-evaluation
+  (let [model (a/model [kind]
+                       (let [x (sample (dist/normal 0 1) :id :x)]
+                         (if (= kind :map)
+                           {nil :n false :a (nth [x false] 1) :b}
+                           (if (= kind :set)
+                             #{nil false (nth [x false] 1)}
+                             (if (= kind :do)
+                               (nth [x (do (nth [1] (int x)) false)] 0)
+                               (nth [x (let [_ (nth [1] (int x))] false)] 0))))))]
+    (doseq [kind [:map :set :do :let]]
+      (is (= :trace (:backend (infer/explain-inference (a/application model kind) {:method :rmh}))) (str kind))
+      (is (thrown? clojure.lang.ExceptionInfo (c/compile-model model kind)) (str kind)))))
+
+(defn- check-explicit-refusal [model reason]
+  (doseq [compile-fn [c/compile-model c/compile-density c/compile-pointwise]]
+    (let [error (try (compile-fn model) nil (catch clojure.lang.ExceptionInfo e e))]
+      (is (= ::c/not-static (:type (ex-data error))))
+      (is (= [{:reason reason}] (:refusals (ex-data error)))))))
+
+(deftest explicit-compilers-translate-analysis-refusals
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0 1) :id :x)]
+                         (nth [1] (int x))
+                         x))]
+    (check-explicit-refusal model :discarded-expression)
+    (is (= :discarded-expression (-> (infer/explain-inference (a/application model) {:method :rmh})
+                                     :reasons first :reason))))
+  (let [error (ex-info "Unrelated analysis failure" {:type ::unexpected})]
+    (with-redefs [a/instance-with-site-ref (fn [& _] (throw error))]
+      (is (identical? error (try (c/compile-model logistic)
+                                 (catch clojure.lang.ExceptionInfo e e)))))))
+
+(deftest eager-evaluation-must-survive-on-every-path
+  (let [model (a/model [kind]
+                       (let [x (sample (dist/normal 0 1) :id :x)]
+                         (if (= kind :branch)
+                           (let [v (nth [1] (int x))] (if (neg? x) v false))
+                           (if (= kind :vector)
+                             (nth [x (do [(nth [1] (int x))] nil)] 0)
+                             (if (= kind :missing)
+                               (nth [x (do (nth [1 nil] (int x)) nil)] 0)
+                               (if (= kind :keys)
+                                 (nth [x (do {nil :a (identity x) :b x :c} nil)] 0)
+                                 (loop [i (nth [x 0] 1) v 0]
+                                   (if (zero? i) (recur 1 (nth [1] (int x))) x))))))))]
+    (doseq [kind [:branch :vector :missing :keys :recur]]
+      (is (= :trace (:backend (infer/explain-inference (a/application model kind) {:method :rmh}))) (str kind))
+      (is (thrown? clojure.lang.ExceptionInfo (c/compile-model model kind)) (str kind)))))

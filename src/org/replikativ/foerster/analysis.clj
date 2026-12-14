@@ -100,7 +100,10 @@
 ;; latent site n is {:site n}; operators are qualified symbols.
 (def ^:private const {:reads #{} :exact nil :expr nil})
 
-(defn- reads [& vs] {:reads (reduce set/union #{} (map :reads vs)) :exact nil :expr nil})
+(defn- reads [& vs]
+  (let [required (keep ::required vs)]
+    (cond-> {:reads (reduce set/union #{} (map :reads vs)) :exact nil :expr nil}
+      (seq required) (assoc ::required (reduce set/union required)))))
 
 (def pure-fns
   "Functions whose result is their expression of their arguments: a value
@@ -352,6 +355,54 @@
 
       :else (first (body-pass vals false {:id nil})))))
 
+(defn- vector-slots
+  "Keep a projection only when every element is already a scalar constant
+  or a direct site read. Dropping an arbitrary pure expression could suppress
+  an exception. Never infer slots from a user-supplied collection."
+  [value st prefix elements]
+  (if (and (:site-ref st)
+           (every? #(or (some? (:exact %)) (and (:known? %) (scalar? (:value %)))) elements))
+    (assoc value ::slots (into prefix elements))
+    value))
+
+(defn- specialize-call [st q vs result]
+  (let [[v i] vs
+        slots (::slots v)]
+    (cond
+      (= q 'clojure.core/vector) (vector-slots result st [] vs)
+      (and slots (= q 'clojure.core/conj) (next vs))
+      (vector-slots result st slots (rest vs))
+
+      (and slots (= q 'clojure.core/nth) (= 2 (count vs))
+           (:known? i) (integer? (:value i)) (<= 0 (:value i)) (< (:value i) (count slots)))
+      (nth slots (:value i))
+
+      :else result)))
+
+(defn- require-evaluation
+  "Record an evaluation at its source, before a binding, do or recur can
+  discard the value. Pure calls can still throw. Folded values, direct site
+  reads and proven vector slots have already discharged that obligation."
+  [{:keys [site-ref record? state]} v]
+  (if (and site-ref record? (not (:known? v)) (nil? (:exact v)) (not (::slots v)))
+    (let [id (Object.)]
+      (swap! state update ::required (fnil conj #{}) id)
+      (update v ::required (fnil conj #{}) id))
+    v))
+
+(defn- branch-reads
+  "Dependencies may come from either arm. An eager evaluation from before
+  the branch must survive in the test or BOTH arms. An evaluation local
+  to one arm only needs to survive within that arm."
+  [before t a b]
+  (let [v (reads t a b)]
+    (if-let [all (::required v)]
+      (assoc v ::required
+             (set/union (set/difference all before)
+                        (or (::required t) #{})
+                        (set/intersection (or (::required a) #{}) (or (::required b) #{}))))
+      v)))
+
 (defn- walk-call [{:keys [ns locals env] :as st} form]
   (let [[f & args] form
         q (resolve-sym ns locals f)]
@@ -373,9 +424,10 @@
             r (if (every? :known? vs) (invoke q f (map :value vs)) ::fail)]
         (when (and (:automatic? st) (= ::fail r) (every? :known? vs))
           (decline! :failed-constant))
-        (if (= ::fail r)
-          (assoc (apply reads vs) :expr expr)
-          (known r expr)))
+        (require-evaluation st
+                            (specialize-call st q vs (if (= ::fail r)
+                                                       (assoc (apply reads vs) :expr expr)
+                                                       (known r expr)))))
 
       (:automatic? st) (decline! :unknown-call)
       :else
@@ -386,6 +438,17 @@
   (some (fn [x] (and (seq? x) (symbol? (first x))
                      (contains? site-fns (resolve-sym ns locals (first x)))))
         (tree-seq coll? seq form)))
+
+(defn- check-literal-keys!
+  "Rebuilding a literal must not silently deduplicate its keys after
+  specialization. Leave duplicate checking to the original model."
+  [{:keys [site-ref record? state]} values]
+  (when (and site-ref record? (> (count values) 1))
+    (let [expressions (keep :expr values)
+          constants (map :value (filter :known? values))
+          duplicates? #(and (next %) (not (apply distinct? %)))]
+      (when (or (duplicates? expressions) (duplicates? constants))
+        (swap! state update :unknown conj {:reason :collapsed-literal})))))
 
 (defn walk
   "The value `form` computes, recording the sites it runs into `(:state st)`."
@@ -424,10 +487,12 @@
                ;; a known test: only the branch taken runs
                (walk st (if (:value t) then else))
                (let [st' (-> st (update :control set/union (:reads t)) (assoc :uncertain? true))
+                     before (::required @state #{})
                      a (walk (update st' :path conj [(:expr t) true]) then)
                      b (walk (update st' :path conj [(:expr t) false]) else)]
-                 (assoc (reads t a b)
-                        :expr (when (and (:expr t) (:expr a) (or (nil? else) (:expr b)))
+                 (assoc (branch-reads before t a b)
+                        :expr (when (and (some? (:expr t)) (some? (:expr a))
+                                         (or (nil? else) (some? (:expr b))))
                                 (list 'if (:expr t) (:expr a) (:expr b)))))))
         case* (let [[_e _shift _mask default imap] (rest form)
                     t (walk st (second form))
@@ -455,16 +520,24 @@
     ;; a collection holds its elements: where they go is where it goes
     (map? form) (let [ks (mapv #(walk st %) (keys form))
                       vs (mapv #(walk st %) (vals form))]
-                  (cond-> (assoc (apply reads (concat ks vs))
-                                 :expr (when (every? :expr (concat ks vs))
-                                         (zipmap (map :expr ks) (map :expr vs))))
-                    (every? :known? (concat ks vs))
-                    (assoc :known? true :value (zipmap (map :value ks) (map :value vs)))))
+                  (check-literal-keys! st ks)
+                  (require-evaluation
+                   st
+                   (cond-> (assoc (apply reads (concat ks vs))
+                                  :expr (when (every? (comp some? :expr) (concat ks vs))
+                                          (zipmap (map :expr ks) (map :expr vs))))
+                     (every? :known? (concat ks vs))
+                     (assoc :known? true :value (zipmap (map :value ks) (map :value vs))))))
     (coll? form) (let [vs (mapv #(walk st %) form)
-                       rebuild (fn [xs] (cond (vector? form) (vec xs) (set? form) (set xs) :else nil))]
-                   (cond-> (assoc (apply reads vs) :expr (when (every? :expr vs) (rebuild (map :expr vs))))
-                     (and (every? :known? vs) (or (vector? form) (set? form)))
-                     (assoc :known? true :value (rebuild (map :value vs)))))
+                       rebuild (fn [xs] (cond (vector? form) (vec xs) (set? form) (set xs) :else nil))
+                       value (cond-> (assoc (apply reads vs) :expr (when (every? (comp some? :expr) vs)
+                                                                     (rebuild (map :expr vs))))
+                               (and (every? :known? vs) (or (vector? form) (set? form)))
+                               (assoc :known? true :value (rebuild (map :value vs))))]
+                   (cond
+                     (vector? form) (vector-slots value st [] vs)
+                     (set? form) (do (check-literal-keys! st vs) (require-evaluation st value))
+                     :else value))
     :else (known form form)))
 
 ;; -----------------------------------------------------------------------------
@@ -489,6 +562,12 @@
          {:keys [sites loops unknown escapes]} @state
          marker? vector?
          strip (fn [xs] (into #{} (remove marker?) xs))]
+     ;; A symbolic loop has no concrete evaluation paths. The compiler
+     ;; reports :unresolved-loop for that graph before emitting any code.
+     (when-let [required (and (every? :unrolled (vals loops)) (::required @state))]
+       (let [outputs (cons result (mapcat #(get-in % [:dist :args]) (vals sites)))]
+         (when (seq (reduce set/difference required (keep ::required outputs)))
+           (decline! :discarded-expression))))
      {:sites (into {} (for [[n s] sites]
                         [n (-> s
                                (update :reads strip)
@@ -496,7 +575,7 @@
                                (update :address-reads strip)
                                  ;; a known argument keeps its value if it is a scalar
                                (update-in [:dist :args]
-                                          (fn [as] (mapv #(cond-> (update % :reads strip)
+                                          (fn [as] (mapv #(cond-> (update (dissoc % ::slots ::required) :reads strip)
                                                             (not (scalar? (:value %))) (dissoc :value))
                                                          as)))
                                (cond-> (escapes n) (assoc :escapes (escapes n))))]))
