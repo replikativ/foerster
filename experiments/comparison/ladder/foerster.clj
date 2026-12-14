@@ -10,6 +10,8 @@
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.runtime.execution :as execution]))
 
+(load-file "experiments/comparison/ladder/inputs.clj")
+
 (def radon
   (a/model [groups counties floors ys]
            (let [b (sample (d/normal 0.0 1.0) :id :floor)
@@ -157,7 +159,7 @@
 
 (defn run-panel [input output level method n repeats & names]
   (let [cases (filterv #(and (= level (:level %)) (or (empty? names) ((set names) (:name %))))
-                       (json/read-str (slurp input) :key-fn keyword))
+                       (comparison.ladder-inputs/read-cases input))
         budget (parse-long n)
         rounds (parse-long repeats)
         failures (atom [])]

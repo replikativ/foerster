@@ -5,6 +5,8 @@
             [org.replikativ.foerster.runtime.region :as region]
             [org.replikativ.foerster.terminal-compiler :as terminal]))
 
+(load-file "experiments/comparison/ladder/inputs.clj")
+
 (defn- load-models []
   (load-file "experiments/comparison/ladder/foerster.clj")
   (var-get (resolve 'comparison.ladder/models)))
@@ -31,7 +33,7 @@
           optimized (load-models)
           trial (resolve 'comparison.ladder/trial)
           cases (filterv #(and (= level (:level %)) (#{"outliers" "regime" "pulse"} (:name %)))
-                         (json/read-str (slurp src) :key-fn keyword))
+                         (comparison.ladder-inputs/read-cases src))
           budget (parse-long n)
           reps (parse-long rounds)]
       (assert (and (= 3 (count cases)) (>= budget 8) (pos? reps)))
@@ -46,7 +48,8 @@
                     results (zipmap arms (mapv #(run % budget rep) arms))]
                 (when-not (apply = (map :chains (vals results)))
                   (throw (ex-info "Replay changed the reported chains" {:name (:name fixture) :rep rep})))
-                (let [row {:name (:name fixture) :level level :rep rep :moves (* 4 budget)
+                (let [row {:fixture_sha256 (:fixture_sha256 fixture)
+                           :name (:name fixture) :level level :rep rep :moves (* 4 budget)
                            :ordinary (get-in results [:ordinary :seconds])
                            :regions (get-in results [:regions :seconds])}]
                   (prn row)

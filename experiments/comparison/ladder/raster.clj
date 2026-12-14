@@ -13,17 +13,19 @@
             [raster.arrays :as ra]
             [raster.numeric :as n]))
 
+(load-file "experiments/comparison/ladder/inputs.clj")
+
 ;; Drop only parameter-independent constants. Coordinate zero is the
 ;; floor effect, followed by one intercept per observed county.
 (deftm radon-lp [b :- Double offsets :- (Array double) groups :- Long county :- (Array long)
                  floors :- (Array double) ys :- (Array double) cnt :- Long] :- Double
   (let [prior (loop [i 0 acc (n/* -0.5 (n/* b b))]
-                (if (< i groups)
+                (if (< i (int groups))
                   (let [z (n// (ra/aget offsets i) 0.4)]
                     (recur (inc i) (n/- acc (n/* 0.5 (n/* z z)))))
                   acc))]
     (loop [i 0 acc prior]
-      (if (< i cnt)
+      (if (< i (int cnt))
         (let [mu (n/+ (ra/aget offsets (ra/aget county i)) (n/* b (ra/aget floors i)))
               r (n// (n/- (ra/aget ys i) mu) 0.75)]
           (recur (inc i) (n/- acc (n/* 0.5 (n/* r r)))))
@@ -32,12 +34,12 @@
 (deftm scaled-exit-lp [b :- Double offsets :- (Array double) groups :- Long county :- (Array long)
                        floors :- (Array double) ys :- (Array double) cnt :- Long] :- Double
   (let [prior (loop [i 0 acc (n/* b b)]
-                (if (< i groups)
+                (if (< i (int groups))
                   (let [z (n// (ra/aget offsets i) 0.4)]
                     (recur (inc i) (n/+ acc (n/* z z))))
                   acc))]
     (loop [i 0 acc prior]
-      (if (< i cnt)
+      (if (< i (int cnt))
         (let [mu (n/+ (ra/aget offsets (ra/aget county i)) (n/* b (ra/aget floors i)))
               r (n// (n/- (ra/aget ys i) mu) 0.75)]
           (recur (inc i) (n/+ acc (n/* r r))))
@@ -69,7 +71,7 @@
 (defn -main [src dst level n repeats & [shape]]
   (try
     (let [fixture (first (filter #(and (= "radon" (:name %)) (= level (:level %)))
-                                 (json/read-str (slurp src) :key-fn keyword)))
+                                 (comparison.ladder-inputs/read-cases src)))
           budget (parse-long n)
           rounds (parse-long repeats)
           _ (assert (and fixture (>= budget 8) (pos? rounds)))

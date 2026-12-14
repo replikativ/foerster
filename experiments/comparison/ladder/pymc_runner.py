@@ -1,5 +1,6 @@
 """PyMC population baseline, one independent population per replicate."""
 
+import hashlib
 import json
 import sys
 import time
@@ -54,10 +55,11 @@ def build(name, args):
                 "y", q * np.asarray(args[0]), pt.switch(bad, 3.0, 0.3), observed=y
             )
         elif name == "regime":
-            states = [pm.Bernoulli("up0", 0.5)]
-            for i in range(1, n):
-                states.append(pm.Bernoulli(f"up{i}", pt.switch(states[-1], 0.9, 0.1)))
-            pm.Normal("y", pt.switch(pt.stack(states), 0.6, -0.6), 1.0, observed=y)
+            # The symmetric chain changes state independently at each step.
+            # Vectorizing its innovations avoids an O(n) chain of graph nodes.
+            bits = pm.Bernoulli("initial_and_switches", np.r_[0.5, np.full(n - 1, 0.1)])
+            states = pt.cumsum(bits) % 2
+            pm.Normal("y", pt.switch(states, 0.6, -0.6), 1.0, observed=y)
             q = states[-1]
         elif name == "pulse":
             q = pm.Bernoulli("present", 0.4)
@@ -71,9 +73,11 @@ def build(name, args):
 
 
 def main(src, dst, level, budget, repeats, *names):
+    data = Path(src).read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
     cases = [
         r
-        for r in json.loads(Path(src).read_text())
+        for r in json.loads(data)
         if r["level"] == level and (not names or r["name"] in names)
     ]
     if (
@@ -102,6 +106,7 @@ def main(src, dst, level, budget, repeats, *names):
                     raise ValueError("Invalid posterior")
                 row = {k: v for k, v in case.items() if k != "args"}
                 row.update(
+                    fixture_sha256=digest,
                     system="pymc",
                     version=pm.__version__,
                     method="population",

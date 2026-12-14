@@ -41,6 +41,12 @@ motivates explicit indicators. The pulse case changes trace dimension in
 Gen and Foerster. PyMC keeps an independent amplitude in the inactive arm
 that integrates to one. The marginal model for presence is identical.
 
+For regime switching, PyMC samples the initial bit and independent switch
+bits with probability 0.1, then takes cumulative parity. This represents
+the same symmetric Markov chain with one discrete coordinate per time
+step. Changing one switch can flip every subsequent state, so proposal
+geometry differs from sampling the states directly in Foerster and Gen.
+
 ## Run from the repository root
 
 Use the repository's Clojure dependencies, a JDK, Python 3.11+ and Julia.
@@ -106,7 +112,8 @@ as a separate experiment. It has different moves and can be expensive.
   models may already have warmed shared code. Warm columns use medians
   over subsequent seeds. Use at least four repetitions for comparisons,
   run systems sequentially on idle CPUs and record versions and machine load.
-- The report checks completeness and fixture metadata. It flags absolute
+- The report checks completeness, fixture metadata and the SHA-256 digest of
+  the exact fixture file. Use the same file for every runner. It flags absolute
   mean error greater than 0.25 reference SD or relative SD error greater
   than 25%. For MH, it recomputes rank R-hat and bulk ESS from the exported
   chains using ArviZ, flagging R-hat above 1.01 or ESS below 400. It
@@ -131,7 +138,7 @@ as a separate experiment. It has different moves and can be expensive.
 ## Focused replay comparison
 
 For a shorter diagnostic comparison, run three continuous models and
-one transdimensional model on the same CPUs. The two single-latent models (counts and
+one transdimensional model on the same CPUs. The three single-latent models (decay, counts and
 survival) remove site selection and dimension changes as explanations for
 a throughput gap. Pulse adds dimension changes. The implementations
 retain different amounts of information per draw. Profile before attributing
@@ -202,3 +209,7 @@ check. The latter spent much more time in reverse mode on Raster 0.2.1674.
 To test the second shape, append `exit` to the Raster command and use a
 separate destination. Run the report separately for each shape. Both
 variants check all coordinates against central differences.
+
+Both forms explicitly use int-sized trip counts because the counts come
+from JVM arrays. Raster's parallel reduction uses this same domain.
+An unconstrained long or fractional bound needs separate treatment.

@@ -1,5 +1,6 @@
 """Deterministic checks on the shared inputs, analytic references and audit."""
 
+import hashlib
 import itertools
 import json
 import math
@@ -42,6 +43,15 @@ class Fixtures(unittest.TestCase):
                 if i:
                     p *= 0.9 if state == states[i - 1] else 0.1
                 p *= math.exp(fixtures.normal(y, 0.6 if state else -0.6, 1))
+            bits = [states[0]] + [a ^ b for a, b in zip(states, states[1:])]
+            decoded = tuple(i % 2 for i in itertools.accumulate(bits))
+            self.assertEqual(states, decoded)
+            prior = 0.5 * math.prod(0.1 if b else 0.9 for b in bits[1:])
+            likelihood = math.prod(
+                math.exp(fixtures.normal(y, 0.6 if state else -0.6, 1))
+                for state, y in zip(decoded, ys)
+            )
+            self.assertAlmostEqual(p, prior * likelihood, delta=1e-12 * p)
             prob[states[-1]] += p
         self.assertAlmostEqual(prob[1] / sum(prob), row["reference"][0])
 
@@ -73,8 +83,10 @@ class Fixtures(unittest.TestCase):
     def test_audit(self):
         case = self.cases[0][0]
         mean, sd = case["reference"]
+        data = json.dumps([case]).encode()
         row = dict(
             case,
+            fixture_sha256=hashlib.sha256(data).hexdigest(),
             system="test",
             method="population",
             budget=64,
@@ -91,13 +103,20 @@ class Fixtures(unittest.TestCase):
 
             def audit(*rows):
                 path.write_text("".join(json.dumps(r) + "\n" for r in rows))
-                return list(report.audit([case], [path], "small", 1, []))
+                return list(report.audit(data, [path], "small", 1, []))
 
             self.assertEqual(audit(row)[0]["status"], "ok")
             self.assertEqual(audit(dict(row, mean=mean + sd))[0]["status"], "moments")
-            for bad in [[], [row, row], [dict(row, draws=0)], [dict(row, step=123)]]:
+            stripped = audit(dict(row, rhat=3.0, ess=10000))[0]
+            self.assertNotIn("rhat", stripped)
+            self.assertNotIn("ess", stripped)
+            for bad in [[], [row, row], [dict(row, draws=0)], [dict(row, step=123)],
+                        [dict(row, method="rhm")], [dict(row, fixture_sha256="invalid")]]:
                 with self.assertRaises(ValueError):
                     audit(*bad)
+            data = json.dumps([dict(case, args=["changed observation"])]).encode()
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                audit(row)
 
 
 if __name__ == "__main__":

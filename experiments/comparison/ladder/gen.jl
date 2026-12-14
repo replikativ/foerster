@@ -1,4 +1,4 @@
-using Gen, Random, Statistics
+using Gen, Random, Statistics, SHA
 import JSON
 
 # These two observation laws are not built into Gen.
@@ -127,8 +127,10 @@ end
 
 function main(src, dst, level, n, repeats, names...)
     budget = parse(Int, n)
+    data = read(src)
+    digest = bytes2hex(sha256(data))
     rows = filter(r -> r["level"] == level && (isempty(names) || r["name"] in names),
-                  JSON.parsefile(src))
+                  JSON.parse(String(data)))
     @assert !isempty(rows) && issubset(names, [r["name"] for r in rows])
     @assert budget >= 8 && parse(Int, repeats) > 0
     open(dst, "w") do out
@@ -139,7 +141,7 @@ function main(src, dst, level, n, repeats, names...)
             draws = reduce(vcat, chains)
             @assert all(isfinite, draws)
             row = delete!(copy(case), "args")
-            merge!(row, Dict("system"=>"gen", "backend"=>"dynamic", "method"=>"rmh",
+            merge!(row, Dict("fixture_sha256"=>digest, "system"=>"gen", "backend"=>"dynamic", "method"=>"rmh",
                              "version"=>string(Base.pkgversion(Gen)), "rep"=>rep, "budget"=>budget,
                              "mean"=>mean(draws), "sd"=>std(draws, corrected=false),
                              "draws"=>length(draws), "chains"=>chains, "seconds"=>trial.time,

@@ -1,13 +1,16 @@
 """Audit a complete panel before interpreting timings. ArviZ is only needed for MCMC."""
 
 import argparse
+import hashlib
 import json
 import math
 import statistics
 from pathlib import Path
 
 
-def audit(cases, paths, level, rounds, names):
+def audit(data, paths, level, rounds, names):
+    digest = hashlib.sha256(data).hexdigest()
+    cases = json.loads(data)
     expected = {
         r["name"]: r
         for r in cases
@@ -21,6 +24,12 @@ def audit(cases, paths, level, rounds, names):
         with path.open() as src:
             for line in src:
                 row = json.loads(line)
+                if row.get("fixture_sha256") != digest:
+                    raise ValueError(f"{path}: fixture digest mismatch")
+                if row["method"] not in {"population", "filter", "trace", "rmh", "nuts"}:
+                    raise ValueError(f"{path}: unsupported inference method")
+                for key in ("ess", "rhat"):
+                    row.pop(key, None)
                 key = row["name"], row["rep"]
                 sig = row["system"], row["method"], row["budget"]
                 if key in seen or (signature and sig != signature):
@@ -98,10 +107,10 @@ def main():
         help="also fail on quality flags or unsupported rows",
     )
     args = p.parse_args()
-    cases = json.loads(args.cases.read_text())
+    data = args.cases.read_bytes()
     groups = {}
     failed = False
-    for row in audit(cases, args.files, args.level, args.rounds, args.names):
+    for row in audit(data, args.files, args.level, args.rounds, args.names):
         key = tuple(row[k] for k in ("name", "system", "method", "budget"))
         group = groups.setdefault(key, {})
         if row["rep"] in group:
