@@ -183,6 +183,9 @@
 (defn- decline! [reason]
   (throw (ex-info "Model requires trace execution" {:type ::trace-required :reason reason})))
 
+(defn- law-constructor? [q]
+  (and q (= dist-ns (namespace q)) (::dist/constructor (meta (find-var q)))))
+
 (defn- record-site!
   "Record the site of `(f args…)` and return its value."
   [{:keys [state] :as st} kind form args]
@@ -204,12 +207,15 @@
         [ctor dist-args] (when (and (not= :factor kind) (seq? dist-form) (symbol? (first dist-form)))
                            (let [q (resolve-sym (:ns st) (:locals st) (first dist-form))]
                              (when q [q (rest dist-form)])))
-        ctor (when (and ctor (= dist-ns (namespace ctor))
-                        (::dist/constructor (meta (find-var ctor))))
-               (symbol (name ctor)))
+        ctor (when (law-constructor? ctor) (symbol (name ctor)))
         arg-values (if ctor
                      (mapv (fn [a] (assoc (walk st a) :form a)) dist-args)
                      [(assoc (escape! st (walk st dist-form) :distribution) :form dist-form)])
+        ;; A let-bound constructor must actually reach a law position.
+        ;; Otherwise compilation could discard its validation entirely.
+        _ (when (and (:automatic? st) (:record? st) (not= kind :factor))
+            (doseq [v arg-values :when (::laws v)]
+              (swap! state update ::pending-laws set/difference (::laws v))))
         value (when (= :observed kind) (escape! st (walk st value-form) :observed-value))
         id-form (when-not (= kind :factor) (:id opts))
         id-value (when id-form (walk st id-form))
@@ -401,6 +407,17 @@
                                    (assoc (apply reads vs) :expr expr)
                                    (known r expr))))
 
+      ;; A nested or let-bound law has the same constructor contract as
+      ;; a site law. Emit it without running validation or protocol calls
+      ;; during inspection. This conveys no support facts about its draws.
+      (and (:site-ref st) (law-constructor? q))
+      (let [vs (mapv #(walk st %) args)
+            id (when (and (:automatic? st) (:record? st)) (Object.))]
+        (when id (swap! (:state st) update ::pending-laws (fnil conj #{}) id))
+        (cond-> (assoc (apply reads vs) :expr (when (every? (comp some? :expr) vs)
+                                                (cons q (map :expr vs))))
+          id (assoc ::laws (into #{id} (mapcat ::laws) vs))))
+
       (:automatic? st) (decline! :unknown-call)
       :else
       (reads (if (symbol? f) (get env f const) (walk st f))
@@ -514,6 +531,7 @@
          {:keys [sites loops unknown escapes]} @state
          marker? vector?
          strip (fn [xs] (into #{} (remove marker?) xs))]
+     (when (seq (::pending-laws @state)) (decline! :unused-constructor))
      {:sites (into {} (for [[n s] sites]
                         [n (-> s
                                (update :reads strip)
@@ -521,7 +539,7 @@
                                (update :address-reads strip)
                                  ;; a known argument keeps its value if it is a scalar
                                (update-in [:dist :args]
-                                          (fn [as] (mapv #(cond-> (update (dissoc % ::slots) :reads strip)
+                                          (fn [as] (mapv #(cond-> (update (dissoc % ::slots ::laws) :reads strip)
                                                             (not (scalar? (:value %))) (dissoc :value))
                                                          as)))
                                (cond-> (escapes n) (assoc :escapes (escapes n))))]))
