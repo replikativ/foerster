@@ -163,3 +163,33 @@ clojure -J-Xmx3g -J-XX:ActiveProcessorCount=4 -Sdeps '{:paths ["src" "test"]}' \
   -M:changepoint-bench:effect-compiler -i "$b/regions.clj" -m comparison.ladder-regions \
   "$d/cases.json" "$d/pair.jsonl" small 600 4
 ```
+
+## Raster CPU gradients and Foerster NUTS
+
+Use JDK 25 with the published foerster-raster 0.1.15 dependency. Its Raster
+0.2.1674 dependency failed to load a generated value class under JDK 27
+without preview support. The launcher excludes the published Foerster so
+inference always comes from this checkout. No GPU is required.
+
+```sh
+bash "$b/raster.sh" "$d/cases.json" "$d/raster.jsonl" large 1000 3
+"$STATS" "$b/report.py" "$d/cases.json" large 3 "$d/raster.jsonl" --names radon --strict
+```
+
+The block uses the same fixed scales, centered data and floor coefficient
+as the other radon implementations. It omits parameter-independent constants
+and is unsuitable for evidence comparisons. Raster supplies reverse-mode
+derivatives. Each process checks the gradient against central differences
+for every coordinate at a nonzero point before inference. The setup time
+in the raw output includes that check and first gradient construction,
+excluding JVM startup and namespace loading. Sampling times include four
+parallel chains, with the first quarter of each chain discarded. Compare
+Monte Carlo accuracy before comparing time with a particle estimate.
+
+One performance sensitivity is worth reproducing when changing Raster.
+Both loops accumulate log terms directly as `acc - 0.5 * z²`, starting
+at `-0.5 * b²`, and return the accumulator. The algebraically equivalent
+version starts at `b²`, adds squares in both loops and returns
+`-0.5 * acc` in the final loop's exit branch. Both passed the gradient
+check. The latter spent much more time in reverse mode on Raster 0.2.1674.
+Check both shapes before treating one as representative of general AD.

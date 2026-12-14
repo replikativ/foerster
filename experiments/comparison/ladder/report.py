@@ -1,4 +1,4 @@
-"""Audit a complete panel before interpreting timings. ArviZ is only needed for MH."""
+"""Audit a complete panel before interpreting timings. ArviZ is only needed for MCMC."""
 
 import argparse
 import json
@@ -56,7 +56,7 @@ def check(row):
     flags = []
     if row["bias_sd"] > 0.25 or row["spread_error"] > 0.25:
         flags.append("moments")
-    if row["method"] == "rmh":
+    if row["method"] in ("rmh", "nuts"):
         import arviz as az
         import numpy as np
 
