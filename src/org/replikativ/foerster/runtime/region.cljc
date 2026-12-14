@@ -413,6 +413,13 @@
             (assoc :trace/result (:result outcome) ::calls (:calls outcome)
                    ::pending-outcome outcome ::seed seed))))))
 
+(defn suffix-start
+  "First choice of a pending detached replay from the same terminal entrance."
+  [old candidate from]
+  (when (and (same-basis? old candidate) (::pending-outcome candidate)
+             (= from (get-in old [::terminal :address])))
+    (count (get-in old [::terminal :prefix :trace :trace/order]))))
+
 (defn walk-ratio
   "Score a symmetric walk on a fixed suffix without building proposal maps.
   Require the same sequence of observed and latent sites, one symmetric
