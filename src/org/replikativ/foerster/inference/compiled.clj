@@ -21,7 +21,7 @@
   A model that does not qualify is refused with the reasons, so a caller
   can fall back to the general path.
 
-  Scope: an opt-in (`infer … {:method :rmh :compiled? true}`), on the JVM
+  Scope: inspectable applications or explicit compilation, on the JVM
   only, for models whose latents are all continuous, and single-site
   random-walk MH only, with a fixed `:step-size` and the whole density
   evaluated per move (no incremental density). Positive and interval
@@ -33,6 +33,7 @@
             [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.foerster.runtime.execution :as execution]
             [org.replikativ.foerster.analysis :as analysis]
+            [org.replikativ.foerster.moves.kernel :as kernel]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.random :as random]
@@ -135,9 +136,11 @@
                `(fn [~x] ~(reduce (fn [sum name] `(~name ~x ~sum)) 0.0 names)))]
     `(let ~bindings ~body)))
 
-(defn- compile-instance [model args mode]
-  (let [g (analysis/instance-with-site-ref model args ->LatentRead)
-        why (refusals g)]
+(defn ^:no-doc automatic-graph [model args]
+  (analysis/automatic-instance model args ->LatentRead))
+
+(defn ^:no-doc compile-graph [model args mode g]
+  (let [why (refusals g)]
     (when (seq why)
       (throw (ex-info "The model's structure is not static given its data"
                       {:type ::not-static :refusals why})))
@@ -185,6 +188,9 @@
                                      :ctor (get-in s [:dist :ctor]))) sites))
         (not= mode :pointwise) (assoc :log-density (compile scorer scorers))
         (not= mode :density) (assoc :draw (compile draw) :result (compile result))))))
+
+(defn- compile-instance [model args mode]
+  (compile-graph model args mode (analysis/instance-with-site-ref model args ->LatentRead)))
 
 (defn compile-pointwise
   "Compile the same static instance as compile-model with :score! in place
@@ -251,6 +257,7 @@
    {:keys [iterations burn step-size chains seed executor] :or {burn 0 chains 4 step-size 0.1} :as opts}]
   (fn [resolve reject]
     (try
+      (kernel/validate-rmh-chain! iterations chains burn step-size)
       (let [k (count addresses)
             _ (when (zero? k)
                 (throw (ex-info "Compiled RMH needs at least one latent" {:type ::no-latents})))
@@ -263,8 +270,12 @@
                     (vec (repeatedly chains random/fresh-seed)))
             chain (fn []
                     (let [^doubles x (draw)
-                          initial (when score! (double-array size))]
-                      (loop [i 0 lp (double (evaluate x initial)) out (transient [])
+                          initial (when score! (double-array size))
+                          lp0 (double (evaluate x initial))]
+                      (when (= ##-Inf lp0)
+                        (throw (ex-info "The initial state of the chain has zero density"
+                                        {:type :org.replikativ.foerster.core/impossible-initial-state})))
+                      (loop [i 0 lp lp0 out (transient [])
                              current initial scratch (when score! (double-array size))]
                         (if (= i iterations)
                           (persistent! out)

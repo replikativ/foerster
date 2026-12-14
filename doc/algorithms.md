@@ -829,3 +829,26 @@ Pass it anywhere inference expects `(fn [] (model data))`. Calling
 `analysis/application-parts` returns the original model and its argument
 vector without running a task. Existing thunks remain supported. Explicit
 compilation of a legacy thunk still invokes it once under a probe.
+
+### Automatic random-walk MH planning
+
+On the JVM, RMH defaults to `:execution :auto`. Use
+`(infer/explain-inference fit {:method :rmh})` to see the selected backend
+and any reasons for trace execution. This inspects eligibility only. It
+does not estimate compilation cost or execute a task. Existing opaque
+factories always use traces in automatic mode.
+
+Automatic compilation is for closed, fixed-arity models over explicit,
+immutable scalar or vector data. Use distinct explicit site IDs and ordinary
+total numerical expressions, with stable namespace bindings. The analyzer
+specializes loops and branches with known control. Unknown calls, unsupported
+syntax, extra site options, world forks and unresolved structure stay on the
+trace path. Selection applies to the whole model. Errors during execution
+propagate without retrying the program.
+
+Use `:execution :trace` for full world traces or `:execution :compiled`
+to request the existing trusted compiler explicitly (legacy `:compiled?`).
+A forced backend in an explanation is a request, validated when run.
+Seeds reproduce draws within a backend. The two backends use different
+random streams and retain different trace details. Tempering still requires
+explicit selection because the numeric backend changes the proposal.
