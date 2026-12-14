@@ -100,7 +100,10 @@
 ;; latent site n is {:site n}; operators are qualified symbols.
 (def ^:private const {:reads #{} :exact nil :expr nil})
 
-(defn- reads [& vs] {:reads (reduce set/union #{} (map :reads vs)) :exact nil :expr nil})
+(defn- reads [& vs]
+  (let [required (keep ::required vs)]
+    (cond-> {:reads (reduce set/union #{} (map :reads vs)) :exact nil :expr nil}
+      (seq required) (assoc ::required (reduce set/union required)))))
 
 (def pure-fns
   "Functions whose result is their expression of their arguments: a value
@@ -411,14 +414,28 @@
                      (contains? site-fns (resolve-sym ns locals (first x)))))
         (tree-seq coll? seq form)))
 
+(defn- strict-value
+  "A dynamic expression evaluated for a binding or statement may throw.
+  Require its evaluation to survive in a site argument or the result.
+  Direct site reads and vectors of proven slots need no such check."
+  [{:keys [site-ref record? state]} v]
+  (if (and site-ref record? (seq (:reads v)) (nil? (:exact v))
+           (not (::slots v)) (seq? (:expr v)))
+    (let [id (Object.)]
+      (swap! state update ::required (fnil conj #{}) id)
+      (update v ::required (fnil conj #{}) id))
+    v))
+
 (defn- check-literal-keys!
   "Rebuilding a literal must not silently deduplicate its keys after
   specialization. Leave duplicate checking to the original model."
   [{:keys [site-ref record? state]} values]
-  (when (and site-ref record? (> (count values) 1)
-             (every? (comp some? :expr) values)
-             (not (apply distinct? (map :expr values))))
-    (swap! state update :unknown conj {:reason :collapsed-literal})))
+  (when (and site-ref record? (> (count values) 1))
+    (let [expressions (keep :expr values)
+          constants (map :value (filter :known? values))
+          duplicates? #(and (next %) (not (apply distinct? %)))]
+      (when (or (duplicates? expressions) (duplicates? constants))
+        (swap! state update :unknown conj {:reason :collapsed-literal})))))
 
 (defn walk
   "The value `form` computes, recording the sites it runs into `(:state st)`."
@@ -437,10 +454,10 @@
       (case op
         quote (known (second form) form)
         var const
-        do (if (seq args) (do (doseq [a (butlast args)] (walk st a)) (walk st (last args))) const)
+        do (if (seq args) (do (doseq [a (butlast args)] (strict-value st (walk st a))) (walk st (last args))) const)
         let* (let [[bvec & body] args
                    st' (reduce (fn [st [s init]]
-                                 (-> st (update :env assoc s (walk st init)) (update :locals conj s)))
+                                 (-> st (update :env assoc s (strict-value st (walk st init))) (update :locals conj s)))
                                st (partition 2 bvec))]
                (walk st' (cons 'do body)))
         loop* (walk-loop st form)
@@ -526,6 +543,10 @@
          {:keys [sites loops unknown escapes]} @state
          marker? vector?
          strip (fn [xs] (into #{} (remove marker?) xs))]
+     (when-let [required (::required @state)]
+       (let [outputs (cons result (mapcat #(get-in % [:dist :args]) (vals sites)))]
+         (when (seq (reduce set/difference required (keep ::required outputs)))
+           (decline! :discarded-expression))))
      {:sites (into {} (for [[n s] sites]
                         [n (-> s
                                (update :reads strip)
@@ -533,7 +554,7 @@
                                (update :address-reads strip)
                                  ;; a known argument keeps its value if it is a scalar
                                (update-in [:dist :args]
-                                          (fn [as] (mapv #(cond-> (update (dissoc % ::slots) :reads strip)
+                                          (fn [as] (mapv #(cond-> (update (dissoc % ::slots ::required) :reads strip)
                                                             (not (scalar? (:value %))) (dissoc :value))
                                                          as)))
                                (cond-> (escapes n) (assoc :escapes (escapes n))))]))
