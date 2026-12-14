@@ -116,14 +116,17 @@
   {"radon" radon "volatility" volatility "golf" golf "tracking" tracking "decay" decay
    "survival" survival "counts" inflated "outliers" outliers "regime" regime "pulse" pulse})
 
-(defn trial [{:keys [name args step] :as fixture} method budget rep]
+(defn trial [models {:keys [name args step] :as fixture} method budget rep]
   (let [app (apply a/application (models name) args)
         opts (merge {:seed [41 rep] :executor (execution/synchronous-executor)}
                     (case method
                       "rmh" {:method :rmh :iterations budget :burn (quot budget 4) :chains 4 :step-size step}
                       "population" {:method :tempered :proposal :independent :particles budget}
+                      "filter" {:method :smc :particles budget}
                       "trace" {:method :tempered :particles budget}))
-        {:keys [backend reasons]} (infer/explain-inference app opts)
+        {:keys [backend reasons]} (if (= method "filter")
+                                    {:backend :trace}
+                                    (infer/explain-inference app opts))
         base (assoc (dissoc fixture :args) :system "foerster" :method method :rep rep :budget budget
                     :backend backend :reasons (vec (distinct (map :reason reasons))))]
     (if (= :unsupported backend)
@@ -139,7 +142,7 @@
           rhat (assoc :chains (diag/chains p identity)
                       :rhat (when (Double/isFinite rhat) rhat)
                       :ess (when (Double/isFinite ess-bulk) ess-bulk))
-          (not rhat) (assoc :steps (dec (count (:temperatures p)))))))))
+          (:temperatures p) (assoc :steps (dec (count (:temperatures p)))))))))
 
 (defn run-panel [input output level method n repeats & names]
   (let [cases (filterv #(and (= level (:level %)) (or (empty? names) ((set names) (:name %))))
@@ -153,7 +156,7 @@
       (doseq [rep (range rounds) fixture cases]
         (println rep (:name fixture))
         (flush)
-        (let [row (try (trial fixture method budget rep)
+        (let [row (try (trial models fixture method budget rep)
                        (catch Exception e
                          (let [cause (last (take-while some? (iterate ex-cause e)))]
                            (swap! failures conj [(:name fixture) rep])

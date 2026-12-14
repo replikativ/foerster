@@ -136,3 +136,30 @@ julia --project=experiments/comparison/gen "$b/gen.jl" "$d/cases.json" "$d/g-foc
 bash "$b/foerster.sh" "$d/cases.json" "$d/f-focus.jsonl" small rmh 3000 4 "$@"
 "$STATS" "$b/report.py" "$d/cases.json" small 4 "$d/g-focus.jsonl" "$d/f-focus.jsonl" --names "$@" --strict
 ```
+
+## Sequential inference and replay
+
+For the final state of a Markov model the filtering distribution is the
+posterior of interest. The ordinary Foerster bootstrap filter uses prior
+transitions and resampling at observation barriers. Its particles are
+weighted, so use the measure's weighted summary. This comparison says
+nothing about smoothing the entire path.
+
+```sh
+bash "$b/foerster.sh" "$d/cases.json" "$d/filter.jsonl" large filter 256 2 tracking volatility regime
+python3 "$b/report.py" "$d/cases.json" large 2 "$d/filter.jsonl" --names tracking volatility regime
+```
+
+The separate replay experiment loads the same model definitions before
+and after installing the experimental terminal compiler in a fresh JVM.
+It checks that the planner stays on trace execution, counts detached
+proposals outside the timed region, alternates execution order, and compares
+every seeded draw of the reported quantity. The paired JSON rows measure
+execution cost only. Agreement of the reported draws does not prove equality
+of unreported trace fields or convergence.
+
+```sh
+clojure -J-Xmx3g -J-XX:ActiveProcessorCount=4 -Sdeps '{:paths ["src" "test"]}' \
+  -M:changepoint-bench:effect-compiler -i "$b/regions.clj" -m comparison.ladder-regions \
+  "$d/cases.json" "$d/pair.jsonl" small 600 4
+```
