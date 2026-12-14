@@ -678,6 +678,20 @@
     (is (= [3.0 false false {:flag false}] (result (double-array [3.0]))))
     (is (= [-3.0 false true {:flag false}] (result (double-array [-3.0]))))))
 
+(deftest projection-does-not-hide-strict-evaluation
+  (let [model (a/model [kind]
+                       (let [x (sample (dist/normal 0 1) :id :x)]
+                         (if (= kind :map)
+                           {nil :n false :a (nth [x false] 1) :b}
+                           (if (= kind :set)
+                             #{nil false (nth [x false] 1)}
+                             (if (= kind :do)
+                               (nth [x (do (nth [1] (int x)) false)] 0)
+                               (nth [x (let [_ (nth [1] (int x))] false)] 0))))))]
+    (doseq [kind [:map :set :do :let]]
+      (is (= :trace (:backend (infer/explain-inference (a/application model kind) {:method :rmh}))) (str kind))
+      (is (thrown? clojure.lang.ExceptionInfo (c/compile-model model kind)) (str kind)))))
+
 (deftest nested-laws-use-the-site-constructor-contract
   (let [model (a/model []
                        (let [x (sample (dist/normal 0.0 1.0) :id :x)
@@ -739,6 +753,7 @@
                               law (dist/weibull 2 1)]
                           (observe law 1.0 :id :y)
                           x))]
+    (is (thrown? clojure.lang.ExceptionInfo (c/compile-model unused)))
     (doseq [opts [{:method :rmh} {:method :tempered :proposal :independent}]]
       (is (= :unused-constructor (-> (infer/explain-inference (a/application unused) opts)
                                      :reasons first :reason)))))
