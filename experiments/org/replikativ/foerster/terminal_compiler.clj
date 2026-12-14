@@ -104,16 +104,16 @@
       "observe" :observe
       nil)))
 
+;; Collection conversion can read *print-length* and other task bindings.
+;; Detached replay does not restore them. Preserve Beichte's purity judgment
+;; while excluding these calls from regions that require only choice effects.
+(def ^:private binding-sensitive {:effect :pure :flags #{::binding-sensitive}})
+
 (def ^:private runtime-registry
   (beichte/extend-registry
    (beichte/default-registry)
-   ;; Replay can cross dynamic printer bindings even when conversion is pure.
-   ;; Keep this stricter contract local to speculative execution.
-   {#'pr-str :io #'prn-str :io #'print-str :io #'println-str :io
-    #'str :io #'format :io
-    ["java.lang.String" 'format] :io
-    ["java.lang.String" 'valueOf] :io
-    ["clojure.lang.IFn" 'applyTo] :io
+   {#'str binding-sensitive
+    ["java.lang.String" 'valueOf] binding-sensitive
     #'dist/binomial :pure #'dist/normal :pure #'dist/flip :pure #'dist/bernoulli :pure #'dist/discrete :pure
     ;; Class loading depends on the world turn's thread context and can run an initializer.
     ["clojure.lang.RT" 'classForName] :io
