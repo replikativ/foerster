@@ -317,6 +317,7 @@
                                       "pass it to the model as data. Refused: " (vec misplaced))
                                  {:type ::invalid-world-policy :options (vec misplaced)
                                   :world-policy (:world-policy opts) :supported #{:fresh}}))))
+           _ (check-options! opts #{:pointwise? :executor :seed :world-policy})
            [m args] (applied-model model)]
        (with-frozen-caller (dissoc opts :world-policy)
          (fn [o]
@@ -409,9 +410,7 @@
                          :cljs {:backend (if (:compiled? rest-opts) :compiled :trace)})
                  opts (dissoc rest-opts :compiled? #?@(:clj [:execution]))]
              (if (= :compiled (:backend plan))
-               (do
-                 (check-options! opts #{:pointwise? :executor :seed :world-policy :world-opts :authority :grant})
-                 (compiled-rmh model iterations burn step-size chains opts plan))
+               (compiled-rmh model iterations burn step-size chains opts plan)
                (kernel-infer-op model (k/random-walk-mh-kernel iterations (merge chain-output (when step-size {:step-size step-size})))
                                 (or chains 4) (dissoc opts :pointwise?))))
       :nuts (let [nuts-opts [:target-accept :max-depth :metric :inverse-metric :jitter]]
