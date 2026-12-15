@@ -6,6 +6,7 @@
             [org.replikativ.foerster.moves.hmc :as hmc]
             [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.ordered.force :as force]
+            [org.replikativ.foerster.ordered.joint :as joint]
             [org.replikativ.foerster.ordered.numeric :as numeric]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.async :as async]
@@ -92,3 +93,81 @@
                           (sample (d/normal input 1) :id :x)))]
     (is (= :missing-snapshot (refusal #(force/plan (a/application raw) :x))))
     (is (= :ambiguous-target (refusal #(force/plan (a/application model 0.0) :missing))))))
+
+(def pair
+  (a/model []
+           (let [x (sample (d/normal 0 1) :id :x)
+                 z (sample (d/normal x 1) :id :z)
+                 v (sp/await (sp/task (+ x z)))]
+             (observe (d/normal v 1) 0.0 :id :remote)
+             [x z])))
+
+(def conditional (a/model []
+                          (let [x (sample (d/normal 0 1) :id :x)]
+                            (if (pos? x) (sample (d/normal 0 1) :id :z) x))))
+(def fenced (a/model []
+                     (let [x (sample (d/normal 0 1) :id :x)
+                           y (sp/await (sp/task x))]
+                       (sample (d/normal y 1) :id :z))))
+(def bounded (a/model [] [(sample (d/normal 0 1) :id :x)
+                          (sample (d/uniform 0 1) :id :z)]))
+(deftest joint-evidence
+  (let [captured (a/model [] (sample (d/normal 0 1) :id :extra))]
+    (is (= [[:x :z]] (joint/groups (a/application pair))))
+    (doseq [app [(a/application conditional) (a/application fenced) (a/application bounded) (a/application captured) (fn [] nil)]]
+      (is (empty? (joint/groups app)))
+      (is (= :unsupported-group (refusal #(joint/kernel app [:x :z] [[1 0] [0 1]])))))))
+
+(deftest joint-ratio
+  (let [app (a/application pair)
+        cov [[0.25 0.1] [0.1 0.25]]
+        step (k/custom-step (joint/kernel app [:x :z] cov))
+        score (fn [[x z]] (* -0.5 (+ (* x x) (* (- z x) (- z x)) (* (+ x z) (+ x z)))))]
+    (with-trace app
+      (fn [t]
+        (doseq [bad [(assoc t :trace/order [:z :x]) (update t :trace/entries dissoc :z)
+                     (assoc-in t [:trace/entries :x :note :constrained?] true)]]
+          (is (= :unsupported-context (refusal #(step bad {:iteration 0})))))
+        (let [old (:trace/result t)
+              delta (random/in-world-stream (:trace/world t) [::joint/joint [:x :z] 3]
+                                            #(d/draw (d/mvn [0 0] cov)))
+              next-q (mapv + old delta)
+              result (await-op (step t {:iteration 3}))]
+          (is (< (abs (- (- (score next-q) (score old)) (:log-ratio result))) 1e-10))
+          (is (= (if (:accepted? result) next-q old) (get-in result [:trace :trace/result]))))))))
+
+(def mixed-laws
+  (a/model []
+           (let [x (sample (d/cauchy 0 1) :id :x)
+                 z (sample (d/student-t 5) :id :z)
+                 v (sp/await (sp/task (+ x z)))
+                 u (sample (d/normal v 1) :id :u)
+                 w (sample (d/normal u 1) :id :w)]
+             [x z u w])))
+
+(def disappears
+  (a/model []
+           (let [x (sample (d/normal 2 0.01) :id :x)]
+             (if (pos? x) (sample (d/normal 0 1) :id :z) x))))
+
+(deftest joint-fences-and-reverse-guard
+  (is (= [[:x :z] [:u :w]] (joint/groups (a/application mixed-laws))))
+  (is (empty? (joint/groups (a/application disappears))))
+  ;; Deliberately supply a trace from another application with the same
+  ;; starting addresses. Force an actual replay that loses the second site.
+  (let [cov [[16 0] [0 1]]
+        step (k/custom-step (joint/kernel (a/application pair) [:x :z] cov))]
+    (with-trace (a/application disappears)
+      (fn [t]
+        (let [x (get-in t [:trace/entries :x :value])
+              law (d/mvn [0 0] cov)
+              iteration (first (filter (fn [i]
+                                         (neg? (+ x (first (random/in-world-stream
+                                                            (:trace/world t) [::joint/joint [:x :z] i]
+                                                            #(d/draw law))))))
+                                       (range 100)))
+              result (await-op (step t {:iteration iteration}))]
+          (is (some? iteration))
+          (is (= ##-Inf (:log-ratio result)))
+          (is (false? (:accepted? result)))
+          (is (identical? t (:trace result))))))))

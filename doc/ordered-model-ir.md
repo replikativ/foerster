@@ -420,3 +420,45 @@ around Spindel tasks or retry an already executed prefix after discovering
 a suspension. In particular the MH chain driver awaits a custom step that
 can fork and replay, so a synchronous numerical force alone does not
 justify lowering the driver.
+
+### Inferring fixed random-walk groups
+
+`org.replikativ.foerster.ordered.joint/groups` returns vectors of addresses
+in execution order. The analysis follows SSA references from sample
+scores to verified distribution constructors. It queries the existing
+support table for scalar real support. It accepts shared laws and laws
+whose parameters depend on earlier samples. It never executes a law or
+requires a simulator snapshot.
+
+Only root instructions in one straight-line region qualify. Loops,
+branches, opaque boundaries and other samples separate runs. A group
+needs at least two literal keyword addresses, each counted once among
+the root lookups. No inference is made about sites inside opaque code.
+A model with two draws, a task await, then two more draws can therefore
+offer two groups. A model with just one draw on each side offers none.
+
+```clojure
+;; pilot-rows are discarded, ordered as the addresses in the group.
+(let [group (first (joint/groups app))]
+  (when group
+    (joint/kernel app group (warmup/walk-covariance pilot-rows))))
+```
+
+Use this experimental kernel on the same application, in an ordinary
+unconstrained chain. Schedule other kernels for all remaining latents.
+The caller still owns coverage, pilot ordering and replay safety. Kernel
+construction rechecks the group. A complete starting trace must have
+anchored, continuous, unconstrained scalar values in the inferred order.
+A transition draws one correlated displacement with a dedicated seeded
+stream, then uses ordinary multi-target MH. The reverse selection score
+is negative infinity if the proposed trace lacks an ordered group or a
+member failed to receive its proposed symmetric draw. The original MH
+driver retains responsibility for acceptance and world disposal.
+
+The analysis establishes reachability on normal region completion.
+It does not prove termination, numerical validity or uninterrupted
+execution of arbitrary effects. Tests include actual replay on a
+deliberately mismatched conditional trace that loses its second address.
+The runtime check scans trace order, so measure this cost for large
+traces before considering default use. Group eligibility says nothing
+about the quality of a Gaussian approximation.
