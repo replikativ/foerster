@@ -384,3 +384,39 @@ inference and requires no changes to effect preparation or replay.
 ```sh
 clojure -M:ordered-ir:test -d experiments -n org.replikativ.foerster.ordered-warmup-test
 ```
+
+### Screening and fitting
+
+`warmup/shortlist` applies the same selector twice. Give each round a
+separate [seeds batch-size run!] triple. Candidates with positive scores
+advance in descending order up to the supplied limit. Only second-round
+scores choose the fixed kernel. The first round can eliminate a good
+candidate, so measure this on held-out runs of *all* candidates.
+
+`warmup/walk-covariance` estimates a proposal covariance from independent
+discarded training runs. It multiplies the sample covariance by 2.38²/d
+after shrinking off-diagonal entries by 5%. These are heuristics. The
+caller must use the same coordinate order during training and replay.
+Freeze the covariance before screening. A centered Gaussian displacement
+then has the same density as its negative. This argument covers a fixed
+block of unconstrained real sites where every proposal updates the entire
+block. It does not justify skipping a missing target, clamping coordinates,
+or choosing a different covariance based on the current trace.
+
+### Where dual-mode emission fits
+
+The partial-cps dual emitter chooses an execution mode at the entrance to
+a body. A direct read must already produce its value. A CPS read supplies
+a continuation and may resume it more than once. A probe with two reads
+returned the same score for direct inputs and the first CPS completion,
+then a second score on a second resume. This tests the emitter alone.
+
+In this experiment recorded inputs already come from the retained prefix
+and the numerical force already runs directly. The first useful boundary
+to investigate is an interpreter with two implementations of the same
+read operation. A complete immutable snapshot could supply direct reads.
+A live effect must still use its ordinary handler. Do not strip awaits
+around Spindel tasks or retry an already executed prefix after discovering
+a suspension. In particular the MH chain driver awaits a custom step that
+can fork and replay, so a synchronous numerical force alone does not
+justify lowering the driver.

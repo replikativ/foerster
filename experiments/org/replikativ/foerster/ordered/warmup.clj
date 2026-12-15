@@ -73,3 +73,43 @@
       (when-not (pos? (:score best))
         (throw (ex-info "No usable pilot" {:reason :stuck})))
       {:id (:id best) :kernel (get (into {} candidates) (:id best)) :reports reports})))
+
+(defn shortlist
+  "Screen candidates, then compare only the top n on independent pilots.
+  Each stage is [seeds batch run!]. Scores never mix different budgets."
+  [candidates n [seeds batch screen!] [fresh batch2 confirm!]]
+  (when-not (and (pos-int? n) (<= n (count candidates))
+                 (not-any? (partial contains? (set seeds)) fresh))
+    (throw (ex-info "Invalid shortlist design" {:reason :invalid-design})))
+  (let [screen (select-kernel candidates seeds batch screen!)
+        by-id (into {} candidates)
+        finalists (->> (:reports screen)
+                       (filter #(pos? (:score %)))
+                       (sort-by :score >)
+                       (take n)
+                       (mapv #(find by-id (:id %))))
+        result (select-kernel finalists fresh batch2 confirm!)
+        dimension #(count (get-in % [:reports 0 :efficiencies]))]
+    (when-not (= (dimension screen) (dimension result))
+      (throw (ex-info "Changed pilot dimension" {:reason :invalid-design})))
+    (assoc result :screen (:reports screen))))
+
+(defn walk-covariance
+  "Scaled empirical covariance of discarded pilot rows, with 5% diagonal
+  shrinkage. Reject constant coordinates. Coordinates must be continuous."
+  [rows]
+  (let [n (count rows) d (count (first rows))]
+    (when-not (and (> n 1) (pos? d)
+                   (every? #(and (= d (count %))
+                                 (every? (fn [x] (and (number? x) (Double/isFinite (double x)))) %)) rows))
+      (throw (ex-info "Invalid pilot rows" {:reason :invalid-pilot})))
+    (let [columns (mapv (fn [xs]
+                          (let [m (/ (reduce + 0.0 xs) n)]
+                            (mapv #(- % m) xs))) (apply map vector rows))
+          scale (/ (* 2.38 2.38) d (dec n))]
+      (mapv (fn [i a]
+              (mapv (fn [j b]
+                      (let [v (* scale (if (= i j) 1.0 0.95) (reduce + (map * a b)))]
+                        (when-not (and (Double/isFinite v) (or (not= i j) (pos? v)))
+                          (throw (ex-info "Degenerate pilot covariance" {:reason :invalid-pilot})))
+                        v)) (range) columns)) (range) columns))))

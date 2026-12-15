@@ -36,3 +36,28 @@
                       #(assoc-in % [:draws 0] [1.0])
                       #(update % :draws pop)]]
       (is (= :invalid-pilot (rejection #(select [[:a 1]] [1 2] (comp mutation good))))))))
+
+(deftest frozen-shortlist
+  (let [calls (atom [])
+        run (fn [k seed]
+              (swap! calls conj [k seed])
+              {:seconds (double (if (< seed 3) k (- 4 k))) :draws (draws seed)})
+        choose #(warm/shortlist [[:a 1] [:b 2] [:c 3]] 2 [[1 2] 8 run] [% 8 run])
+        r (choose [3 4])]
+    (is (= :b (:id r)))
+    (is (= 2 (:kernel r)))
+    (is (= [:a :b] (mapv :id (:reports r))))
+    (is (= 10 (count @calls)))
+    (is (= :invalid-design (rejection #(choose [2 3]))))
+    (is (= 10 (count @calls)))
+    (let [changed (fn [k seed] (update (run k seed) :draws #(mapv pop %)))]
+      (is (= :invalid-design
+             (rejection #(warm/shortlist [[:a 1]] 1 [[1 2] 8 run] [[3 4] 8 changed])))))))
+
+(deftest covariance-regularization
+  (let [[[a b] [c d]] (warm/walk-covariance [[1 3] [2 2] [3 1]])]
+    (is (= a d (/ (* 2.38 2.38) 2)))
+    (is (= b c (* -0.95 a)))
+    (is (> (* a d) (* b c))))
+  (doseq [rows [[] [[0]] [[0] [0]] [[0] [1 2]] [[1] [##Inf]]]]
+    (is (= :invalid-pilot (rejection #(warm/walk-covariance rows))))))
