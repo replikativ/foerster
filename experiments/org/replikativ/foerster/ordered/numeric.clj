@@ -11,10 +11,10 @@
   (terminals [id nat-int?] [n double?])
   (Expr [e :enforce]
         [:theta ?id] [:column ?id] [:literal ?n]
-        [:fold ?id ?e:init ?e:step] [:carry] [:input ?id]
+        [:fold ?id [:states (?:* e:init)] [:states (?:* e:step)] ?id:out] [:carry ?id] [:input ?id]
         [:add ?e:l ?e:r] [:subtract ?e:l ?e:r]
         [:multiply ?e:l ?e:r] [:divide ?e:l ?e:r] [:square ?e] [:log ?e] [:softplus ?e])
-  (Reduction [r :enforce] [:ordered-sum ?e])
+  (Reduction [r :enforce] [:ordered-sum ?e] [:ordered-scan ?e])
   (entry Reduction))
 
 (defn- decline [reason]
@@ -57,6 +57,16 @@
 
 (def ^:private doubles-class (class (double-array 0)))
 
+(defn- additive-scan?
+  "The incoming score must have unit derivative and cannot drive a state."
+  [[op _ init step out]]
+  (let [score [:carry out]]
+    (and (= :fold op) (= out (- (count init) 2))
+         (= [:literal 0.0] (peek init))
+         (= 1 (count (filter #{score} (tree-seq vector? rest step))))
+         (loop [[k lhs :as node] (peek step)]
+           (if (= :add k) (recur lhs) (= score node))))))
+
 (defn verify-folds!
   "Check the entire region before a backend reads a column or emits code."
   [{:keys [body columns addresses size] :as region}]
@@ -70,18 +80,22 @@
     (decline :invalid-layout))
   (when (and (contains? region :folds) (not (map? (:folds region))))
     (decline :invalid-fold))
-  (letfn [(check [[op x y z] series]
+  (when (and (= :ordered-scan (first body))
+             (not (and (= size 1) (additive-scan? (second body)))))
+    (decline :invalid-scan))
+  (letfn [(check [[op x y z out] series]
             (case op
               :fold
               (let [{n :size xs :columns :as data} (get (:folds region) x)]
-                (when (or series (not (pos-int? n)) (> n Integer/MAX_VALUE)
+                (when (or series (not= (count y) (count z)) (>= out (dec (count y)))
+                          (not (pos-int? n)) (> n Integer/MAX_VALUE)
                           (not (vector? xs))
                           (not-every? #(and (instance? doubles-class %)
                                             (= n (alength ^doubles %))) xs))
                   (decline :invalid-fold))
-                (check y nil)
-                (check z data))
-              :carry (when-not series (decline :unbound-carry))
+                (doseq [init (rest y)] (check init nil))
+                (doseq [step (rest z)] (check step (assoc data :arity (dec (count y))))))
+              :carry (when (>= x (:arity series 0)) (decline :unbound-carry))
               :input (when (>= x (count (:columns series))) (decline :invalid-input))
               :theta (when (>= x (count addresses)) (decline :invalid-coordinate))
               :column (when (or series (>= x (count columns))) (decline :invalid-column))
@@ -94,7 +108,7 @@
 (defn verify!
   "The existing reduction ABI has no bindings for fold inputs."
   [region]
-  (when (contains? region :folds) (decline :unsupported-fold))
+  (when (or (contains? region :folds) (= :ordered-scan (first (:body region)))) (decline :unsupported-fold))
   (verify-folds! region))
 
 (defn- advance
@@ -168,18 +182,17 @@
           (doseq [[j k] terms] (aset ^doubles (cols (+ j 3)) i (double k))))
         (verify! {:addresses @coords :size size :columns cols :body (reduction dimension)})))))
 
-(defn interpret
-  "Reference evaluation of a verified region in natural-coordinate order."
-  [{:keys [columns size body addresses folds]} theta]
+(defn- accumulate
+  [{:keys [columns size body addresses folds]} theta initial]
   (when-not (= (count theta) (count addresses)) (decline :dimension))
-  (letfn [(value [i data carry [op x y z]]
+  (letfn [(value [i data carry [op x y z out]]
             (case op
               :fold (let [{n :size xs :columns} (folds x)]
-                      (loop [j 0 state (value i data carry y)]
+                      (loop [j 0 state (mapv #(value i data carry %) (rest y))]
                         (if (< j n)
-                          (recur (inc j) (value j xs state z))
-                          state)))
-              :carry carry
+                          (recur (inc j) (mapv #(value j xs state %) (rest z)))
+                          (state out))))
+              :carry (carry x)
               (:input :column) (aget ^doubles (data x) i)
               :literal x
               :theta (scalar (nth theta x))
@@ -191,4 +204,16 @@
               :subtract (- (value i data carry x) (value i data carry y))
               :multiply (* (value i data carry x) (value i data carry y))
               :divide (/ (value i data carry x) (value i data carry y))))]
-    (scalar (reduce (fn [s i] (+ s (value i columns nil (second body)))) 0.0 (range size)))))
+    (scalar
+     (if (= :ordered-scan (first body))
+       (let [[_ _ _ _ out :as fold] (second body)]
+         (value 0 columns nil (assoc-in fold [2 (inc out)] [:literal initial])))
+       (reduce (fn [s i] (+ s (value i columns nil (second body)))) initial (range size))))))
+
+(defn interpret [region theta]
+  (accumulate region theta 0.0))
+
+(defn interpret-series
+  "Preserve addition order across ordinary reductions and observation scans."
+  [regions theta]
+  (reduce (fn [s region] (accumulate region theta s)) 0.0 regions))

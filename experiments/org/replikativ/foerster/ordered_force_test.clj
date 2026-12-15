@@ -286,20 +286,20 @@
            (refusal #(residual/specialize-folds (:score plan) [[1.0 2.0]] 2))))))
 
 (deftest fold-verification
-  (let [step [:add [:carry] [:input 0]]
-        fold [:fold 0 [:literal 0.0] step]
+  (let [step [:add [:carry 0] [:input 0]]
+        fold [:fold 0 [:states [:literal 0.0]] [:states step] 0]
         r {:size 1 :addresses [:x] :columns []
            :folds {0 {:size 2 :columns [(double-array [2.0 3.0])]}}
            :body [:ordered-sum fold]}]
     (is (= 5.0 (numeric/interpret (numeric/verify-folds! r) [1.0])))
     (is (= :unsupported-fold (refusal #(numeric/verify! r))))
     (is (= :invalid-fold (refusal #(numeric/verify-folds! (assoc-in r [:folds 0 :size] 3)))))
-    (doseq [[node expected] [[[:carry] :unbound-carry]
+    (doseq [[node expected] [[[:carry 0] :unbound-carry]
                              [[:input 0] :invalid-input]
-                             [[:fold 0 [:carry] step] :unbound-carry]
-                             [(assoc fold 3 [:input 1]) :invalid-input]
-                             [(assoc fold 3 fold) :invalid-fold]
-                             [(assoc fold 3 [:theta 1]) :invalid-coordinate]]]
+                             [(assoc fold 2 [:states [:carry 0]]) :unbound-carry]
+                             [(assoc fold 3 [:states [:input 1]]) :invalid-input]
+                             [(assoc fold 3 [:states fold]) :invalid-fold]
+                             [(assoc fold 3 [:states [:theta 1]]) :invalid-coordinate]]]
       (is (= expected (refusal #(numeric/verify-folds! (assoc r :body [:ordered-sum node]))))))))
 
 (deftest fold-requires-uniform-transition
@@ -314,3 +314,48 @@
         {:keys [score]} (force/plan (a/application model) :x)]
     (is (= :varying-transition (refusal #(residual/specialize-folds score [] 100))))
     (is (seq (residual/specialize score [] 100)))))
+
+(deftest scan-score-is-additive
+  (let [fold [:fold 0 [:states [:literal 1.0] [:literal 0.0]]
+              [:states [:carry 0] [:add [:carry 1] [:carry 0]]] 1]
+        scan {:body [:ordered-scan fold] :folds {0 {:columns [] :size 2}}
+              :size 1 :columns [] :addresses [:x]}
+        prior {:body [:ordered-sum [:literal 1.0e16]] :size 1 :columns [] :addresses [:x]}]
+    (is (= 2.0 (numeric/interpret (numeric/verify-folds! scan) [0.0])))
+    (is (= 1.0e16 (numeric/interpret-series [prior scan] [0.0])))
+    (doseq [bad [(assoc-in fold [3 1] [:carry 1])
+                 (assoc-in fold [3 2 0] :multiply)
+                 (assoc-in fold [3 2 2] [:carry 1])]]
+      (is (= :invalid-scan
+             (refusal #(numeric/verify-folds! (assoc scan :body [:ordered-scan bad]))))))))
+
+(deftest observed-simulator
+  (let [m (a/model [ys]
+                   (let [theta (sample (d/normal 0 1) :id :theta)]
+                     (loop [i 0 p 0.25 v 0.5]
+                       (when (< i (count ys))
+                         (observe (d/normal p 1) (nth ys i) :id [:position i])
+                         (observe (d/normal v 1) 0.0 :id [:velocity i])
+                         (recur (inc i) (+ p v) (* theta v))))
+                     theta))
+        ys [1.0 -2.0 3.0]
+        plan (:score (force/plan (a/application m ys) :theta))
+        segments (residual/specialize-folds plan [ys] 10)]
+    (is (= [:ordered-sum :ordered-scan] (mapv #(first (:body %)) segments)))
+    (doseq [theta [-0.5 0.0 0.875]]
+      (let [reference (loop [xs (seq ys) p 0.25 v 0.5 s (d/logpdf (d/normal 0 1) theta)]
+                        (if xs
+                          (recur (next xs) (+ p v) (* theta v)
+                                 (+ s (d/logpdf (d/normal p 1) (first xs))
+                                    (d/logpdf (d/normal v 1) 0.0)))
+                          s))]
+        (is (< (abs (- reference (numeric/interpret-series segments [theta]))) 1e-10)))))
+  (let [m (a/model []
+                   (let [x (sample (d/normal 0 1) :id :x)]
+                     (loop [i 0 p 0.0]
+                       (when (< i 2)
+                         (observe (d/normal p 1) 0.0 :id :duplicate)
+                         (recur (inc i) (+ p x))))
+                     x))
+        plan (:score (force/plan (a/application m) :x))]
+    (is (= :duplicate-address (refusal #(residual/specialize-folds plan [] 10))))))
