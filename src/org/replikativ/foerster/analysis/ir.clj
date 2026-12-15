@@ -3,7 +3,8 @@
   ordered. Branch arms and loop bodies are nested blocks, never eager inputs.
   Local references name an integer binding, parameters retain their symbols.
   Keep source forms only for diagnostics and public graph annotations."
-  (:require [org.replikativ.foerster.dist :as dist]))
+  (:require [org.replikativ.foerster.analysis.fold :as fold]
+            [org.replikativ.foerster.dist :as dist]))
 
 (def ^:private site-fns
   '{org.replikativ.foerster.effects/sample :choose
@@ -112,6 +113,13 @@
                   (and q (= "org.replikativ.foerster.dist" (namespace q))
                        (::dist/constructor (meta v)))
                   [:constructor q (mapv #(node env %) args)]
+                  ;; Resolve the host class in the definition's namespace.
+                  ;; A namespace alias, local or unrelated import is no proof.
+                  (and (nil? q) (not (contains? env f))
+                       (fold/math-call? f (count args))
+                       (nil? (get (ns-aliases ns) (symbol (namespace f))))
+                       (identical? java.lang.Math (ns-resolve ns (symbol (namespace f)))))
+                  [:math (symbol "java.lang.Math" (name f)) (mapv #(node env %) args)]
                   :else [:call [q f (when-not q (node env f))] (mapv #(node env %) args)])))
             (node [env x]
               (cond

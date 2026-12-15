@@ -18,6 +18,7 @@
         [:loop [(?:* [?id ?sym ?e:init])] ?e:body]
         [:recur nil [(?:* e)]]
         [:if ?flag [?e:test ?e:yes ?e:no]]
+        [:math ?q [(?:* e)]]
         [:call ?target [(?:* e)]]
         [:constructor ?q [(?:* e)]]
         [:vector nil [(?:* e)]]

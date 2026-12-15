@@ -2,6 +2,7 @@
   "Reference semantics for verified ANF. Branches and loops are interpreted
   directly. An interpretation supplies the meaning of laws and sites."
   (:require [org.replikativ.foerster.analysis.fold :as fold]
+            [org.replikativ.foerster.ordered.math :as math]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.runtime.region :as region]))
 
@@ -28,7 +29,9 @@
                      (some #(and (number? %) (zero? %))
                            (if (= 1 (count args)) args (next args)))))
         (fail :ambiguous-primitive q))
-      (apply (find-var q) args))))
+      (if-let [^java.lang.reflect.Method method (math/operation q (count args))]
+        (.invoke method nil (to-array args))
+        (apply (find-var q) args)))))
 
 (defn execute
   "Interpret a prepared program. A symbolic interpretation can restrict

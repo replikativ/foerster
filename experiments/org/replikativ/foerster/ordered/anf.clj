@@ -3,7 +3,8 @@
   Blocks own ordered bindings. Branches share only dominating values."
   (:require [org.replikativ.foerster.analysis :as analysis]
             [org.replikativ.foerster.dist :as dist]
-            [org.replikativ.foerster.ordered.language :as lang]))
+            [org.replikativ.foerster.ordered.language :as lang]
+            [org.replikativ.foerster.ordered.math :as math]))
 
 (defn- reject [reason context]
   (throw (ex-info "Unsupported or invalid ordered program"
@@ -20,11 +21,13 @@
       :observed [:observe source law id (get args (:observe positions))]
       :factor [:factor source law])))
 
-(defn- check-operation! [op q]
+(defn- core-operation? [q]
+  (and (analysis/pure-fns q)
+       (or (= "clojure.core" (namespace q)) (= q 'org.replikativ.foerster.dist/lgamma))))
+
+(defn- check-operation! [op q args]
   (case op
-    :call (when-not (and (analysis/pure-fns q)
-                         (or (= "clojure.core" (namespace q))
-                             (= q 'org.replikativ.foerster.dist/lgamma)))
+    :call (when-not (or (core-operation? q) (math/operation q (count args)))
             (reject :unsupported-call q))
     :law (when-not (and (= "org.replikativ.foerster.dist" (namespace q))
                         (::dist/constructor (meta (find-var q))))
@@ -72,8 +75,12 @@
                         (emit [:branch (operand t) (block env yes) (block env no)]))
                   :site (let [[law options] args]
                           (emit (lower-site data (operand law) (mapv operand options))))
-                  :constructor (do (check-operation! :law data) (emit [:law data (mapv operand args)]))
-                  :call (do (check-operation! :call (first data)) (emit [:call (first data) (mapv operand args)]))
+                  :constructor (do (check-operation! :law data args) (emit [:law data (mapv operand args)]))
+                  :math (do (when-not (math/operation data (count args)) (reject :unsupported-call data))
+                            (emit [:call data (mapv operand args)]))
+                  :call (let [q (first data)]
+                          (when-not (core-operation? q) (reject :unsupported-call q))
+                          (emit [:call q (mapv operand args)]))
                   :vector (emit [:vector (mapv operand args)]))))]
       (fn [env program]
         (lang/check! lang/ModelCore program)
@@ -124,7 +131,7 @@
                     (reduce
                      (fn [scope [_ id [op x y z :as instr]]]
                        (case op
-                         (:law :call) (do (check-operation! op x)
+                         (:law :call) (do (check-operation! op x y)
                                           (doseq [a y] (check scope a)))
                          :vector (doseq [a x] (check scope a))
                          :lookup (check scope x)
@@ -148,11 +155,12 @@
 (defn definition
   "Resolved source for a closed, fixed-arity analysis/model."
   [model]
-  (let [{:keys [params program closed?]} (::analysis/source (meta model))]
-    (when-not (and closed? (every? simple-symbol? params)
-                   (not-any? #{'&} params) (= (count params) (count (set params))))
-      (reject :unsupported-definition params))
-    {:params params :program program}))
+  (try
+    (select-keys (analysis/closed-definition model) [:params :program])
+    (catch clojure.lang.ExceptionInfo e
+      (if (= ::analysis/trace-required (:type (ex-data e)))
+        (reject :unsupported-definition (:reason (ex-data e)))
+        (throw e)))))
 
 (defn prepare
   "A shadow compiler for closed, fixed-arity analysis/model definitions."

@@ -377,26 +377,26 @@
             v (assoc (branch-reads before t a b) :expr expr)]
         (if (and expr (seq (::required v))) (require-evaluation st v) v)))))
 
-(defn- walk-call [st [q f callee] args]
-  (cond
-    (or (contains? pure-fns q) (and (nil? q) (fold/math-call? f (count args))))
-    (let [vs (mapv #(walk st %) args)
-          exprs (map :expr vs)
-          expr (when (every? some? exprs) (cons (or q f) exprs))
-          folded (when (and q (every? ::inert vs))
-                   (fold/evaluate q (mapv :value vs)))]
-      (when (and (:site-ref st) (= ::fold/ambiguous folded))
-        (decline! :ambiguous-constant))
-      (when (:automatic? st)
-        (when (= ::fold/failed folded) (decline! :failed-constant))
-        (when (and (= q 'org.replikativ.foerster.dist/lgamma) (not (dist/standard-lgamma?)))
-          (decline! :replaced-function)))
-      (require-evaluation st
-                          (specialize-call st q vs (if (vector? folded)
-                                                     (known (first folded) expr)
-                                                     (assoc (apply reads vs) :expr expr)))))
+(defn- walk-intrinsic [st q args]
+  (let [vs (mapv #(walk st %) args)
+        exprs (map :expr vs)
+        expr (when (every? some? exprs) (cons q exprs))
+        folded (when (and (contains? pure-fns q) (every? ::inert vs))
+                 (fold/evaluate q (mapv :value vs)))]
+    (when (and (:site-ref st) (= ::fold/ambiguous folded))
+      (decline! :ambiguous-constant))
+    (when (:automatic? st)
+      (when (= ::fold/failed folded) (decline! :failed-constant))
+      (when (and (= q 'org.replikativ.foerster.dist/lgamma) (not (dist/standard-lgamma?)))
+        (decline! :replaced-function)))
+    (require-evaluation st
+                        (specialize-call st q vs (if (vector? folded)
+                                                   (known (first folded) expr)
+                                                   (assoc (apply reads vs) :expr expr))))))
 
-    :else
+(defn- walk-call [st [q f callee] args]
+  (if (contains? pure-fns q)
+    (walk-intrinsic st q args)
     (do (opaque! st :unknown-call)
         (reads (if callee (walk st callee) const)
                (walk-args st args {:call f})))))
@@ -420,7 +420,7 @@
       :task (opaque! st :nested-task)
       (:macro :opaque-macro) (opaque! st :unknown-macro)
       :quote (when (:automatic? st) (decline! :unsupported-form))
-      (:literal :ref :do :let :loop :recur :if :call :constructor :site :map :vector :set) nil
+      (:literal :ref :do :let :loop :recur :if :math :call :constructor :site :map :vector :set) nil
       (opaque! st :unsupported-form)))
   (case op
     :literal (known data data)
@@ -435,6 +435,7 @@
                         (swap! state update :unknown conj {:reason :unknown-macro :form data}))
                       (walk st args))
     :site (record-site! st data args)
+    :math (walk-intrinsic st data args)
     :call (walk-call st data args)
     :constructor
     (if (:site-ref st)
@@ -683,19 +684,24 @@
                       {:type ::destructured-params :params params})))
     (analyze-form (cons 'do body) {:program program :ns ns :known (zipmap params args)})))
 
+(defn ^:no-doc closed-definition
+  "Common entry to automatic compilers. Use only the original model's
+  resolved definition, never a copied wrapper or a second expansion."
+  [model]
+  (let [{:keys [params program closed?] :as source} (model-source model)]
+    (when-not closed? (decline! :lexical-environment))
+    (when-not program (decline! :unresolved-definition))
+    (when-not (and (every? simple-symbol? params) (not-any? #{'&} params)
+                   (= (count params) (count (set params))))
+      (decline! :unsupported-parameters))
+    source))
+
 (defn ^:no-doc automatic-instance
   "Specialize only closed applications over inert inputs. Unlike dependency
   analysis, refuse opaque operations even when their results are discarded."
   ([model args site-ref] (automatic-instance model args site-ref 0))
   ([model args site-ref runtime-count]
-   (let [{:keys [ns params body program closed?]} (model-source model)]
-     (when-not closed? (decline! :lexical-environment))
-     ;; An older model may only carry raw source. Inspection cannot safely
-     ;; replay a macro expansion in a different lexical environment.
-     (when-not program (decline! :unresolved-definition))
-     (when-not (and (every? simple-symbol? params) (not-any? #{'&} params)
-                    (= (count params) (count (set params))))
-       (decline! :unsupported-parameters))
+   (let [{:keys [ns params body program]} (closed-definition model)]
      (when-not (= (count params) (+ runtime-count (count args))) (decline! :invalid-arity))
      (when-not (every? region/inert? args) (decline! :opaque-input))
      (analyze-form (cons 'do body) {:program program :ns ns :known (zipmap (drop runtime-count params) args)
