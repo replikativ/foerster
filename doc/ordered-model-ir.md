@@ -360,3 +360,27 @@ clojure -M:ordered-ir:test -d experiments -d test \
   -n org.replikativ.foerster.ordered-test \
   -n org.replikativ.foerster.hmc-test
 ```
+
+## Discarded pilots for kernel selection
+
+The experimental `org.replikativ.foerster.ordered.warmup/select-kernel`
+runs a vector of named candidates in rotating order on independent starts.
+Each callback must start a fresh chain and return elapsed seconds and a
+matrix of finite scalar draws in a common coordinate order. Use stateless
+kernels with the same target and complete latent coverage. The caller
+remains responsible for those properties and for replay safety.
+
+For each coordinate and its centered square, estimate ESS by dividing
+the draw count by the variance inflation from nonoverlapping batch means,
+capped at the draw count. Rank by the lowest estimated ESS per second.
+A constant chain in any monitored statistic disqualifies the candidate.
+The returned kernel is the original candidate. Start fresh chains with
+new seeds and freeze that kernel throughout retained sampling.
+
+Short pilots can miss modes, misrank trajectories and cost more than
+sampling. Check convergence separately. This helper is outside automatic
+inference and requires no changes to effect preparation or replay.
+
+```sh
+clojure -M:ordered-ir:test -d experiments -n org.replikativ.foerster.ordered-warmup-test
+```
