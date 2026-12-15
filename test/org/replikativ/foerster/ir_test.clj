@@ -299,3 +299,7 @@
                 (catch clojure.lang.ExceptionInfo e (-> e ex-data :refusals first :reason)))))
     (is (= -1 (try (b/run-infer 12 model)
                    (catch clojure.lang.ExceptionInfo e (-> e ex-data :parameters :sigma)))))))
+
+(deftest inspection-does-not-expand-definline
+  (let [form '(clojure.core/definline probe [x] (throw (Exception. "inspection ran user code")))]
+    (is (= :opaque-macro (first (ir/resolve-form *ns* [] form))))))

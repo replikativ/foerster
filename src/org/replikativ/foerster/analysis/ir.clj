@@ -20,7 +20,10 @@
   ;; These framework wrappers expand without the caller's lexical
   ;; environment. Inspect their bodies for dependencies only. They remain
   ;; boundaries for static execution, including the effects they introduce.
-  '#{org.replikativ.spindel.core/with-path
+  '#{clojure.core/fn clojure.core/letfn clojure.core/when-let clojure.core/if-let
+     clojure.core/and clojure.core/or clojure.core/cond clojure.core/case
+     clojure.core/doseq clojure.core/dotimes clojure.core/for
+     org.replikativ.spindel.core/with-path
      org.replikativ.spindel.impl.engine/with-path
      org.replikativ.foerster.runtime.async/await-op
      org.replikativ.foerster.tracked/tracked
@@ -74,5 +77,4 @@
 (defn resolve-form [ns locals form]
   (frontend/resolve-form ns locals form
                          {:project (partial project ns (set locals))
-                          :inspect-macro? #(or (= "clojure.core" (namespace %))
-                                               (graph-macros %))}))
+                          :inspect-macro? graph-macros}))

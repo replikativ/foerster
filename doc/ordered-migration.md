@@ -130,14 +130,14 @@ dispatching to the dense sampler now would lose functionality.
 
 ## Local dependency for this experiment
 
-The branch pins a local Maven artifact from Spindel commit `86b8cb8f`.
+The branch pins a local Maven artifact from Spindel commit `ff9c048c`.
 Run this in that Spindel checkout before running Foerster. The custom
 version keeps official Maven artifacts untouched. Switch to a released
 version before publishing this branch.
 
 ```sh
 clojure -M:build -e '(load-file "build.clj")
-  (let [v "0.2.221-ordered-86b8cb8f"]
+  (let [v "0.2.221-ordered-ff9c048c"]
     (with-redefs [build/version v build/jar-file (str "target/spindel-" v ".jar")]
       (build/install nil)))'
 ```
