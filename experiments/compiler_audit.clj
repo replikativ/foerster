@@ -2,6 +2,7 @@
 ;; Instrumentation temporarily replaces Vars. Terminal lowering is installed last.
 (ns compiler-audit
   (:require [org.replikativ.foerster.analysis :as a]
+            [org.replikativ.foerster.analysis.dag :as dag]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.dist :as d]
             [org.replikativ.foerster.effects :refer [sample observe]]
@@ -63,7 +64,7 @@
       (visit e)
       (.size seen))))
 
-(doseq [n [2 4 8 12]]
+(doseq [n [2 4 8 12 32 128]]
   (let [sym #(symbol (str "v" %))
         bindings (into '[v0 (sample (d/normal 0.0 1.0) :id :x)]
                        (mapcat (fn [i] [(sym i) (list '+ (sym (dec i)) (sym (dec i)))]) (range 1 (inc n))))
@@ -79,7 +80,8 @@
                                   (if (= "Method code too large!" (ex-message root))
                                     :too-large (throw err))))))]
     (prn :bindings n :shared-nodes (distinct-additions e)
-         :expanded-adds (count (filter #{'clojure.core/+} (tree-seq seq? seq e)))
+         :expanded-adds (dec (reduce *' 1 (repeat n 2)))
+         :emitted-adds (count (filter #{'clojure.core/+} (tree-seq coll? seq (dag/code e identity))))
          :task (compile-status task-form) :model (compile-status model-form)
          :model-without-graph (with-redefs [a/analyze-form (constantly {})] (compile-status model-form)))))
 

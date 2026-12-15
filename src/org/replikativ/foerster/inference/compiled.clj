@@ -28,7 +28,7 @@
   latents step in their own coordinates, a proposal outside the support
   being rejected, where the general path's block moves adapt scales in
   unconstrained coordinates. The chains are tasks of the run's executor."
-  (:require [clojure.walk :as walk]
+  (:require [org.replikativ.foerster.analysis.dag :as dag]
             [org.replikativ.foerster.runtime.choice :as choice]
             [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.foerster.runtime.execution :as execution]
@@ -52,6 +52,9 @@
           (cons (symbol "org.replikativ.foerster.dist" (name ctor)) (map :expr args))))
       (:expr (first args)))))
 
+;; A limit on operand computations, not on the number of sites in a plate.
+(def ^:private expression-budget 512)
+
 (defn refusals
   "Why the instance graph `g` cannot be compiled: a vector of reasons, empty
   when it can."
@@ -60,6 +63,8 @@
    (concat
     (map (fn [u] {:reason :unknown :what (:reason u)}) unknown)
     (when (nil? result) [{:reason :unknown-result}])
+    (when-not (dag/bounded? (:expr result) expression-budget)
+      [{:reason :expression-budget :output :result}])
     ;; A symbolic loop body describes dependencies, never a single execution.
     (for [[id loop-info] loops :when (not (:unrolled loop-info))]
       {:reason :unresolved-loop :loop id})
@@ -67,10 +72,12 @@
           :when (> n 1)]
       {:reason :duplicate-address :address address})
     (for [[n s] (sort-by key sites)
+          :let [expr (dist-expr s)]
           reason [(when (symbolic-address? (:address s)) :symbolic-address)
                   (when (seq (:control s)) :value-dependent-structure)
                   (when (seq (:path s)) :unknown-test)
-                  (when (nil? (dist-expr s))
+                  (when-not (dag/bounded? expr expression-budget) :expression-budget)
+                  (when (nil? expr)
                     (if (= :factor (:kind s)) :unknown-factor :unknown-distribution))
                   (when (and (= :observed (:kind s)) (not (contains? (:observed s) :value))) :unknown-observation)
                   (when (and (= :latent (:kind s))
@@ -86,10 +93,9 @@
 (defn- code
   "`e` as code reading latent site n from `x` at its index in `index`."
   [e index x]
-  (walk/postwalk (fn [f] (if (instance? LatentRead f)
-                           (list 'clojure.core/aget x (index (:site f)))
-                           f))
-                 e))
+  (dag/code e (fn [f] (if (instance? LatentRead f)
+                        (list 'clojure.core/aget x (index (:site f)))
+                        f))))
 
 (defn- prepare-site [{:keys [kind observed]}]
   (when (= kind :observed)
@@ -107,11 +113,12 @@
        ~(total 1 #{:observed :factor})
        ~out)))
 
-(defn- score-form [x sites terms dimension pointwise? runtime]
+(defn- score-form [x sites terms index pointwise? runtime]
   ;; Split unrolled plates into methods to leave room under the JVM's 64 KiB
   ;; bytecode limit. Carry the running sum across boundaries, never a sum of
-  ;; partial sums. A single large expression can still exceed the limit.
-  (let [x (with-meta x {:tag 'doubles})
+  ;; partial sums. Lower each chunk together so its terms can share locals.
+  (let [dimension (count index)
+        x (with-meta x {:tag 'doubles})
         out (with-meta (gensym "scores") {:tag 'doubles})
         acc (if pointwise? out (gensym "joint"))
         step (fn [indices]
@@ -120,7 +127,7 @@
                  `(+ ~acc ~@(map terms indices))))
         chunks (partition-all 128 (range (count terms)))
         names (mapv (fn [_] (gensym "part")) chunks)
-        bindings (vec (mapcat (fn [name indices] [name `(fn [~x ~acc ~@runtime] ~(step indices))])
+        bindings (vec (mapcat (fn [name indices] [name `(fn [~x ~acc ~@runtime] ~(code (step indices) index x))])
                               names chunks))
         body (if pointwise?
                `(fn [~x ~out ~@runtime]
@@ -194,9 +201,9 @@
           scorers (object-array (map (comp prepare-site val) sites))
           term (fn [slot [n s]]
                  (case (:kind s)
-                   :factor (code (dist-expr s) index x)
-                   :latent `(dist/logpdf ~(code (dist-expr s) index x) (aget ~x ~(index n)))
-                   :observed (let [law (code (dist-expr s) index x)]
+                   :factor (dist-expr s)
+                   :latent `(dist/logpdf ~(dist-expr s) (aget ~x ~(index n)))
+                   :observed (let [law (dist-expr s)]
                                (if (aget scorers slot)
                                  `((aget ~prepared ~slot) ~law)
                                  `(dist/logpdf ~law '~(:value (:observed s)))))))
@@ -207,7 +214,7 @@
           bind (vec (mapcat (fn [p i] [p `(nth ~inputs ~i)]) (drop (count runtime) params) (range)))
           terms (mapv term (range) sites)
           scorer (fn [sites terms pointwise?]
-                   (let [score (score-form x (vec sites) terms (count latents) pointwise? runtime)]
+                   (let [score (score-form x (vec sites) terms index pointwise? runtime)]
                      `(fn [~inputs ~prepared] (let ~bind ~score))))
           slots (fn [kind] (keep-indexed (fn [i [_ s]] (when (= kind (:kind s)) i)) sites))
           observed (when (#{:deferred :conditional} mode) (slots :observed))

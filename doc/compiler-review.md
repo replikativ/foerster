@@ -11,6 +11,49 @@ Spindel responsible for effect execution and Raster responsible for numeric
 optimization. Start with two defects on main before changing the compiler
 interface or enabling more automatic paths.
 
+## Implementation update after Phase A
+
+The measurements below under “Evidence on main” describe the original
+revision. The audit now reports emitted additions as well. It computes
+the size of the equivalent tree from the recurrence so the probe itself
+does bounded work.
+
+* **Constant folding.** [fold](../src/org/replikativ/foerster/analysis/fold.clj)
+  evaluates a closed set of Clojure intrinsics over inert values. The
+  symbolic interpreter distinguishes a constant (including false or nil),
+  a residual expression and a failed fold. Calls such as `lgamma` and
+  distribution constructors stay in the generated program. With the
+  replacement in the audit, explanation makes zero calls and selects
+  trace execution. Ordinary Clojure core semantics are assumed. This
+  does not sandbox macro expansion or freeze Vars after planning.
+  A residual call in a position requiring a constant can reduce coverage.
+* **Expression sharing.** [dag](../src/org/replikativ/foerster/analysis/dag.clj)
+  preserves identity when embedding graph data, memoizes affine analysis
+  and lowers shared computations to lexical bindings. Two independent
+  calls with equal syntax remain independent. A branch sees definitions
+  that dominate it. Its local definitions cannot escape into a sibling.
+  The doubling models through 128 bindings now compile with one emitted
+  addition per binding. Tests execute the joint, pointwise and result
+  functions. The graph still exposes nested forms, so external tree
+  walkers and printers can revisit the same node exponentially often.
+* **Limits.** Scoring shares within each chunk of up to 128 sites.
+  Separate chunks, draws and result functions can recompute expressions.
+  The 512-node expansion budget per site expression or result limits
+  duplication across branches. It is a conservative planning heuristic,
+  with no guarantee on JVM bytecode size. It does not limit the number
+  of observations. The public graph still lacks source evaluation order
+  for independent bindings. This is a reason to keep the ordered IR work
+  separate from this optimization.
+
+A local JDK 25 probe compared warmed density functions with eight
+doublings and with 128 ordinary observations. The shared case was faster
+with matching checksums. Separate JVMs showed higher allocation in the
+ordinary case with the patch. JFR attributed the difference mainly to
+boxed arithmetic in Normal scoring. Loading both emitters against the
+same analyzer in one JVM gave equal steady-state allocation for that
+case. The process-level difference remains unexplained. These microbenchmarks
+do not establish an end-to-end inference speedup.
+
 ## Evidence on main
 
 Run [the audit](../experiments/compiler_audit.clj) in a dedicated JVM.
