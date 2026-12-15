@@ -181,6 +181,14 @@
 (defn- law-constructor? [q]
   (and q (= dist-ns (namespace q)) (::dist/constructor (meta (find-var q)))))
 
+(defn- opaque!
+  "Stop automatic inspection immediately. Explicit compilation retains
+  site diagnostics too. Plain dependency analysis keeps walking."
+  [{:keys [automatic? site-ref record? state]} reason]
+  (cond
+    automatic? (decline! reason)
+    (and site-ref record?) (swap! state update :unknown conj {:reason reason})))
+
 (defn- record-site!
   "Record the site of `(f args…)` and return its value."
   [{:keys [state] :as st} kind form args]
@@ -188,10 +196,11 @@
         [value-form opts] (case kind
                             :observed [(first more) (rest more)]
                             [nil more])
-        _ (when (and (:automatic? st)
-                     (not (and (even? (count opts))
+        _ (when (and (:site-ref st)
+                     (not (and (seq args) (or (not= kind :observed) (seq more))
+                               (even? (count opts))
                                (= (count opts) (* 2 (count (options opts))))
-                               (every? (case kind :choose #{:id :observe} :factor #{} #{:id})
+                               (every? (case kind :choose #{:id :observe} :factor (if (:automatic? st) #{} #{:id}) #{:id})
                                        (take-nth 2 opts)))))
             (decline! :site-options))
         opts (options opts)
@@ -206,9 +215,19 @@
         arg-values (if ctor
                      (mapv (fn [a] (assoc (walk st a) :form a)) dist-args)
                      [(assoc (escape! st (walk st dist-form) :distribution) :form dist-form)])
+        before-args (count (:sites @state))
         value (when (= :observed kind) (escape! st (walk st value-form) :observed-value))
         id-form (when-not (= kind :factor) (:id opts))
         id-value (when id-form (walk st id-form))
+        ;; Factor IDs are discarded by the compiled scorer. Only a literal
+        ;; is safe to ignore without inspecting its evaluation.
+        _ (when (and (:site-ref st) (= kind :factor) (contains? opts :id)
+                     (not (keyword? (:id opts))))
+            (decline! :site-options))
+        ;; Laws, including let-bound ones, are emitted at the scoring site.
+        ;; A nested site in a later operand could run before validation.
+        _ (when (and (:site-ref st) (< before-args (count (:sites @state))))
+            (decline! :nested-site-after-law))
         _ (when (and (:automatic? st) (:record? st) (not= kind :factor)
                      (not (and (:known? id-value) (:value id-value))))
             (decline! :implicit-or-dynamic-address))
@@ -405,11 +424,11 @@
     (cond
       (contains? site-fns q) (record-site! st (site-fns q) form args)
 
-      (contains? spin-macros q) (if (:automatic? st) (decline! :nested-task) (walk st (cons 'do args)))
+      (contains? spin-macros q) (do (opaque! st :nested-task) (walk st (cons 'do args)))
 
       (macro? ns locals f)
-      (if (and (:automatic? st) (not ('#{clojure.core/let clojure.core/loop clojure.core/when
-                                         clojure.core/when-not clojure.core/if-not} q)))
+      (if (and (:site-ref st) (not ('#{clojure.core/let clojure.core/loop clojure.core/when
+                                       clojure.core/when-not clojure.core/if-not} q)))
         (decline! :unknown-macro)
         (walk st (binding [*ns* ns] (macroexpand-1 form))))
 
@@ -441,10 +460,10 @@
                                                        (known (first folded) expr)
                                                        (assoc (apply reads vs) :expr expr)))))
 
-      (:automatic? st) (decline! :unknown-call)
       :else
-      (reads (if (symbol? f) (get env f const) (walk st f))
-             (walk-args st args {:call f})))))
+      (do (opaque! st :unknown-call)
+          (reads (if (symbol? f) (get env f const) (walk st f))
+                 (walk-args st args {:call f}))))))
 
 (defn- contains-site? [{:keys [ns locals]} form]
   (some (fn [x] (and (seq? x) (symbol? (first x))
@@ -467,15 +486,16 @@
   [{:keys [env state] :as st} form]
   (cond
     ;; a name not bound in the model: an input or a global
-    (symbol? form) (if (and (:automatic? st) (not (contains? env form)))
-                     (decline! :free-variable)
-                     (get env form {:reads #{} :exact nil :expr form}))
+    (symbol? form) (or (get env form)
+                       (do (opaque! st :free-variable)
+                           {:reads #{} :exact nil :expr form}))
 
     (and (seq? form) (seq form))
     (let [[op & args] form]
-      (when (and (:automatic? st) (special-symbol? op)
+      (when (and (special-symbol? op)
+                 (or (:automatic? st) (not= op 'quote))
                  (not (contains? '#{do let* loop* recur if} op)))
-        (decline! :unsupported-form))
+        (opaque! st :unsupported-form))
       (case op
         quote (known (second form) form)
         var const
