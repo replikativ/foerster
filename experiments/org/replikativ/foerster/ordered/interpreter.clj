@@ -41,7 +41,7 @@
 (defn execute
   "Interpret a prepared program. A symbolic interpretation can restrict
   demand for a concrete value via ground. No source expansion or eval."
-  [{:keys [params body]} inputs {:keys [ground law site lookup pack invoke loop-budget run-loop] :or {ground identity pack identity}}]
+  [{:keys [params body]} inputs {:keys [ground law site lookup pack invoke loop-budget run-loop bind-value] :or {ground identity pack identity}}]
   (when-not (= (count inputs) (count params)) (fail :arity (count inputs)))
   (when-not (every? region/inert? inputs) (fail :opaque-input nil))
   (let [inputs (vec inputs)
@@ -86,7 +86,7 @@
                                                                         (concrete w)))))))])]
                       (if (= :again transfer)
                         [transfer value]
-                        (recur (assoc env id value) (next remaining))))
+                        (recur (assoc env id (if bind-value (bind-value id value) value)) (next remaining))))
                     (case exit
                       :return [:return (read-value result)]
                       :again [:again (mapv read-value result)])))))]

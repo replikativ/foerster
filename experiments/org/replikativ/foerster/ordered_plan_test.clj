@@ -102,7 +102,7 @@
         [entry args] (plan/whole p)]
     (is (= [] (joint/groups p)))
     (is (= 2.0 (:result (score/evaluate @(:score entry) args {:x 2.0}))))
-    (is (= :result-layout (refused #(complete/plan p)))))
+    (is (= [:x] (:addresses (complete/plan p)))))
   (let [p (plan/prepare (a/application reordered [] (atom 0) 1.0))]
     (is (= :numerical (:kind (first (regions/bind p)))))
     (is (= :opaque-input (refused #(complete/plan p))))))

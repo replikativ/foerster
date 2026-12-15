@@ -12,7 +12,7 @@
         binding (backend segments)]
     (when-not (and (= addresses (:addresses binding)) (ifn? (:value+grad binding)))
       (throw (ex-info "Backend coordinate mismatch" {:reason :layout})))
-    (assoc (select-keys plan [:addresses :noncentered :decode]) :value+grad (:value+grad binding))))
+    (assoc (select-keys plan [:addresses :noncentered :decode :result]) :value+grad (:value+grad binding))))
 
 (defn- kinetic ^double [^doubles p]
   (loop [i 0 s 0.0]
@@ -45,7 +45,7 @@
 (defn chain
   "Sample in internal coordinates from an explicit initial vector.
   Expose only decoded immutable retained results. No live Spindel world."
-  [{:keys [addresses value+grad decode]} initial {:keys [seed burn draws eps steps]}]
+  [{:keys [addresses value+grad decode result] :or {result identity}} initial {:keys [seed burn draws eps steps]}]
   (let [dim (count addresses)]
     (when-not (and (some? seed) (pos-int? steps) (pos-int? draws) (nat-int? burn)
                    (number? eps) (pos? eps) (Double/isFinite (double eps))
@@ -71,4 +71,4 @@
                       next-q (if accept? trial q)]
                   (recur (inc i) next-q (if accept? q trial)
                          (if accept? proposal state) (if accept? (inc accepted) accepted)
-                         (if (< i burn) out (conj! out (decode next-q)))))))))))))
+                         (if (< i burn) out (conj! out (result (decode next-q))))))))))))))

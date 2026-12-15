@@ -35,17 +35,20 @@
 
 (defn- check [app prepared {:keys [name level]}]
   (let [decision (planning/plan app :rmh {})
+        numerical? (boolean (#{"decay" "golf" "counts" "tracking" "volatility" "radon"} name))
         entries (:entries (plan/explain prepared))
         fences (filterv #(= :boundary (:kind %)) entries)
         [entry inputs] (when (empty? fences) (plan/whole prepared))
         segments (when entry
                    (try (residual/specialize @(:score entry) inputs 100000)
                         (catch clojure.lang.ExceptionInfo e (or (:reason (ex-data e)) (throw e)))))
-        dense (try (complete/plan prepared) :eligible
+        dense (try (complete/plan prepared)
                    (catch clojure.lang.ExceptionInfo e (or (:reason (ex-data e)) (throw e))))]
+    (when-not (= numerical? (map? dense))
+      (throw (ex-info "Unexpected dense admission" {:case name :level level :reason (when-not (map? dense) dense)})))
     (when (seq fences)
       (throw (ex-info "Missing ordered coverage" {:case name :level level :fences fences})))
-    (when (and (#{"decay" "golf" "counts" "tracking" "volatility" "radon"} name)
+    (when (and numerical?
                (not (vector? segments)))
       (throw (ex-info "Lost numerical coverage" {:case name :level level :reason segments})))
     (let [compiled (when (and (= level "small") (= :compiled (:backend decision)))
@@ -56,6 +59,12 @@
           (when-not (and (= result (:result actual)) (= joint (:joint actual))
                          (= events (mapv (juxt :address :score) (:events actual))))
             (throw (ex-info "Ordered mismatch" {:case name :level level :seed seed})))
+          (when (map? dense)
+            (let [addresses (mapv :address (filter #(= :sample (:kind %)) (:events actual)))
+                  q (mapv choices addresses)]
+              (when-not (and (= addresses (:addresses dense))
+                             (= result ((:result dense) ((:decode dense) q))))
+                (throw (ex-info "Dense mismatch" {:case name :level level :seed seed})))))
           (when (vector? segments)
             (let [q (mapv choices (:addresses (first segments)))
                   value (numeric/interpret-series segments q)]
@@ -67,7 +76,7 @@
                              (< (abs (- joint ((:log-density compiled) q))) 1e-8))
                 (throw (ex-info "JVM mismatch" {:case name :seed seed}))))))))
     (println level name (:backend decision) :matched
-             (if (vector? segments) :matched segments) dense)))
+             (if (vector? segments) :matched segments) (if (map? dense) :eligible dense))))
 
 (defn -main [path]
   (try

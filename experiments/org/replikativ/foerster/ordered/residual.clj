@@ -1,7 +1,8 @@
 (ns org.replikativ.foerster.ordered.residual
   "Specialize score terms into consecutive, shape-compatible reductions.
   Data and control are fixed for a binding. Active values never drive the host."
-  (:require [org.replikativ.foerster.dist :as dist]
+  (:require [org.replikativ.foerster.ordered.result :as result]
+            [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.ordered.interpreter :as ir]
             [org.replikativ.foerster.ordered.numeric :as numeric]))
 
@@ -227,12 +228,46 @@
               :columns (columns (mapv second rows))}
        (seq ids) (assoc :folds (select-keys folds ids))))))
 
+(defn- result-term [x]
+  (cond
+    (instance? Expr x) (or (:projection x) (decline :missing-projection))
+    (instance? Product x) (decline :invalid-scalar)
+    (instance? Law x) (decline :escaping-law)
+    :else [:constant x]))
+
+(defn- finish-result [dimension calls output]
+  ;; Traverse only returned products, once each, in postorder. Recording
+  ;; every intermediate conj would copy each prefix of a growing vector.
+  (let [refs (java.util.IdentityHashMap.)
+        term #(or (.get refs %) (result-term %))]
+    (loop [work (list [output false])]
+      (if-let [[[v ready?] & more] (seq work)]
+        (cond
+          (or (not (instance? Product v)) (.containsKey refs v)) (recur more)
+          ready? (do (.put refs v [:ref (count @calls)])
+                     (vswap! calls conj [:vector (mapv term (:values v))])
+                     (recur more))
+          :else (recur (reduce (fn [stack x]
+                                 (if (instance? Product x) (cons [x false] stack) stack))
+                               (cons [v true] more) (:values v))))
+        (result/projector dimension @calls (term output))))))
+
+(defn- project-call [calls op args]
+  (let [v (invoke op args)]
+    ;; nth can return an existing scalar with its projection intact.
+    (if (and (instance? Expr v) (nil? (:projection v)))
+      (let [id (count @calls)]
+        (vswap! calls conj [op (mapv result-term args)])
+        (assoc v :projection [:ref id]))
+      v)))
+
 (defn- specialize*
   "Retain unconstrained continuous latents. Only consecutive terms with
   identical expression structure share a loop. No global score reordering."
-  [{:keys [dialect eliminate] :as program} inputs loop-budget folds]
+  [{:keys [dialect eliminate] :as program} inputs loop-budget folds natural]
   (when-not (and (= :score dialect) (nil? eliminate)) (decline :expected-full-score))
   (let [coords (volatile! [])
+        calls (when natural (volatile! []))
         rows (volatile! [])
         emit #(vswap! rows conj (row % :column))
         sink (volatile! emit)
@@ -250,28 +285,52 @@
         consume (fn consume [law]
                   (when (.remove pending law)
                     (doseq [arg (:args law) :when (instance? Law arg)] (consume arg))))
-        site (fn [{:keys [kind law value weight]}]
+        site (fn [{:keys [kind source law value weight]}]
                (case kind
                  :factor (@sink (:tree (expr weight)))
                  :logpdf (do (when-not (instance? Law law) (decline :invalid-law))
+                             (when (and calls (= :sample (:kind source))
+                                        (not (#{:normal :cauchy} (:family law))))
+                               (decline :unsupported-site))
                              (consume law)
                              (@sink (density law value)))
                  (decline :unsupported-site))
-               value)]
-    (ir/execute program inputs
-                {:ground ground :law construct :invoke invoke :site site :loop-budget loop-budget
-                 :run-loop (when folds (partial run-fold folds sink emit))
-                 :lookup #(->Expr [:theta (dec (count (vswap! coords conj %)))] nil)
-                 :pack #(if (some symbolic? %) (->Product %) %)})
+               value)
+        lookup (fn [address]
+                 (let [i (count @coords)]
+                   (vswap! coords conj address)
+                   (cond-> (->Expr [:theta i] nil)
+                     calls (assoc :projection [:coordinate i]))))
+        ;; A rewritten sample binds its original SSA id to the natural
+        ;; value. The score still uses its transformed arithmetic tree.
+        bind-value (when (seq natural)
+                     (fn [id v]
+                       (if-let [address (natural id)]
+                         (do (when-not (= address (peek @coords)) (decline :coordinate-order))
+                             (assoc v :projection [:coordinate (dec (count @coords))]))
+                         v)))
+        output (ir/execute program inputs
+                           {:ground ground :law construct :site site :loop-budget loop-budget
+                            :invoke (if calls (partial project-call calls) invoke)
+                            :bind-value bind-value :lookup lookup
+                            :run-loop (when folds (partial run-fold folds sink emit))
+                            :pack #(if (some symbolic? %) (->Product %) %)})]
     (when-not (.isEmpty pending) (decline :unused-constructor))
     (when (empty? @coords) (decline :no-coordinates))
-    (mapv (partial segment @coords (when folds @folds)) (partition-by first @rows))))
+    (let [segments (mapv (partial segment @coords (when folds @folds)) (partition-by first @rows))]
+      (if calls
+        {:segments segments :addresses @coords
+         :result (finish-result (count @coords) calls output)}
+        segments))))
+
+(defn specialize-complete [program inputs loop-budget natural]
+  (specialize* program inputs loop-budget nil natural))
 
 (defn specialize
   ([program inputs] (specialize program inputs nil))
-  ([program inputs loop-budget] (specialize* program inputs loop-budget nil)))
+  ([program inputs loop-budget] (specialize* program inputs loop-budget nil nil)))
 
 (defn specialize-folds
   "For targets supporting ordered recurrences. No change to reduction-only backends."
   [program inputs loop-budget]
-  (specialize* program inputs loop-budget (volatile! {})))
+  (specialize* program inputs loop-budget (volatile! {}) nil))

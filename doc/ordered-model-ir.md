@@ -505,18 +505,30 @@ would generally sample the wrong posterior.
 `ordered.complete/plan` starts from an inspectable application and goes
 through ModelANF, Score and residual specialization over **the whole
 model**. It requires exactly one uninterrupted verified block with no
-boundaries, including before and after the samples. Admission requires a direct
-vector of unconditional real samples in source order, literal keyword
-addresses and matching executed coordinates. Symbolic control demands,
-unknown scales, unsupported operations, opaque data, extra executed
-choices and asynchronous tasks decline. Fixed-data loops have an
-iteration budget. The returned code specializes to these inputs. Replan
-when the application changes, even if the numerical backend can reuse
-its compiled kernels. The original application remains available for
-ordinary inference.
+boundaries, including before and after the samples. Each binding records the unique addresses of all executed
+Normal and Cauchy samples in source order, including samples inside
+fixed-data loops and branches. The application must have at least one
+coordinate. A latent-dependent branch, address, index or loop count
+declines, as do unsupported laws, unknown scales, opaque data and
+asynchronous tasks. Rebind when inputs change. The iteration budget
+applies even if the backend can reuse the compiled kernels.
+
+The same symbolic execution builds a separate result program. For
+example, a model sampling `x` and then `y` can return `[y [x y] (+ x y)]`.
+The score still uses coordinates `[x y]`. The chain calls
+`((:result plan) ((:decode plan) q))` only for retained draws. Decoding
+copies the private position into natural coordinates. The result program
+reads those coordinates, inert constants, nested vectors and earlier
+scalar calls. It supports addition, subtraction, multiplication, division
+by a nonzero ground scalar, negation, exp, sin, cos and tanh. The verifier
+checks references, operands and supported operations. Only reachable
+nodes execute, with a single slot per shared expression or vector.
+Score terms and constructor checks remain independent of result liveness.
+Escaping laws and unrepresentable returns decline whole-chain planning.
 
 The optional noncentering pass works on verified sample definitions
-before score lowering. For a Gaussian child with an earlier sampled
+before score lowering. It requires direct root samples with literal
+keyword addresses and resolves their indices after binding. For a Gaussian child with an earlier sampled
 parent as its mean and a finite, strictly positive literal scale, it
 introduces a fresh standard normal and reconstructs the child in the
 original binding. The triangular map has determinant equal to the
@@ -540,7 +552,7 @@ the old score and gradient. The output contains decoded draws and an
 acceptance count including burn-in. Invalid backend evaluations abort.
 There is no automatic fallback during a chain.
 
-These experiments do not implement general result reconstruction, trace
+These experiments do not implement arbitrary host return values, trace
 inspection, conditioning by an external replay policy, constrained
 coordinates, or adaptation. In particular the numerical chain cannot
 skip callbacks, materialize a trace on demand, or change the execution

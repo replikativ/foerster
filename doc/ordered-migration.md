@@ -94,11 +94,12 @@ The audit does not compare runtimes or draw streams.
 | Survival | Compiled | Censored Weibull needs a consistent tail convention |
 | Outliers, regime, pulse | Trace | Discrete choices require a different inference strategy |
 
-The audit requires all six supported families to specialize. It compares
-the numerical score to 54 seeded traces. The other 36 runs check ordered
-execution. All ten models return scalars. The dense chain requires an
-ordered vector of all root choices and declines every fixture. Score
-coverage and result reconstruction are independent.
+The audit requires all six supported families to produce whole numerical
+plans. It compares scores, executed coordinate order and reconstructed
+scalar returns against 54 seeded Spindel traces. The other 36 runs check
+ordered execution and require dense inference to decline. The tests keep
+score specialization and result reconstruction separate so that partial
+numerical regions remain usable when a full chain is unavailable.
 
 The [residual pass](../experiments/org/replikativ/foerster/ordered/residual.clj)
 also supports log-normal and exponential observations, sine, cosine and
@@ -135,7 +136,8 @@ consistent rejection of out-of-domain proposals across backends.
    Compare scalar and pointwise scores, validation failures and evaluation
    order. Preserve the public dependency graph and its escape and loop
    analyses. They also support amortized inference and graph inspection.
-4. Give result reconstruction and prior sampling their own projections.
+4. Extend the retained-result projection to the JVM path and give prior
+   sampling its own projection.
    Verify return values, draw order, random stream consumption and exception
    prefixes before replacing the existing emitter. Keep conditionals,
    diagnostics and static refusals as explicit planner capabilities.

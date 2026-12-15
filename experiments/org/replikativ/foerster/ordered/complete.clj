@@ -1,6 +1,6 @@
 (ns org.replikativ.foerster.ordered.complete
   "Experimental whole-score planning. No partial region or trace can enter
-  through this boundary. The only result ABI is the ordered sample vector."
+  through this boundary. The result is a projection of natural coordinates."
   (:require [org.replikativ.foerster.ordered.plan :as structure]
             [org.replikativ.foerster.ordered.anf :as anf]
             [org.replikativ.foerster.ordered.residual :as residual]
@@ -15,9 +15,11 @@
   (let [indices (zipmap (map #(vector :use (:id %)) samples) (range))]
     (vec (for [[i {:keys [ctor id] [mean scale] :params}] (map-indexed vector samples)
                :let [parent (indices mean) [kind sd] scale]
-               :when (and (some? parent) (< parent i) (= ctor 'org.replikativ.foerster.dist/normal)
+               :when (and (some? parent) (< parent i) (:real? (samples i)) (:real? (samples parent))
+                          (= ctor 'org.replikativ.foerster.dist/normal)
                           (= kind :lit) (number? sd) (pos? (double sd)) (Double/isFinite (double sd)))]
-           {:id id :index i :parent parent :mean mean :sd (double sd)}))))
+           {:id id :address (:address (samples i)) :parent-address (:address (samples parent))
+            :mean mean :sd (double sd)}))))
 
 (defn- rewrite [{:keys [next-id] :as program} changes]
   (let [fresh (volatile! (dec next-id))
@@ -52,31 +54,32 @@
                                (or (not (original ref)) (live ref))))
                            steps))))))
 
+(defn- finite-coordinate [v]
+  (when-not (and (number? v) (Double/isFinite (double v))) (refuse :numerical-range))
+  (double v))
+
 (defn plan
   "Require a closed, inspectable application. Specialize the entire score
   in source order. Never fill missing score terms from a discovered region.
   With noncentering, chain coordinates are internal and decode restores
-  the model result. Static data and execution budget are checked by the
-  residual interpreter."
+  natural coordinates. Apply result only to retained draws. The residual
+  interpreter checks static data and the execution budget."
   ([app] (plan app {}))
   ([app {:keys [noncenter?]}]
-   (let [[{:keys [model samples returns-samples?] lowered :score} inputs] (structure/whole app)
-         _ (when-not (and (seq samples) returns-samples?) (refuse :result-layout))
-         _ (when-not (every? :real? samples) (refuse :unsupported-site))
-         addresses (mapv :address samples)
+   (let [[{:keys [model samples] lowered :score} inputs] (structure/whole app)
          changes (if noncenter? (offsets samples) [])
          program (if (seq changes) (score/lower (rewrite model changes)) @lowered)
          target (if (seq changes) (numerical-projection model changes program) program)
-         segments (residual/specialize target inputs 100000)]
-     ;; A nested sample that executed would add a coordinate. Symbolic
-     ;; branching and address or loop demands already decline in specialize.
-     (when-not (= addresses (:addresses (first segments))) (refuse :unaccounted-choice))
+         natural (into {} (map (juxt :id :address)) changes)
+         {:keys [addresses segments result]} (residual/specialize-complete target inputs 100000 natural)
+         indices (zipmap addresses (range))
+         changes (mapv #(assoc % :index (indices (:address %))
+                               :parent (indices (:parent-address %))) changes)]
      {:addresses addresses :segments segments :program program :inputs inputs
-      :noncentered (mapv #(addresses (:index %)) changes)
+      :noncentered (mapv :address changes) :result result
       :decode (fn [q]
                 (when-not (= (count addresses) (count q)) (refuse :dimension))
                 (reduce (fn [xs {:keys [index parent sd]}]
                           (let [x (+ (xs parent) (* sd (xs index)))]
-                            (when-not (Double/isFinite (double x)) (refuse :numerical-range))
-                            (assoc xs index x)))
-                        (vec q) changes))})))
+                            (assoc xs index (finite-coordinate x))))
+                        (mapv finite-coordinate q) changes))})))
