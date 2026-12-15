@@ -3,6 +3,8 @@
 This first implementation of the [transformation design](compiler-transformations.md)
 runs alongside the JVM compiler. The inference planner does not select it.
 Pattern is loaded only with the `:ordered-ir` alias.
+See [migration and coverage](ordered-migration.md) for the shared plan,
+the differential audit and which passes still run independently.
 
 Run the suite from the repository root with JDK 25.
 
@@ -269,15 +271,17 @@ specific inference algorithm. Neither experimental pass installs a hook.
 `ordered.regions/discover` works on the resolved definition attached to a
 closed, fixed-arity `analysis/model`. It flattens straight-line `let` and
 `do` in evaluation order. Local IDs come from the original lexical resolver.
-The whole-model and region passes share the ANF normalizer and verifier.
+Whole-model and local planning share the verified structure through
+`ordered.plan/prepare`. Score lowering is delayed until a consumer asks
+for it.
 
 An operation outside ModelCore or its primitive vocabulary ends the current
 candidate. This includes awaits, nested tasks, unknown calls and opaque
 macros. A branch or loop with an unsupported operation anywhere inside is
 one boundary. Neither arm is lifted out of its control context. An eligible
-run needs at least one direct sample. Its return value is discarded because
-the pass extracts only the local score. The original task still produces
-all return values and runs every effect.
+local force needs at least one direct sample. The shared representation
+preserves the result. The local force uses only the score, and the original
+task still produces all return values and runs every effect.
 
 ```clojure
 (require '[org.replikativ.foerster.ordered.regions :as regions]
@@ -500,7 +504,8 @@ would generally sample the wrong posterior.
 
 `ordered.complete/plan` starts from an inspectable application and goes
 through ModelANF, Score and residual specialization over **the whole
-model**. It never calls region discovery. Admission requires a direct
+model**. It requires exactly one uninterrupted verified block with no
+boundaries, including before and after the samples. Admission requires a direct
 vector of unconditional real samples in source order, literal keyword
 addresses and matching executed coordinates. Symbolic control demands,
 unknown scales, unsupported operations, opaque data, extra executed
