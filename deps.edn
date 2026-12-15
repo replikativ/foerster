@@ -104,6 +104,10 @@
                 :main-opts ["-m" "org.replikativ.foerster.incremental-baseline"]}
 
   ;; Experimental JVM model compiler. Spindel comes from the base dependencies.
+  ;; Shadow interpreter and grammar checks only. No runtime dependency.
+  :ordered-ir {:extra-paths ["experiments" "test"]
+               :extra-deps {org.replikativ/pattern {:mvn/version "1.0.452"}}}
+
   :effect-compiler {:extra-paths ["experiments"]
                     :extra-deps {org.replikativ/beichte {:mvn/version "0.2.12"}}}
 

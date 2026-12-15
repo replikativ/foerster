@@ -67,7 +67,7 @@
           nil)
         (catch Exception _ ::failed)))))
 
-(defn- representation-sensitive? [x]
+(defn ^:no-doc representation-sensitive? [x]
   (and (or (instance? Double x) (instance? Float x))
        (let [d (double x)]
          (or (Double/isNaN d)
