@@ -128,23 +128,9 @@ shared, but the existing JVM graph walker and the ordered normalizer are
 parallel implementations. Deleting the graph walker or automatically
 dispatching to the dense sampler now would lose functionality.
 
-## Local dependency for this experiment
-
-The branch pins a local Maven artifact from Spindel commit `ff9c048c`.
-Run this in that Spindel checkout before running Foerster. The custom
-version keeps official Maven artifacts untouched. Switch to a released
-version before publishing this branch.
-
-```sh
-clojure -M:build -e '(load-file "build.clj")
-  (let [v "0.2.221-ordered-ff9c048c"]
-    (with-redefs [build/version v build/jar-file (str "target/spindel-" v ".jar")]
-      (build/install nil)))'
-```
-
 ## Task structure and simulator effects
 
-The JVM experiment consumes Spindel's `compiler.frontend/resolve-form`
+The JVM experiment consumes Spindel 0.2.223’s `compiler.frontend/resolve-form`
 at definition time. The [Foerster adapter](../src/org/replikativ/foerster/analysis/ir.clj)
 projects resolved effects and calls onto sites, constructors and supported
 Math operations. Both consumers use Spindel's `compiler.control`. The control pass owns binding order, branching, loop
