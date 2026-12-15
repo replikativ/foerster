@@ -60,22 +60,24 @@
   "Compile on first use. Keep one immutable binding, never a trace or a
   checkpoint. A changed input identity requires a fresh binding. A changed
   layout fails closed. The backend returns :bind and :value+grad."
-  [application address compile-series]
-  (let [{:keys [score] :as p} (plan application address)
-        last-binding (atom nil)]
-    (fn [t]
-      (let [xs (inputs p t)]
-        (locking last-binding
-          (let [{:keys [values executable]} @last-binding]
-            (if (and executable (every? true? (map identical? values xs)))
-              executable
-              (let [segments (residual/specialize score xs 100000)
-                    _ (when-not (= [address] (:addresses (first segments)))
-                        (refuse :multiple-coordinates address))
-                    bind (:bind executable)
-                    bound (if bind (assoc (bind segments) :bind bind) (compile-series segments))]
-                (reset! last-binding {:values xs :executable bound})
-                bound))))))))
+  ([application address compile-series]
+   (prepare application address residual/specialize compile-series))
+  ([application address specialize compile-series]
+   (let [{:keys [score] :as p} (plan application address)
+         last-binding (atom nil)]
+     (fn [t]
+       (let [xs (inputs p t)]
+         (locking last-binding
+           (let [{:keys [values executable]} @last-binding]
+             (if (and executable (every? true? (map identical? values xs)))
+               executable
+               (let [segments (specialize score xs 100000)
+                     _ (when-not (= [address] (:addresses (first segments)))
+                         (refuse :multiple-coordinates address))
+                     bind (:bind executable)
+                     bound (if bind (assoc (bind segments) :bind bind) (compile-series segments))]
+                 (reset! last-binding {:values xs :executable bound})
+                 bound)))))))))
 
 (defn kernel
   "A scalar HMC transition for a fixed address. Compose other moves for

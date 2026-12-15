@@ -11,6 +11,7 @@
   (terminals [id nat-int?] [n double?])
   (Expr [e :enforce]
         [:theta ?id] [:column ?id] [:literal ?n]
+        [:fold ?id ?e:init ?e:step] [:carry] [:input ?id]
         [:add ?e:l ?e:r] [:subtract ?e:l ?e:r]
         [:multiply ?e:l ?e:r] [:divide ?e:l ?e:r] [:square ?e] [:log ?e] [:softplus ?e])
   (Reduction [r :enforce] [:ordered-sum ?e])
@@ -56,7 +57,7 @@
 
 (def ^:private doubles-class (class (double-array 0)))
 
-(defn verify!
+(defn verify-folds!
   "Check the entire region before a backend reads a column or emits code."
   [{:keys [body columns addresses size] :as region}]
   (lang/check! NumericRegion body)
@@ -67,13 +68,34 @@
                  (every? #(and (instance? doubles-class %)
                                (= size (alength ^doubles %))) columns))
     (decline :invalid-layout))
-  (doseq [[op i] (tree-seq vector? #(filter vector? (rest %)) body)]
-    (case op
-      :theta (when (>= i (count addresses)) (decline :invalid-coordinate))
-      :column (when (>= i (count columns)) (decline :invalid-column))
-      :literal (scalar i)
-      nil))
+  (when (and (contains? region :folds) (not (map? (:folds region))))
+    (decline :invalid-fold))
+  (letfn [(check [[op x y z] series]
+            (case op
+              :fold
+              (let [{n :size xs :columns :as data} (get (:folds region) x)]
+                (when (or series (not (pos-int? n)) (> n Integer/MAX_VALUE)
+                          (not (vector? xs))
+                          (not-every? #(and (instance? doubles-class %)
+                                            (= n (alength ^doubles %))) xs))
+                  (decline :invalid-fold))
+                (check y nil)
+                (check z data))
+              :carry (when-not series (decline :unbound-carry))
+              :input (when (>= x (count (:columns series))) (decline :invalid-input))
+              :theta (when (>= x (count addresses)) (decline :invalid-coordinate))
+              :column (when (or series (>= x (count columns))) (decline :invalid-column))
+              :literal (scalar x)
+              (:square :log :softplus) (check x series)
+              (do (check x series) (check y series))))]
+    (check (second body) nil))
   region)
+
+(defn verify!
+  "The existing reduction ABI has no bindings for fold inputs."
+  [region]
+  (when (contains? region :folds) (decline :unsupported-fold))
+  (verify-folds! region))
 
 (defn- advance
   "Gaussian conditioning with a symbolic mean. A shared latent induces
@@ -148,19 +170,25 @@
 
 (defn interpret
   "Reference evaluation of a verified region in natural-coordinate order."
-  [{:keys [columns size body addresses]} theta]
+  [{:keys [columns size body addresses folds]} theta]
   (when-not (= (count theta) (count addresses)) (decline :dimension))
-  (letfn [(value [i [op x y]]
+  (letfn [(value [i data carry [op x y z]]
             (case op
+              :fold (let [{n :size xs :columns} (folds x)]
+                      (loop [j 0 state (value i data carry y)]
+                        (if (< j n)
+                          (recur (inc j) (value j xs state z))
+                          state)))
+              :carry carry
+              (:input :column) (aget ^doubles (data x) i)
               :literal x
               :theta (scalar (nth theta x))
-              :column (aget ^doubles (columns x) i)
-              :log (Math/log (double (value i x)))
-              :softplus (let [z (double (value i x))]
-                          (+ (max z 0.0) (Math/log1p (Math/exp (- (abs z))))))
-              :square (let [z (value i x)] (* z z))
-              :add (+ (value i x) (value i y))
-              :subtract (- (value i x) (value i y))
-              :multiply (* (value i x) (value i y))
-              :divide (/ (value i x) (value i y))))]
-    (scalar (reduce (fn [s i] (+ s (value i (second body)))) 0.0 (range size)))))
+              :log (Math/log (double (value i data carry x)))
+              :softplus (let [v (double (value i data carry x))]
+                          (+ (max v 0.0) (Math/log1p (Math/exp (- (abs v))))))
+              :square (let [v (value i data carry x)] (* v v))
+              :add (+ (value i data carry x) (value i data carry y))
+              :subtract (- (value i data carry x) (value i data carry y))
+              :multiply (* (value i data carry x) (value i data carry y))
+              :divide (/ (value i data carry x) (value i data carry y))))]
+    (scalar (reduce (fn [s i] (+ s (value i columns nil (second body)))) 0.0 (range size)))))

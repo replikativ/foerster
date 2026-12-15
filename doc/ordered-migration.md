@@ -214,3 +214,29 @@ frontier or an unknown callback can require finer granularity. Never fetch
 the next page speculatively or restart an executed prefix on suspension.
 For stochastic simulation, start with a deterministic microstep loop between
 observable events. Compare the complete event trace as well as terminal state.
+
+## Scalar simulation folds
+
+The experimental `residual/specialize-folds` target accepts an ordered
+score and a bounded iteration count. A deterministic loop with one real
+carry can yield a transition such as
+
+```clojure
+[:fold 0 [:column 0]
+ [:add [:multiply [:theta 0] [:carry]] [:input 0]]]
+```
+
+The fold reads the initial state from the outer score row. Each step sees
+the previous state and one row from the fold's own input columns. The first
+operand identifies that series in the region's `:folds` map. The transition
+can read coordinates. It cannot read the outer columns or another fold.
+The exit must return the carry. Zero steps return the original initializer.
+
+Binding still visits each iteration and compares the transition structure
+after separating data. It costs linear time and stores the input columns.
+Varying transition shapes, symbolic control and incompatible carries can
+decline. Loops containing score operations retain ordinary interpretation.
+The reference evaluator executes the recurrence in order. The reduction-only
+Raster adapter continues to use `residual/specialize` and `numeric/verify!`.
+A backend must explicitly support the extended layout and rebind its series
+before consuming `numeric/verify-folds!` output.

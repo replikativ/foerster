@@ -70,42 +70,99 @@
                     [:log [:add [:literal 1.0] [:square z]]]]]))
       (decline :invalid-law))))
 
-(defn- row [tree]
+(defn- row [tree column-op]
   ;; Only data leaves vary between rows. Never infer invariance from equal data.
   (let [values (volatile! [])
         budget (volatile! 512)]
     (letfn [(shape [[op x :as node] depth]
               (when (or (> depth 64) (neg? (vswap! budget dec))) (decline :expression-budget))
               (case op
-                :data [:column (dec (count (vswap! values conj x)))]
-                (:theta :literal) node
+                :data [column-op (dec (count (vswap! values conj x)))]
+                (:theta :literal :carry) node
+                :fold (let [[_ id init step] node]
+                        (when (= column-op :input) (decline :nested-fold))
+                        [:fold id (shape init (inc depth)) step])
                 (into [op] (map #(shape % (inc depth))) (rest node))))]
       [(shape tree 0) @values])))
 
-(defn- segment [coords rows]
-  (let [[body values] (first rows)]
-    (numeric/verify!
-     {:body [:ordered-sum body] :addresses coords :size (count rows)
-      :columns (mapv (fn [j] (double-array (map #(nth (second %) j) rows))) (range (count values)))})))
+(defn- columns [rows]
+  (mapv (fn [j] (double-array (map #(nth % j) rows))) (range (count (first rows)))))
 
-(defn specialize
+(defn- deterministic? [[_ steps]]
+  (every? (fn [[_ _ [op _ yes no]]]
+            (case op
+              :call true
+              :branch (and (deterministic? yes) (deterministic? no))
+              false))
+          steps))
+
+(defn- run-fold
+  "Abstract a single real carry. Execute each ground control decision under
+  the ordinary iteration budget. Require one stable transition shape, with
+  fresh input values per iteration. Site-bearing loops use the original path."
+  [folds body init step]
+  (let [slots (keep-indexed #(when (or (double? %2) (instance? Expr %2)) %1) init)]
+    (if-not (and (= 1 (count slots)) (deterministic? body))
+      (ir/run-iterations init step)
+      (let [slot (first slots)
+            initial (init slot)
+            carry (->Expr [:carry] nil)]
+        (loop [args (assoc init slot carry) transition nil rows []]
+          (let [[k v] (step args)]
+            (if (= :again k)
+              (let [state (v slot)
+                    next-args (assoc v slot carry)]
+                (when-not (and (or (double? state) (instance? Expr state))
+                               (not-any? symbolic? (assoc v slot nil)))
+                  (decline :unsupported-carry))
+                (let [[shape data] (row (:tree (expr state)) :input)]
+                  (when (and transition (not= transition shape)) (decline :varying-transition))
+                  (recur next-args shape (conj rows data))))
+              (do
+                (when-not (identical? v carry) (decline :unsupported-loop-exit))
+                [:return
+                 (if (empty? rows)
+                   initial
+                   (let [id (count @folds)]
+                     (vswap! folds assoc id {:size (count rows) :columns (columns rows)})
+                     (->Expr [:fold id (:tree (expr initial)) transition] nil)))]))))))))
+
+(defn- segment [coords folds rows]
+  (let [body (ffirst rows)
+        ids (keep (fn [[op id]] (when (= :fold op) id))
+                  (tree-seq vector? #(filter vector? (rest %)) body))]
+    (numeric/verify-folds!
+     (cond-> {:body [:ordered-sum body] :addresses coords :size (count rows)
+              :columns (columns (mapv second rows))}
+       (seq ids) (assoc :folds (select-keys folds ids))))))
+
+(defn- specialize*
   "Retain unconstrained continuous latents. Only consecutive terms with
   identical expression structure share a loop. No global score reordering."
+  [{:keys [dialect eliminate] :as program} inputs loop-budget folds]
+  (when-not (and (= :score dialect) (nil? eliminate)) (decline :expected-full-score))
+  (let [coords (volatile! [])
+        rows (volatile! [])
+        site (fn [{:keys [kind law value weight]}]
+               (case kind
+                 :factor (vswap! rows conj (row (:tree (expr weight)) :column))
+                 :logpdf (do (when-not (instance? Law law) (decline :invalid-law))
+                             (vswap! rows conj (row (density law value) :column)))
+                 (decline :unsupported-site))
+               value)]
+    (ir/execute program inputs
+                {:ground ground :law law :invoke invoke :site site :loop-budget loop-budget
+                 :run-loop (when folds (partial run-fold folds))
+                 :lookup #(->Expr [:theta (dec (count (vswap! coords conj %)))] nil)
+                 :pack #(if (some symbolic? %) (->Product %) %)})
+    (when (empty? @coords) (decline :no-coordinates))
+    (mapv (partial segment @coords (when folds @folds)) (partition-by first @rows))))
+
+(defn specialize
   ([program inputs] (specialize program inputs nil))
-  ([{:keys [dialect eliminate] :as program} inputs loop-budget]
-   (when-not (and (= :score dialect) (nil? eliminate)) (decline :expected-full-score))
-   (let [coords (volatile! [])
-         rows (volatile! [])
-         site (fn [{:keys [kind law value weight]}]
-                (case kind
-                  :factor (vswap! rows conj (row (:tree (expr weight))))
-                  :logpdf (do (when-not (instance? Law law) (decline :invalid-law))
-                              (vswap! rows conj (row (density law value))))
-                  (decline :unsupported-site))
-                value)]
-     (ir/execute program inputs
-                 {:ground ground :law law :invoke invoke :site site :loop-budget loop-budget
-                  :lookup #(->Expr [:theta (dec (count (vswap! coords conj %)))] nil)
-                  :pack #(if (some symbolic? %) (->Product %) %)})
-     (when (empty? @coords) (decline :no-coordinates))
-     (mapv (partial segment @coords) (partition-by first @rows)))))
+  ([program inputs loop-budget] (specialize* program inputs loop-budget nil)))
+
+(defn specialize-folds
+  "For targets supporting scalar recurrences. No change to reduction-only backends."
+  [program inputs loop-budget]
+  (specialize* program inputs loop-budget (volatile! {})))

@@ -8,6 +8,7 @@
             [org.replikativ.foerster.ordered.force :as force]
             [org.replikativ.foerster.ordered.joint :as joint]
             [org.replikativ.foerster.ordered.numeric :as numeric]
+            [org.replikativ.foerster.ordered.residual :as residual]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.async :as async]
             [org.replikativ.foerster.runtime.trace :as trace]
@@ -251,20 +252,65 @@
     (let [calls (atom 0)
           app (a/application driven-simulator calls mode inputs)
           simulate (fn [theta] (reduce #(+ (* theta %1) %2) 0.0 inputs))
-          force-at (force/prepare app :theta
+          force-at (force/prepare app :theta residual/specialize-folds
                                   (fn [segments]
                                     (fn [x] (reduce + (map #(numeric/interpret % [x]) segments)))))]
       (is (zero? @calls))
       (with-trace app
         (fn [t]
           (is (= (simulate (get-in t [:trace/entries :theta :value])) (:trace/result t)))
-          (if (= 64 (count inputs))
-            ;; An expanded recurrence exceeds the numerical expression budget.
-            ;; The original task has already completed and must not be retried.
-            (is (= :expression-budget (refusal #(force-at t))))
-            (let [score (force-at t)]
-              (doseq [x [-0.75 0.0 0.5]]
-                (is (< (abs (- (score x)
-                               (+ (d/logpdf (d/normal 0 1) x)
-                                  (d/logpdf (d/normal (simulate x) 0.5) 1.0)))) 1.0e-10)))))
+          (let [score (force-at t)]
+            (doseq [x [-0.75 0.0 0.5]]
+              (is (< (abs (- (score x)
+                             (+ (d/logpdf (d/normal 0 1) x)
+                                (d/logpdf (d/normal (simulate x) 0.5) 1.0)))) 1.0e-10))))
           (is (= 1 @calls)))))))
+
+(deftest folded-simulator
+  (let [plan (force/plan (a/application driven-simulator (atom 0) :direct []) :theta)
+        compile-data #(residual/specialize-folds (:score plan) [%] 10001)
+        shape (atom nil)]
+    (doseq [n [0 1 64 10000]
+            :let [inputs (mapv #(Math/sin (* 0.1 %)) (range n))
+                  segments (compile-data inputs)
+                  body (:body (last segments))]]
+      (when (pos? n)
+        (is (= n (get-in (last segments) [:folds 0 :size])))
+        (is (= body (or @shape (reset! shape body)))))
+      (doseq [x [-0.75 0.0 0.875]]
+        (let [result (reduce #(+ (* x %1) %2) 0.0 inputs)]
+          (is (< (abs (- (reduce + (map #(numeric/interpret % [x]) segments))
+                         (+ (d/logpdf (d/normal 0 1) x)
+                            (d/logpdf (d/normal result 0.5) 1.0)))) 1.0e-10)))))
+    (is (= :loop-budget
+           (refusal #(residual/specialize-folds (:score plan) [[1.0 2.0]] 2))))))
+
+(deftest fold-verification
+  (let [step [:add [:carry] [:input 0]]
+        fold [:fold 0 [:literal 0.0] step]
+        r {:size 1 :addresses [:x] :columns []
+           :folds {0 {:size 2 :columns [(double-array [2.0 3.0])]}}
+           :body [:ordered-sum fold]}]
+    (is (= 5.0 (numeric/interpret (numeric/verify-folds! r) [1.0])))
+    (is (= :unsupported-fold (refusal #(numeric/verify! r))))
+    (is (= :invalid-fold (refusal #(numeric/verify-folds! (assoc-in r [:folds 0 :size] 3)))))
+    (doseq [[node expected] [[[:carry] :unbound-carry]
+                             [[:input 0] :invalid-input]
+                             [[:fold 0 [:carry] step] :unbound-carry]
+                             [(assoc fold 3 [:input 1]) :invalid-input]
+                             [(assoc fold 3 fold) :invalid-fold]
+                             [(assoc fold 3 [:theta 1]) :invalid-coordinate]]]
+      (is (= expected (refusal #(numeric/verify-folds! (assoc r :body [:ordered-sum node]))))))))
+
+(deftest fold-requires-uniform-transition
+  (let [model (a/model []
+                       (let [x (sample (d/normal 0 1) :id :x)
+                             s (loop [i 0 s 1.0]
+                                 (if (< i 5)
+                                   (recur (inc i) (if (zero? i) (+ x s) (* x s)))
+                                   s))]
+                         (observe (d/normal s 1) 1.0 :id :y)
+                         x))
+        {:keys [score]} (force/plan (a/application model) :x)]
+    (is (= :varying-transition (refusal #(residual/specialize-folds score [] 100))))
+    (is (seq (residual/specialize score [] 100)))))
