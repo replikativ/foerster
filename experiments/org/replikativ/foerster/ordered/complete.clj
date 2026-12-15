@@ -1,7 +1,7 @@
 (ns org.replikativ.foerster.ordered.complete
   "Experimental whole-score planning. No partial region or trace can enter
   through this boundary. The only result ABI is the ordered sample vector."
-  (:require [org.replikativ.foerster.analysis :as a]
+  (:require [org.replikativ.foerster.ordered.plan :as structure]
             [org.replikativ.foerster.ordered.anf :as anf]
             [org.replikativ.foerster.ordered.residual :as residual]
             [org.replikativ.foerster.ordered.score :as score]))
@@ -9,24 +9,11 @@
 (defn- refuse [reason]
   (throw (ex-info "Cannot prepare a whole numerical chain" {:reason reason})))
 
-(defn- coordinates [steps result]
-  (let [defs (into {} (map (fn [[_ id op]] [[:use id] op])) steps)
-        samples (vec (for [[_ id [op _ law addr]] steps :when (= :sample op)]
-                       (let [[kind ctor args] (defs law)]
-                         (when-not (and (= :law kind) (= :real (a/support (symbol (name ctor))))
-                                        (= :lit (first addr)) (keyword? (second addr)))
-                           (refuse :unsupported-site))
-                         {:id id :address (second addr) :mean (first args) :scale (second args) :ctor ctor})))
-        [op args] (defs result)]
-    (when-not (and (seq samples) (= :vector op) (= args (mapv #(vector :use (:id %)) samples)))
-      (refuse :result-layout))
-    samples))
-
 (defn- offsets [samples]
   ;; x_i = x_parent + scale_i * z_i is triangular. Restrict the first
   ;; implementation to direct parent references and positive literals.
   (let [indices (zipmap (map #(vector :use (:id %)) samples) (range))]
-    (vec (for [[i {:keys [mean scale ctor id]}] (map-indexed vector samples)
+    (vec (for [[i {:keys [ctor id] [mean scale] :params}] (map-indexed vector samples)
                :let [parent (indices mean) [kind sd] scale]
                :when (and (some? parent) (< parent i) (= ctor 'org.replikativ.foerster.dist/normal)
                           (= kind :lit) (number? sd) (pos? (double sd)) (Double/isFinite (double sd)))]
@@ -55,14 +42,12 @@
   residual interpreter."
   ([app] (plan app {}))
   ([app {:keys [noncenter?]}]
-   (let [[model inputs] (or (a/application-parts app) (refuse :opaque-factory))
-         original (anf/prepare model)
-         [_ steps [_ result]] (:body original)
-         samples (coordinates steps result)
+   (let [[{:keys [model samples returns-samples?] lowered :score} inputs] (structure/whole app)
+         _ (when-not (and (seq samples) returns-samples?) (refuse :result-layout))
+         _ (when-not (every? :real? samples) (refuse :unsupported-site))
          addresses (mapv :address samples)
          changes (if noncenter? (offsets samples) [])
-         model-ir (if (seq changes) (rewrite original changes) original)
-         program (score/lower model-ir)
+         program (if (seq changes) (score/lower (rewrite model changes)) @lowered)
          segments (residual/specialize program inputs 100000)]
      ;; A nested sample that executed would add a coordinate. Symbolic
      ;; branching and address or loop demands already decline in specialize.

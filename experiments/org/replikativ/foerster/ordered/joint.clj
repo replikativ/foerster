@@ -1,46 +1,21 @@
 (ns org.replikativ.foerster.ordered.joint
   "Fixed joint random walks over straight-line scalar sites. The score IR
   supplies candidates only. Trace replay still evaluates the whole suffix."
-  (:require [org.replikativ.foerster.analysis :as a]
-            [org.replikativ.foerster.dist :as d]
+  (:require [org.replikativ.foerster.dist :as d]
             [org.replikativ.foerster.moves.hmc :as hmc]
             [org.replikativ.foerster.moves.kernel :as k]
-            [org.replikativ.foerster.ordered.regions :as regions]
+            [org.replikativ.foerster.ordered.plan :as plan]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.trace :as trace]
             [org.replikativ.spindel.savepoint :as sp]))
 
-(defn- runs [score]
-  ;; Only root instructions dominate the normal exit. Never concatenate
-  ;; across control flow, an unsupported sample or a region boundary.
-  (let [steps (second (:body score))
-        laws (into {} (for [[_ id [op q]] steps :when (= :law op)]
-                        ;; ANF verifies constructor namespace and metadata.
-                        [[:use id] (a/support (symbol (name q)))]))
-        events (keep (fn [[_ _ [op source law addr]]]
-                       (cond
-                         (#{:loop :branch} op) ::fence
-                         (and (= :logpdf op) (= :sample (:kind source)))
-                         (if (and (= :real (laws law))
-                                  (= :lit (first addr)) (keyword? (second addr)))
-                           addr ::fence))) steps)]
-    (for [run (partition-by #(= ::fence %) events)
-          :when (and (not= ::fence (first run)) (< 1 (count run)))]
-      (mapv second run))))
-
 (defn groups
-  "Ordered fixed-address candidates. Empty means leave ordinary inference
-  in place. Does not evaluate the application or train on the live trace."
+  "Fixed-address candidates from the shared structural analysis."
   [app]
-  (if-let [[model] (a/application-parts app)]
-    (let [entries (try (regions/discover model)
-                       (catch clojure.lang.ExceptionInfo e
-                         (if (= :unsupported-definition (:reason (ex-data e))) [] (throw e))))
-          scores (keep :score entries)
-          counts (frequencies (for [score scores [_ _ [op addr]] (second (:body score))
-                                    :when (= :lookup op)] addr))]
-      (filterv #(every? (fn [x] (= 1 (counts [:lit x]))) %) (mapcat runs scores)))
-    []))
+  (try
+    (:groups (first (plan/parts app)))
+    (catch clojure.lang.ExceptionInfo e
+      (if (#{:opaque-factory :unsupported-definition} (:reason (ex-data e))) [] (throw e)))))
 
 (defn- valid? [addresses targets t]
   (and (not (:trace/pending t)) (not (:trace/error t))

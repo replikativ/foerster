@@ -1,11 +1,10 @@
 (ns org.replikativ.foerster.ordered.force
   "An experimental one-coordinate HMC move. The proposal reads only the
   retained prefix of its own trace. Spindel replays the original model."
-  (:require [org.replikativ.foerster.analysis :as analysis]
-            [org.replikativ.foerster.dist :as dist]
+  (:require [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.moves.hmc :as hmc]
             [org.replikativ.foerster.moves.kernel :as k]
-            [org.replikativ.foerster.ordered.regions :as regions]
+            [org.replikativ.foerster.ordered.plan :as structure]
             [org.replikativ.foerster.ordered.residual :as residual]
             [org.replikativ.foerster.runtime.region :as region]
             [org.replikativ.foerster.runtime.trace :as trace]
@@ -18,16 +17,11 @@
   "Select a single directly addressed sample. Static arguments are retained
   only if the region actually uses them. Locals require a recorded slot."
   [application address]
-  (let [[model args] (or (analysis/application-parts application) (refuse :opaque-factory address))
-        entries (regions/discover model)
-        candidates (for [{:keys [score]} entries
-                         [_ _ op] (second (:body score))
-                         :when (= op [:lookup [:lit address]])] score)
-        recorded (into {} (for [{:keys [binding recorded-at]} entries
-                                :when (and binding recorded-at)]
-                            [(into [:local] binding) recorded-at]))]
+  (let [[{:keys [entries recorded]} args] (structure/parts application)
+        candidates (for [{:keys [score samples]} entries
+                         sample samples :when (= address (:address sample))] score)]
     (when-not (and (keyword? address) (= 1 (count candidates))) (refuse :ambiguous-target address))
-    (let [score (first candidates)]
+    (let [score @(first candidates)]
       {:address address :score score
        :sources (mapv (fn [[kind i :as slot]]
                         (case kind
