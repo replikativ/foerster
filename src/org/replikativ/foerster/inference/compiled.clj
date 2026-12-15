@@ -60,34 +60,37 @@
   "Why the instance graph `g` cannot be compiled: a vector of reasons, empty
   when it can."
   [{:keys [sites loops unknown result]}]
-  (vec
-   (concat
-    (when (nil? result) [{:reason :unknown-result}])
-    (when-not (dag/bounded? (:expr result) expression-budget)
-      [{:reason :expression-budget :output :result}])
-    ;; A symbolic loop body describes dependencies, never a single execution.
-    (for [[id loop-info] loops :when (not (:unrolled loop-info))]
-      {:reason :unresolved-loop :loop id})
-    (for [[address n] (frequencies (keep (fn [[_ s]] (when-not (:structural? s) (:address s))) sites))
-          :when (> n 1)]
-      {:reason :duplicate-address :address address})
-    (for [[n s] (sort-by key sites)
-          :let [expr (dist-expr s)]
-          reason [(when (symbolic-address? (:address s)) :symbolic-address)
-                  (when (seq (:control s)) :value-dependent-structure)
-                  (when (seq (:path s)) :unknown-test)
-                  (when-not (dag/bounded? expr expression-budget) :expression-budget)
-                  (when (nil? expr)
-                    (if (= :factor (:kind s)) :unknown-factor :unknown-distribution))
-                  (when (and (= :observed (:kind s)) (not (contains? (:observed s) :value))) :unknown-observation)
-                  (when (and (= :latent (:kind s))
-                             (not (get-in s [:dist :continuous?]))
-                             (not (#{:real :interval :positive :unit-interval}
-                                   (get analysis/support (get-in s [:dist :ctor])))))
-                    :not-continuous)]
-          :when reason]
-      {:reason reason :site n :address (:address s)})
-    (map (fn [u] {:reason :unknown :what (:reason u)}) unknown))))
+  (let [rows (mapv (fn [[n s]] [n s (dist-expr s)]) (sort-by key sites))
+        overflow (dag/first-overflow (cons [:result (:expr result)]
+                                           (map (fn [[n _ expr]] [n expr]) rows))
+                                     expression-budget)]
+    (vec
+     (concat
+      (when (nil? result) [{:reason :unknown-result}])
+      (when (= overflow :result)
+        [{:reason :expression-budget :output :result}])
+      ;; A symbolic loop body describes dependencies, never a single execution.
+      (for [[id loop-info] loops :when (not (:unrolled loop-info))]
+        {:reason :unresolved-loop :loop id})
+      (for [[address n] (frequencies (keep (fn [[_ s]] (when-not (:structural? s) (:address s))) sites))
+            :when (> n 1)]
+        {:reason :duplicate-address :address address})
+      (for [[n s expr] rows
+            reason [(when (symbolic-address? (:address s)) :symbolic-address)
+                    (when (seq (:control s)) :value-dependent-structure)
+                    (when (seq (:path s)) :unknown-test)
+                    (when (= overflow n) :expression-budget)
+                    (when (nil? expr)
+                      (if (= :factor (:kind s)) :unknown-factor :unknown-distribution))
+                    (when (and (= :observed (:kind s)) (not (contains? (:observed s) :value))) :unknown-observation)
+                    (when (and (= :latent (:kind s))
+                               (not (get-in s [:dist :continuous?]))
+                               (not (#{:real :interval :positive :unit-interval}
+                                     (get analysis/support (get-in s [:dist :ctor])))))
+                      :not-continuous)]
+            :when reason]
+        {:reason reason :site n :address (:address s)})
+      (map (fn [u] {:reason :unknown :what (:reason u)}) unknown)))))
 
 (defrecord ^:private LatentRead [site])
 

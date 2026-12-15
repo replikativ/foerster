@@ -110,12 +110,12 @@
                     (body @bindings result)))))]
       (block expr (constantly nil)))))
 
-(defn bounded?
-  "Bound code expansion before emission. Charge shared nodes once within a
-  straight-line block. Each conditional arm starts a fresh block, which
-  conservatively charges dominating expressions again. Stop at the limit
-  even when branching would expand a small DAG exponentially."
-  [expr limit]
+(defn first-overflow
+  "First label in [label expression] pairs exceeding the per-root limit.
+  The union of several roots bounds every constituent root. Reuse a visit
+  table until that union grows too large, then retry just the current root
+  with an empty table. Each conditional arm has its own lexical scope."
+  [roots limit]
   (let [remaining (volatile! limit)]
     (letfn [(visit [^IdentityHashMap seen x]
               (cond
@@ -127,4 +127,11 @@
                 (and (visit seen (second x))
                      (every? #(visit (IdentityHashMap.) %) (nnext x)))
                 :else (every? #(visit seen %) (children x))))]
-      (visit (IdentityHashMap.) expr))))
+      (loop [seen (IdentityHashMap.) pending (seq roots)]
+        (when-let [[label expr] (first pending)]
+          (let [fresh? (.isEmpty seen)]
+            (cond
+              (visit seen expr) (recur seen (next pending))
+              fresh? label
+              :else (do (vreset! remaining limit)
+                        (recur (IdentityHashMap.) pending)))))))))

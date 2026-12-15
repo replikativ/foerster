@@ -41,9 +41,8 @@ does bounded work.
   The 512-node expansion budget per site expression or result limits
   duplication across branches. It is a conservative planning heuristic,
   with no guarantee on JVM bytecode size. It does not limit the number
-  of observations. The public graph still lacks source evaluation order
-  for independent bindings. This is a reason to keep the ordered IR work
-  separate from this optimization.
+  of observations. Compiler-specific ordering information stays out of
+  the public dependency graph.
 
 A local JDK 25 probe compared warmed density functions with eight
 doublings and with 128 ordinary observations. The shared case was faster
@@ -53,6 +52,76 @@ boxed arithmetic in Normal scoring. Loading both emitters against the
 same analyzer in one JVM gave equal steady-state allocation for that
 case. The process-level difference remains unexplained. These microbenchmarks
 do not establish an end-to-end inference speedup.
+
+### From a definition to an executable
+
+The JVM static path has five stages. The user still writes `analysis/model`.
+The ordinary task remains available to tracing and continues to own effects.
+
+1. **Resolve the definition.** [ir/resolve-form](../src/org/replikativ/foerster/analysis/ir.clj)
+   produces nested operations with ordered operands. Each lexical binding
+   has a definition-local integer ID. Branch arms and loop bodies remain
+   separate blocks. A call through a local cannot accidentally resolve to
+   an effect or distribution with the same spelling. The model retains
+   this immutable program and the original source for existing consumers.
+2. **Interpret a particular input.** [analysis/walk](../src/org/replikativ/foerster/analysis.clj)
+   propagates constants, dependencies and residual expressions. A concrete
+   loop can carry symbolic samples if its control is known. It records
+   each iteration once. On ambiguous control or budget exhaustion the
+   interpreter restores its local graph snapshot and derives the symbolic
+   loop summary. This rollback only affects analysis data. No model effect
+   has run. Public plate discovery still uses the dependency fixed point.
+3. **Project dependencies and validate strict uses.** An eager operation
+   that might throw gets an instruction ID, a branch scope and its position
+   among the sites. The compiler projection stores the instruction table
+   once. Sites retain the IDs they need. The public graph omits this
+   compiler state. Discarded checks and unconsumed constructors still
+   prevent emission. An unsupported operation also blocks explicit
+   compilation, including a discarded callback. Explicit requests can
+   still accept supplied distributions and implicit site addresses.
+4. **Choose an execution strategy.** [planning](../src/org/replikativ/foerster/inference/planning.clj)
+   checks capabilities and graph eligibility. The builder captures that
+   specific graph. Materializing the plan twice gives fresh scorer state
+   without repeating resolution, interpretation or validation. Direct
+   compilation checks its own input. Independent calls to explanation
+   and planning still specialize separately.
+5. **Emit the requested outputs.** [compiled](../src/org/replikativ/foerster/inference/compiled.clj)
+   selects the instructions needed for a draw, a joint score, observation
+   scores or a result. Within an output the scheduler restores definition
+   order before splitting methods. Branch-local steps stay inside their
+   own arm. A density-only request skips generating draw and result code.
+   The expression budget reports the first oversized root. Small roots
+   share a traversal while their union fits. When the union exceeds the
+   limit the current root gets its own check.
+
+For example, if `a` and `b` can both throw, a model that binds `a` before
+`b` and returns `[b a]` must report a failure in `a` first. Reconstructing
+only the final vector loses that information. The scheduled form visits
+`a`, then `b`, then builds the vector from the two saved values. The same
+rule applies when the two uses are in different observation chunks.
+
+**Evidence.** [Interpreter tests](../test/org/replikativ/foerster/ir_test.clj)
+compare the result, addresses, per-site scores and summed density with
+ordinary Spindel traces at the same sampled coordinates. The comparison
+covers zero, one and three observations with two dependent latents and
+a branch in the initial state. The audit exercises larger instances.
+A local comparison with Foerster `f2ea009` on 216 task bodies (508 sites)
+found no differences in site counts, fact-kind frequencies, site kinds,
+reads, control, address dependencies, loop membership or escapes. This
+checks graph compatibility on that corpus. It does not certify the
+semantics of every Clojure construct.
+
+**Remaining boundaries.** This is a Foerster front end for structured
+static models. Spindel still expands its task independently. An
+environment-sensitive macro may see a different expansion and is ineligible
+for automatic compilation. Host effects, exception regions, closures,
+dynamic control over sites and asynchronous work remain on the ordinary
+path. There is no shared CPS export or new scheduling authority here.
+The experimental terminal compiler still has its own analyzer.
+The graph, stored program and source all contribute to definition size.
+Expression reuse is scoped to an output and generated method. This work
+does not implement a cross-method value cache or eliminate all repeated
+set operations on long recurrences.
 
 ## Evidence on main
 

@@ -86,6 +86,37 @@
          :task (compile-status task-form) :model (compile-status model-form)
          :model-without-graph (with-redefs [a/analyze-form (constantly {})] (compile-status model-form)))))
 
+;; Count graph visits independently of runtime scores. Only the counter is
+;; static here. The running sum depends on both latent values.
+(def recurrence
+  (a/model [ys]
+           (let [x (sample (d/normal 0.0 1.0) :id :x)
+                 u (+ x x)
+                 z (sample (d/normal u 1.0) :id :z)
+                 v (if (pos? z) (+ u z) (- u z))]
+             (loop [i 0 s v]
+               (if (< i (count ys))
+                 (do (observe (d/normal s 1.0) (nth ys i) :id [:y i])
+                     (recur (inc i) (+ s x)))
+                 [x z s])))))
+
+(defn check-recurrence [n]
+  (let [ys (vec (repeat n 0.5))
+        walk a/walk
+        visits (volatile! 0)
+        graph (with-redefs [a/walk (fn [st op]
+                                     (when (= :site (first op)) (vswap! visits inc))
+                                     (walk st op))]
+                (c/automatic-graph recurrence [ys]))
+        ^com.sun.management.ThreadMXBean bean (java.lang.management.ManagementFactory/getThreadMXBean)
+        start (.getCurrentThreadAllocatedBytes bean)
+        reasons (c/refusals graph)
+        bytes (- (.getCurrentThreadAllocatedBytes bean) start)]
+    (prn :observations n :site-visits @visits :validation-bytes bytes
+         :refusal (first reasons))))
+
+(doseq [n [32 128 256 512 1000]] (check-recurrence n))
+
 (tc/install!)
 (measured :definition-with-terminal #(eval form))
 (shutdown-agents)

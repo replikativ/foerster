@@ -73,7 +73,7 @@
 (deftest code-never-traverses-quoted-data
   (let [data (lazy-seq (throw (AssertionError. "unexpected realization")))
         expr (list 'quote data)]
-    (is (dag/bounded? expr 1))
+    (is (nil? (dag/first-overflow [[:root expr]] 1)))
     (is (identical? expr (dag/code expr identity)))))
 
 (deftest quoted-data-and-metadata
@@ -113,3 +113,18 @@
     (is (= :trace (:backend explanation)))
     (is (= :expression-budget (-> explanation :reasons first :reason)))
     (is (= 4.0 ((:result (c/compile-model m 4)) (double-array [1.0]))))))
+
+(deftest shared-budget-matches-independent-checks
+  (let [a (list 'inc 'x)
+        b (list 'inc a)
+        c (list 'inc b)
+        d (list 'if a c c)
+        roots [a b c d (list 'inc 'y) (list '+ a a) [a b] [c d]]]
+    (doseq [n (range 1 13)
+            start (range (count roots))]
+      (let [pairs (map-indexed vector (drop start roots))]
+        (is (= (some #(dag/first-overflow [%] n) pairs)
+               (dag/first-overflow pairs n)))))
+    (is (nil? (dag/first-overflow [[0 b] [1 (list 'inc 'y)]] 2)))
+    (is (= 1 (dag/first-overflow [[0 b] [1 c]] 2)))
+    (is (= :branch (dag/first-overflow [[:branch d]] 7)))))
