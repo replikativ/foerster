@@ -41,7 +41,7 @@
         ;; facade (selectors are foerster's `select`), commands return a status.
         ;; 0.2.214 prepares resolved effect sites and accepts inline replay
         ;; decisions with world-neutral application updates (#488).
-        org.replikativ/spindel {:mvn/version "0.2.214"}
+        org.replikativ/spindel {:mvn/version "0.2.221-ordered-86b8cb8f"}
         ;; seeds: generator states from content hashes (`foerster.random`)
         org.replikativ/hasch {:mvn/version "0.4.104"}
         org.replikativ/logging {:mvn/version "0.1.3"}}

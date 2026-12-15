@@ -128,10 +128,26 @@ shared, but the existing JVM graph walker and the ordered normalizer are
 parallel implementations. Deleting the graph walker or automatically
 dispatching to the dense sampler now would lose functionality.
 
+## Local dependency for this experiment
+
+The branch pins a local Maven artifact from Spindel commit `86b8cb8f`.
+Run this in that Spindel checkout before running Foerster. The custom
+version keeps official Maven artifacts untouched. Switch to a released
+version before publishing this branch.
+
+```sh
+clojure -M:build -e '(load-file "build.clj")
+  (let [v "0.2.221-ordered-86b8cb8f"]
+    (with-redefs [build/version v build/jar-file (str "target/spindel-" v ".jar")]
+      (build/install nil)))'
+```
+
 ## Task structure and simulator effects
 
-The JVM experiment now shares [ordered control](../experiments/org/replikativ/foerster/ordered/control.clj)
-between two consumers. The control pass owns binding order, branching, loop
+The JVM experiment consumes Spindel's `compiler.frontend/resolve-form`
+at definition time. The [Foerster adapter](../src/org/replikativ/foerster/analysis/ir.clj)
+projects resolved effects and calls onto sites, constructors and supported
+Math operations. Both consumers use Spindel's `compiler.control`. The control pass owns binding order, branching, loop
 parameters, SSA scope checks and partitioning at refusals. It has no inference
 dependencies. [EffectANF](../experiments/org/replikativ/foerster/ordered/effect.clj)
 describes ordinary first-order task fragments for inspection. Its calls can
@@ -151,8 +167,9 @@ through a dominating deterministic site. An arbitrary result from a handler
 does not automatically count as recorded. See the [sensor regression](../experiments/org/replikativ/foerster/ordered_force_test.clj)
 for the same local force with immediate and external delivery.
 
-This still uses Spindel's internal JVM breakpoint map. It is a discovery
-prototype, with the same restricted source coverage as the model resolver.
+The installed Spindel frontend owns the breakpoint snapshot. This is still
+a source inspection pass separate from partial-cps inversion. It supports
+the same restricted source fragment as the previous model resolver.
 A production interface should expose occurrences from the task compiler in
 the actual lexical environment, including scope boundaries. Partial-cps
 already caches expansions and lexical extensions within one inversion and

@@ -233,3 +233,38 @@
                              (+ (d/logpdf (d/normal 0 1) x)
                                 (d/logpdf (d/normal x 1) 2.0)))) 1.0e-10))))
           (is (= 1 @calls)))))))
+
+(def driven-simulator
+  (a/model [calls mode inputs]
+           (let [forcing (deterministic (sensor calls mode inputs) :id :forcing)
+                 theta (sample (d/normal 0 1) :id :theta)
+                 state (loop [i 0 state 0.0]
+                         (if (< i (count forcing))
+                           (recur (inc i) (+ (* theta state) (nth forcing i)))
+                           state))]
+             (observe (d/normal state 0.5) 1.0 :id :measurement)
+             state)))
+
+(deftest simulator-between-effects
+  (doseq [mode [:direct :delayed]
+          inputs [[] [2.0] [0.5 0.25 -1.0 2.0] (vec (repeat 64 0.125))]]
+    (let [calls (atom 0)
+          app (a/application driven-simulator calls mode inputs)
+          simulate (fn [theta] (reduce #(+ (* theta %1) %2) 0.0 inputs))
+          force-at (force/prepare app :theta
+                                  (fn [segments]
+                                    (fn [x] (reduce + (map #(numeric/interpret % [x]) segments)))))]
+      (is (zero? @calls))
+      (with-trace app
+        (fn [t]
+          (is (= (simulate (get-in t [:trace/entries :theta :value])) (:trace/result t)))
+          (if (= 64 (count inputs))
+            ;; An expanded recurrence exceeds the numerical expression budget.
+            ;; The original task has already completed and must not be retried.
+            (is (= :expression-budget (refusal #(force-at t))))
+            (let [score (force-at t)]
+              (doseq [x [-0.75 0.0 0.5]]
+                (is (< (abs (- (score x)
+                               (+ (d/logpdf (d/normal 0 1) x)
+                                  (d/logpdf (d/normal (simulate x) 0.5) 1.0)))) 1.0e-10)))))
+          (is (= 1 @calls)))))))

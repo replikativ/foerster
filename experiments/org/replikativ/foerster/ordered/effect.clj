@@ -1,7 +1,7 @@
 (ns org.replikativ.foerster.ordered.effect
   "Inspection of resolved, non-probabilistic task fragments. Neither a call
   nor an effect in this representation grants permission to execute it."
-  (:require [org.replikativ.foerster.ordered.control :as control]
+  (:require [org.replikativ.spindel.compiler.control :as control]
             [org.replikativ.foerster.ordered.language :as lang]))
 
 (defn- instruction [op data args operand]

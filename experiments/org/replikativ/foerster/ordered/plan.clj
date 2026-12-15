@@ -1,7 +1,7 @@
 (ns org.replikativ.foerster.ordered.plan
   "Definition-level analysis for ordered inference. Structure is shared
   across consumers. No world state or machine code here."
-  (:require [org.replikativ.foerster.ordered.control :as control]
+  (:require [org.replikativ.spindel.compiler.control :as control]
             [org.replikativ.foerster.analysis :as analysis]
             [org.replikativ.foerster.ordered.anf :as anf]
             [org.replikativ.foerster.ordered.score :as score]

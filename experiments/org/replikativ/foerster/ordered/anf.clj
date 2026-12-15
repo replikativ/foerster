@@ -1,7 +1,7 @@
 (ns org.replikativ.foerster.ordered.anf
   "Normalize the resolved definition without evaluating user expressions.
   Blocks own ordered bindings. Branches share only dominating values."
-  (:require [org.replikativ.foerster.ordered.control :as control]
+  (:require [org.replikativ.spindel.compiler.control :as control]
             [org.replikativ.foerster.analysis :as analysis]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.ordered.language :as lang]
