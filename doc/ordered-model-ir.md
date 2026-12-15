@@ -462,3 +462,30 @@ deliberately mismatched conditional trace that loses its second address.
 The runtime check scans trace order, so measure this cost for large
 traces before considering default use. Group eligibility says nothing
 about the quality of a Gaussian approximation.
+
+### Joint HMC with a fixed numerical force
+
+`joint/trajectory` takes the application, a binding with `:addresses`
+and `:value+grad`, a positive step size and a positive step count. It
+checks group membership at construction and trace eligibility at each
+move. The binding must be immutable and deterministic in the ordered
+position vector alone. No mutable trajectory history, live reads or
+gradients conditioned on the previous endpoint are permitted. As with
+the scalar force, a custom binding is a caller obligation.
+
+The existing HMC driver accepts an optional group descriptor from its
+internal site adapter. It still draws independent standard Gaussian
+momenta and uses the same identity-mass leapfrog integrator. The decoder
+maps the endpoint back to site values. Ordinary multi-target replay
+starts from the first target. A reverse move requires the complete
+proposed group in order with every expected draw present. A missing site
+forces rejection. Otherwise the acceptance statistic uses the full trace
+MH ratio and kinetic energy difference. A grouped force is conservatively
+marked incomplete because the adapter cannot prove full score coverage.
+
+This allows a local differentiable subprogram to propose changes to all
+its latents even if a downstream task awaits external input. The suffix
+must be replayable and runs once per finite endpoint. A separate fixed
+surrogate may include additional likelihood terms. Neither option needs
+to differentiate the live task. The prototype does not adapt step size,
+learn a mass matrix, or implement NUTS.

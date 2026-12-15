@@ -171,3 +171,35 @@
           (is (= ##-Inf (:log-ratio result)))
           (is (false? (:accepted? result)))
           (is (identical? t (:trace result))))))))
+
+(deftest joint-trajectory-ratio
+  (let [app (a/application pair)
+        ;; Deliberately omit the likelihood and the x -> z dependence.
+        binding {:addresses [:x :z] :value+grad (fn [q] [nil (mapv - q)])}
+        step (k/custom-step (joint/trajectory app binding 0.25 1))
+        score (fn [[x z]] (* -0.5 (+ (* x x) (* (- z x) (- z x)) (* (+ x z) (+ x z)))))
+        kinetic (fn [p] (* 0.5 (reduce + (map * p p))))]
+    (is (= :invalid-integrator (refusal #(joint/trajectory app binding 0.25 0))))
+    (is (= :unsupported-group (refusal #(joint/trajectory app (assoc binding :addresses [:z :x]) 0.25 1))))
+    (with-trace app
+      (fn [t]
+        (let [q (:trace/result t)
+              p (random/in-world-stream (:trace/world t) [::hmc/momentum :x 4]
+                                        #(vec (repeatedly 2 (fn [] (d/draw (d/normal 0.0 1.0))))))
+              half (mapv #(- %1 (* 0.125 %2)) p q)
+              next-q (mapv #(+ %1 (* 0.25 %2)) q half)
+              next-p (mapv #(- %1 (* 0.125 %2)) half next-q)
+              expected (+ (- (score next-q) (score q)) (- (kinetic p) (kinetic next-p)))
+              result (await-op (step t {:iteration 4}))]
+          (is (< (abs (- expected (:log-ratio result))) 1e-10))
+          (is (:incomplete-target? result))
+          (is (= (if (:accepted? result) next-q q) (get-in result [:trace :trace/result]))))))))
+
+(deftest joint-trajectory-missing-target
+  (with-trace (a/application disappears)
+    (fn [t]
+      (let [force {:addresses [:x :z] :value+grad (fn [_] [nil [-100.0 0.0]])}
+            step (k/custom-step (joint/trajectory (a/application pair) force 1.0 1))
+            result (await-op (step t {:iteration 5}))]
+        (is (= ##-Inf (:log-ratio result)))
+        (is (identical? t (:trace result)))))))

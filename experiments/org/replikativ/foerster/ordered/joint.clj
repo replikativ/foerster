@@ -3,6 +3,7 @@
   supplies candidates only. Trace replay still evaluates the whole suffix."
   (:require [org.replikativ.foerster.analysis :as a]
             [org.replikativ.foerster.dist :as d]
+            [org.replikativ.foerster.moves.hmc :as hmc]
             [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.ordered.regions :as regions]
             [org.replikativ.foerster.random :as random]
@@ -51,22 +52,35 @@
                         (double? value) (Double/isFinite value))))
                addresses)))
 
+(defn- group! [app addresses]
+  (when-not (and (vector? addresses) (some #{addresses} (groups app)))
+    (throw (ex-info "Unverified joint targets" {:reason :unsupported-group :addresses addresses})))
+  (set addresses))
+
+(defn- check! [addresses targets t context]
+  (when (or (:until context) (:temperature context)
+            (seq (:policy-options context)) (seq (:constraints context))
+            (not (valid? addresses targets t)))
+    (throw (ex-info "Unsupported joint replay" {:reason :unsupported-context}))))
+
+(defn- complete? [addresses targets candidate values]
+  (and (valid? addresses targets candidate)
+       (every? (fn [[addr v]]
+                 (let [e (get (:trace/entries candidate) addr)]
+                   (and (= v (:value e)) (:symmetric? (:note e)))))
+               values)))
+
 (defn kernel
   "An opt-in transition for one inferred group. Supply a frozen covariance
   in group order. Use with the same application and cover remaining sites
   separately. Only ordinary full-trace MH is supported."
   [app addresses covariance]
-  (when-not (and (vector? addresses) (some #{addresses} (groups app)))
-    (throw (ex-info "Unverified joint targets" {:reason :unsupported-group :addresses addresses})))
-  (let [targets (set addresses)
+  (let [targets (group! app addresses)
         law (d/mvn (mapv (constantly 0.0) addresses) covariance)]
     (k/kernel
      1
      (fn [t context]
-       (when (or (:until context) (:temperature context)
-                 (seq (:policy-options context)) (seq (:constraints context))
-                 (not (valid? addresses targets t)))
-         (throw (ex-info "Unsupported joint replay" {:reason :unsupported-context})))
+       (check! addresses targets t context)
        (let [delta (random/in-world-stream (:trace/world t) [::joint addresses (:iteration context)]
                                            #(d/draw law))
              values (zipmap addresses (map + (map #(get-in t [:trace/entries % :value]) addresses) delta))
@@ -74,14 +88,33 @@
              ;; accepting, while mh-step still owns both worlds and cleanup.
              selection (fn [candidate]
                          (if (or (identical? candidate t)
-                                 (and (valid? addresses targets candidate)
-                                      (every? (fn [[addr v]]
-                                                (let [e (get (:trace/entries candidate) addr)]
-                                                  (and (= v (:value e)) (:symmetric? (:note e)))))
-                                              values)))
+                                 (complete? addresses targets candidate values))
                            0.0 ##-Inf))]
          (trace/mh-step t (assoc context
                                  :select (fn [_ _] {:targets targets :log-selection selection})
                                  :propose (fn [sp _] {:value (values (:savepoint/address sp))
                                                       :symmetric? true})))))
      {:samples :all})))
+
+(defn trajectory
+  "One fixed-length HMC move over a group. The force is an immutable
+  numerical binding, deterministic in q and independent of trace state.
+  It need not contain the whole target. Replay scores the original model."
+  [app {:keys [addresses value+grad]} step-size steps]
+  (let [targets (group! app addresses)
+        endpoint {:targets targets :complete? (partial complete? addresses targets)}
+        gradient (fn [q]
+                   (let [g (vec (second (value+grad (double-array q))))]
+                     (when-not (and (= (count addresses) (count g))
+                                    (every? #(Double/isFinite (double %)) g))
+                       (throw (ex-info "Bad group gradient" {:reason :invalid-gradient})))
+                     g))]
+    (when-not (and (ifn? value+grad) (pos-int? steps) (pos? step-size) (Double/isFinite (double step-size)))
+      (throw (ex-info "Invalid trajectory" {:reason :invalid-integrator})))
+    (k/kernel 1 (fn [t context]
+                  (check! addresses targets t context)
+                  (hmc/trajectory-step
+                   t (assoc context :address (first addresses) :step-size step-size :steps steps)
+                   (fn [_] [(mapv #(get-in t [:trace/entries % :value]) addresses)
+                            gradient #(zipmap addresses %) endpoint])))
+              {:samples :all})))

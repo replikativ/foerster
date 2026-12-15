@@ -47,38 +47,51 @@
   [trace address]
   (block/block-dist? (get-in trace [:trace/entries address :note :dist])))
 
+(defn- outside-block? [context trace proposed address]
+  (let [joint-delta (- (tc/score context proposed) (tc/score context trace))
+        score (tc/entry-score context)
+        block-delta (- (if-let [entry (get-in proposed [:trace/entries address])]
+                         (score entry) ##-Inf)
+                       (score (get-in trace [:trace/entries address])))]
+    (and (not (infinite? joint-delta))
+         (> (Math/abs (- joint-delta block-delta)) 1e-9))))
+
 (defn ^:no-doc trajectory-step
   "Internal HMC driver. The site adapter supplies a position, a deterministic
-  force held fixed across replay in either direction, and a decoder. Only
+  force held fixed across replay in either direction, and a decoder. An optional fourth
+  element describes grouped endpoints with :targets and :complete?. In
+  that case decode returns an address map, and coverage is conservative. Only
   the trace and the momentum densities participate in acceptance."
   [trace {:keys [address step-size steps iteration]
           :or {step-size 0.1 steps 10 iteration 0} :as context} site]
   (fn [resolve reject]
     (try
       (tc/require-untempered! context :hmc)
-      (let [[q0 grad decode] (site (get-in trace [:trace/entries address]))
+      (let [[q0 grad decode group] (site (get-in trace [:trace/entries address]))
             p0 (random/in-world-stream
                 (:trace/world trace) [::momentum address iteration]
                 #(vec (repeatedly (count q0) (fn [] (dist/draw (dist/normal 0.0 1.0))))))
             [q1 p1] (leapfrog grad q0 p0 step-size steps)]
         (if-not (finite-vector? q1)
-          (resolve {:trace trace :accepted? false :log-ratio ##-Inf :incomplete-target? false})
-          (let [move (tc/policy context #{address} (fn [sp _]
-                                                     (when (= address (:savepoint/address sp))
-                                                       {:value (decode q1) :symmetric? true})))]
-            ((itrace/reexecute trace #{address} move (tc/replay-options context trace [::move address iteration]))
+          (resolve {:trace trace :accepted? false :log-ratio ##-Inf :incomplete-target? (some? group)})
+          (let [targets (if group (:targets group) #{address})
+                values (when group (decode q1))
+                move (tc/policy context targets
+                                (fn [sp _]
+                                  (let [a (:savepoint/address sp)]
+                                    (when (contains? targets a)
+                                      {:value (if group (values a) (decode q1)) :symmetric? true}))))]
+            ((itrace/reexecute trace targets move (tc/replay-options context trace [::move address iteration]))
              (fn [proposed]
                (try
-                 (let [joint-delta (if (or (:trace/error proposed) (not (tc/at-frontier? context proposed)))
-                                     ##-Inf
-                                     (- (tc/score context proposed) (tc/score context trace)))
-                       block-delta (- (if-let [entry (get-in proposed [:trace/entries address])]
-                                        ((tc/entry-score context) entry) ##-Inf)
-                                      ((tc/entry-score context) (get-in trace [:trace/entries address])))
+                 (let [valid? (and (not (:trace/error proposed)) (tc/at-frontier? context proposed)
+                                   (or (nil? group) ((:complete? group) proposed values)))
+                       incomplete? (or (some? group)
+                                       (and valid? (outside-block? context trace proposed address)))
                        ;; the full MH ratio of the replay — sites it drew
                        ;; afresh or dropped enter as in single-site MH — plus
                        ;; the kinetic energy of the leapfrog endpoint
-                       ratio (if (or (:trace/error proposed) (not (tc/at-frontier? context proposed)))
+                       ratio (if-not valid?
                                ##-Inf
                                (+ (itrace/mh-log-ratio trace proposed (constantly 0.0) (::itrace/restart proposed) (tc/entry-score context) (::itrace/changed proposed))
                                   (- (kinetic p0) (kinetic p1))))
@@ -92,8 +105,7 @@
                    (resolve {:trace (if accept? proposed trace)
                              :accepted? accept?
                              :log-ratio ratio
-                             :incomplete-target? (and (not (infinite? joint-delta))
-                                                      (> (Math/abs (- joint-delta block-delta)) 1e-9))}))
+                             :incomplete-target? incomplete?}))
                  (catch #?(:clj Throwable :cljs :default) error
                    (reject error))))
              reject))))
