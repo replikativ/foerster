@@ -50,49 +50,70 @@
 
 (defrecord ^:private Conditional [parameters])
 
-(defn target
-  "Derive a posterior law for direct sampling, normalized evidence, and a
-  constant-work joint on natural coordinates. These preserve mathematical
-  targets, not rounding, intermediate sites, draws or pointwise diagnostics.
-  Interpretation performs no draws. Any concrete demand for the latent or
-  its symbolic law outside the recognized uses rejects the transformation."
-  [program inputs]
+(defrecord ^:private DeferredVector [items])
+
+(defn reduction-context
+  "One evaluation owns one delayed choice. Its prior may depend on retained
+  values. A conditional law captures its scale, never a stale posterior."
+  []
   (let [latent (Object.)
-        prior (volatile! nil)
         state (volatile! nil)
-        address (volatile! nil)
-        seen (volatile! #{})
-        log-evidence (volatile! 0.0)
-        ground (fn [x]
-                 (when (or (identical? x latent) (instance? Conditional x))
-                   (decline :parameter-escape))
-                 x)
-        law (fn [q args]
-              (let [{:keys [likelihood condition]} (rules (class @prior))]
+        symbolic? #(or (identical? latent %) (instance? Conditional %) (instance? DeferredVector %))
+        ground (fn [x] (when (symbolic? x) (decline :parameter-escape)) x)]
+    (letfn [(restore [v x]
+              (cond
+                (identical? latent v) x
+                (instance? DeferredVector v) (mapv #(restore % x) (:items v))
+                :else (ground v)))
+            (law [q args]
+              (let [{:keys [likelihood condition]} (:rule @state)]
                 (if (and (= q likelihood) (identical? latent (first args)))
                   (->Conditional (condition (mapv ground (rest args))))
                   (apply (find-var q) (mapv ground args)))))
-        site (fn [{:keys [kind law value] id :address}]
+            (start! [prior address]
+              (let [rule (rules (class prior))]
+                (when (or @state (nil? rule)) (decline :unsupported-prior))
+                (vreset! state {:prior prior :address address :rule rule})
+                latent))
+            (predict! [conditional value]
+              (when-not (instance? Conditional conditional) (decline :unsupported-likelihood))
+              (let [{:keys [prior rule posterior]} @state
+                    params (:parameters conditional)
+                    current (if posterior (merge posterior params) ((:init rule) prior params))
+                    weight (finite! ((:log-predictive rule) current value))]
+                (vswap! state assoc :posterior (conjugate/update current value))
+                weight))
+            (finish []
+              (when-not @state (decline :missing-latent))
+              (let [{:keys [prior rule posterior address]} @state]
+                {:family (:family rule) :address address :prior prior
+                 :posterior (if posterior (conjugate/posterior posterior) prior)}))]
+      {:ground ground :law law :start! start! :predict! predict! :finish finish
+       :latent latent :conditional? #(instance? Conditional %)
+       :pack (fn [xs]
+               (when (some #(instance? Conditional %) xs) (decline :parameter-escape))
+               (if (some symbolic? xs) (->DeferredVector xs) xs))
+       :restore restore})))
+
+(defn target
+  "Full elimination for models returning only the single parameter.
+  Preserve the mathematical joint and evidence, not trace diagnostics."
+  [program inputs]
+  (when (:dialect program) (decline :expected-model))
+  (let [{:keys [latent start! predict! finish] :as ctx} (reduction-context)
+        seen (volatile! #{})
+        log-evidence (volatile! 0.0)
+        site (fn [{:keys [kind law value address]}]
                (case kind
-                 :sample
-                 (do (when (or @prior (nil? (rules (class law)))) (decline :unsupported-prior))
-                     (vreset! address id)
-                     (vreset! prior law)
-                     latent)
-                 :observe
-                 (do (when-not (instance? Conditional law) (decline :unsupported-likelihood))
-                     (let [{:keys [init log-predictive]} (rules (class @prior))
-                           params (:parameters law)
-                           current (if @state (merge @state params) (init @prior params))]
-                       (vswap! seen conj id)
-                       (vswap! log-evidence + (finite! (log-predictive current value)))
-                       (vreset! state (conjugate/update current value)))
-                     value)
+                 :sample (start! law address)
+                 :observe (do (vswap! seen conj address)
+                              (vswap! log-evidence + (predict! law value))
+                              value)
                  :factor (decline :extra-factor)))
-        result (interpreter/execute program inputs {:ground ground :law law :site site})]
+        result (interpreter/execute program inputs (assoc ctx :site site))]
     (when-not (identical? latent result) (decline :unsupported-result))
-    (let [posterior (if @state (conjugate/posterior @state) @prior)
-          {:keys [family score]} (rules (class @prior))
+    (let [{:keys [prior posterior] :as summary} (finish)
+          score (:score (rules (class prior)))
           evidence (finite! @log-evidence)]
-      {:family family :address @address :observations @seen :posterior posterior
-       :log-evidence evidence :log-joint (score @prior posterior evidence)})))
+      (assoc (dissoc summary :prior) :observations @seen
+             :log-evidence evidence :log-joint (score prior posterior evidence)))))

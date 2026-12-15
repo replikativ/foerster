@@ -24,22 +24,33 @@
         [:site ?site [?e:law [(?:* e:arg)]]])
   (entry Expr))
 
-(def-dialect ModelANF
-  (terminals [id nat-int?] [q qualified-symbol?] [lit region/inert?] [loc map?])
-  (Operand [a :enforce] [:lit ?lit] [:arg ?id] [:use ?id])
-  (Op [o :enforce]
-      [:call ?q [(?:* a)]]
-      [:law ?q [(?:* a)]]
-      [:vector [(?:* a)]]
-      [:sample ?loc ?a:law ?a:address]
-      [:observe ?loc ?a:law ?a:address ?a:value]
-      [:factor ?loc ?a]
-      [:branch ?a ?b:yes ?b:no]
-      [:loop [(?:* [?id ?a:init])] ?b:body])
-  (Step [s :enforce] [:bind ?id ?o])
-  (Exit [x :enforce] [:return ?a] [:again [(?:* a)]])
-  (Block [b :enforce] [:block [(?:* s)] ?x])
-  (entry Block))
+(defmacro ^:private ordered-dialect [dialect-name & site-ops]
+  ;; Generate both full recursive grammars. A branch always contains
+  ;; blocks of the same language as its parent, including score-only ops.
+  (list 'def-dialect dialect-name
+        '(terminals [id nat-int?] [q qualified-symbol?] [lit region/inert?] [loc map?])
+        '(Operand [a :enforce] [:lit ?lit] [:arg ?id] [:use ?id])
+        (concat '(Op [o :enforce]
+                     [:call ?q [(?:* a)]]
+                     [:law ?q [(?:* a)]]
+                     [:vector [(?:* a)]]
+                     [:factor ?loc ?a]
+                     [:branch ?a ?b:yes ?b:no]
+                     [:loop [(?:* [?id ?a:init])] ?b:body])
+                site-ops)
+        '(Step [s :enforce] [:bind ?id ?o])
+        '(Exit [x :enforce] [:return ?a] [:again [(?:* a)]])
+        '(Block [b :enforce] [:block [(?:* s)] ?x])
+        '(entry Block)))
+
+(ordered-dialect ModelANF
+                 [:sample ?loc ?a:law ?a:address]
+                 [:observe ?loc ?a:law ?a:address ?a:value])
+
+(ordered-dialect ScoreANF
+                 [:lookup ?a:address]
+                 [:logpdf ?loc ?a:law ?a:address ?a:value]
+                 [:integrate ?loc ?a:law ?a:address])
 
 (defn check! [language form]
   (when-not (dialect/valid? language form)

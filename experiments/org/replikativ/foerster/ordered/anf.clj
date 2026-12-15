@@ -74,12 +74,34 @@
                         (::dist/constructor (meta (find-var q))))
            (reject :unsupported-law q))))
 
+(defn- verify-score-steps!
+  "Every supplied choice is scored once, at the read. A score-only
+  program can have one unconditional integration point."
+  [steps eliminate]
+  (loop [[[_ id [op source _ address] :as step] & more] steps pending eliminate]
+    (if-not step
+      (when pending (reject :missing-integration pending))
+      (case op
+        :lookup
+        (let [[_ _ [next-op info _ addr value]] (first more)]
+          (when-not (and (= :logpdf next-op) (= :sample (:kind info))
+                         (= addr source) (= value [:use id]))
+            (reject :unscored-lookup id))
+          (recur (next more) pending))
+        :integrate
+        (do (when-not (and pending (= [:lit pending] address))
+              (reject :unexpected-integration id))
+            (recur more nil))
+        (do (when (and (= :logpdf op) (not= :observe (:kind source)))
+              (reject :unpaired-score id))
+            (recur more pending))))))
+
 (defn verify!
   "Check unique definitions, dominance, primitive vocabulary and loop exits.
   Each branch gets a copy of the incoming scope. Only the final, returned
   branch in a loop body may transfer control to its enclosing loop."
-  [{:keys [params body] :as program}]
-  (lang/check! lang/ModelANF body)
+  [{:keys [params body dialect] :as program}]
+  (lang/check! (case dialect nil lang/ModelANF :score lang/ScoreANF) body)
   (let [seen (volatile! #{})]
     (letfn [(define [scope id]
               (when (@seen id) (reject :duplicate-definition id))
@@ -90,7 +112,9 @@
                 :use (when-not (scope id) (reject :unbound id))
                 :arg (when (>= id (count params)) (reject :missing-parameter id))
                 :lit nil))
-            (verify [scope [_ steps [exit result]] arity]
+            (verify [scope [_ steps [exit result]] arity eliminate]
+              (when (= :score dialect)
+                (verify-score-steps! steps eliminate))
               (let [scope
                     (reduce
                      (fn [scope [_ id [op x y z :as instr]]]
@@ -98,13 +122,14 @@
                          (:law :call) (do (check-operation! op x)
                                           (doseq [a y] (check scope a)))
                          :vector (doseq [a x] (check scope a))
-                         (:sample :observe :factor) (doseq [a (drop 2 instr)] (check scope a))
+                         :lookup (check scope x)
+                         (:sample :observe :factor :logpdf :integrate) (doseq [a (drop 2 instr)] (check scope a))
                          :branch (let [tail (and (= :return exit) (= [:use id] result)
                                                  (= id (second (peek steps))))]
                                    (check scope x)
-                                   (doseq [arm [y z]] (verify scope arm (when tail arity))))
+                                   (doseq [arm [y z]] (verify scope arm (when tail arity) nil)))
                          :loop (do (doseq [[_ init] x] (check scope init))
-                                   (verify (reduce define scope (map first x)) y (count x))))
+                                   (verify (reduce define scope (map first x)) y (count x) nil)))
                        (define scope id))
                      scope steps)]
                 (case exit
@@ -112,8 +137,8 @@
                   :again (do (when-not (= arity (count result))
                                (reject :invalid-recur {:expected arity :actual (count result)}))
                              (doseq [a result] (check scope a))))))]
-      (verify #{} body nil)
-      program)))
+      (verify #{} body nil (:eliminate program))
+      (assoc program :next-id (inc (reduce max -1 @seen))))))
 
 (defn prepare
   "A shadow compiler for closed, fixed-arity analysis/model definitions."

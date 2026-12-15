@@ -21,7 +21,7 @@
 (defn execute
   "Interpret a prepared program. A symbolic interpretation can restrict
   demand for a concrete value via ground. No source expansion or eval."
-  [{:keys [params body]} inputs {:keys [ground law site] :or {ground identity}}]
+  [{:keys [params body]} inputs {:keys [ground law site lookup pack] :or {ground identity pack identity}}]
   (when-not (= (count inputs) (count params)) (fail :arity (count inputs)))
   (when-not (every? region/inert? inputs) (fail :opaque-input nil))
   (let [inputs (vec inputs)
@@ -41,17 +41,18 @@
                                         (if (= :again k) (recur v) outcome))))
                             [:return
                              (case op
-                               :vector (mapv concrete x)
+                               :vector (pack (mapv read-value x))
+                               :lookup (lookup (concrete x))
                                :call (invoke-core x (mapv concrete y))
                                :law (law x (mapv read-value y))
                                :factor (site {:kind :factor :source x :weight (concrete y)})
-                               (:sample :observe)
+                               (:sample :observe :logpdf :integrate)
                                (let [address (concrete z)]
                                  (when-not address (fail :implicit-address id))
                                  (when (@visited address) (fail :duplicate-address address))
                                  (vswap! visited conj address)
                                  (site (cond-> {:kind op :source x :address address :law (read-value y)}
-                                         (= op :observe) (assoc :value (concrete w))))))])]
+                                         (#{:observe :logpdf} op) (assoc :value (concrete w))))))])]
                       (if (= :again transfer)
                         [transfer value]
                         (recur (assoc env id value) (next remaining))))
@@ -66,6 +67,7 @@
   the completed prefix even when execution later fails."
   ([program inputs] (run program inputs {}))
   ([program inputs {:keys [choices on-event]}]
+   (when (:dialect program) (fail :expected-model (:dialect program)))
    (let [events (volatile! [])
          site (fn [{:keys [kind law address value weight] :as event}]
                 (let [v (case kind

@@ -99,12 +99,78 @@ For a fully conjugate scalar example, direct posterior sampling is simpler
 than HMC. The motivation for reducing a target before AD is a larger model
 with remaining nonconjugate parameters. Such a pass must keep all dependence
 on those parameters, including normalization and marginal evidence terms.
-The present rules accept fixed data only. They do not differentiate through
-the reduction, compile a Raster kernel or automatically choose an algorithm.
+The full-elimination entry point above accepts fixed data only. The partial
+pass below can retain parameters. Neither entry point differentiates through
+the reduction, compiles a Raster kernel or automatically chooses an algorithm.
 
 The [tests](../experiments/org/replikativ/foerster/ordered_test.clj) compare
 against ordinary Spindel results, traces, constructor errors, generated
 strict expressions, predictive probabilities and posterior identities.
-Further work includes a typed primitive contract, residual programs for
-multiple live coordinates, and independent checks of every requested output
-before any migration of the JVM emitter.
+Further work includes a typed primitive contract and independent checks of
+every requested output before any migration of the JVM emitter.
+
+## Lower to a score program with live coordinates
+
+The experimental [score pass](../experiments/org/replikativ/foerster/ordered/score.clj)
+transforms the supported ModelANF fragment to ScoreANF. The two dialects
+share expressions, ordered blocks, loops and branches. Every retained sample
+becomes an address lookup followed immediately by a log density. Observations
+become log densities that return the observed value. Factors retain their
+position. The verifier checks the lookup and contribution agree on address
+and value, and that a selected integration point occurs once at the top level.
+
+Continuing the REPL example with the same namespace aliases:
+
+```clojure
+(require '[org.replikativ.foerster.ordered.score :as score])
+
+(def local-mean
+  (a/model [ys]
+    (let [mu (sample (d/normal 0 10) :id :mu)
+          x  (sample (d/normal mu 1) :id :x)]
+      (loop [i 0]
+        (when (< i (count ys))
+          (observe (d/normal x 2) (nth ys i) :id [:y i])
+          (recur (inc i))))
+      [mu x])))
+
+(def ordered (anf/prepare local-mean))
+(def full (score/lower ordered))
+(def marginal-program (score/lower ordered :x))
+(def args [[1.0 0.2]])
+(def retained {:mu 0.5})
+(score/joint marginal-program args retained)
+(def evaluated (score/evaluate marginal-program args retained))
+(:posterior evaluated)
+(score/reconstruct evaluated) ; one draw of x, original choices and result
+(let [x 0.75
+      restored ((:reconstruct evaluated) x)]
+  (- (score/joint full args (:choices restored))
+     (:joint evaluated)
+     (d/logpdf (:posterior evaluated) x))) ; approximately zero
+```
+
+For one observation, integrating x gives a Normal likelihood with mean mu
+and standard deviation sqrt(5). For multiple observations, the shared x
+induces correlation. Each predictive score conditions on earlier data and
+updates the posterior. Retained child choices can also supply data for this
+update. The same mechanism supports a retained Beta hyperparameter and
+Bernoulli observations. Unrelated score terms remain in order.
+
+* Supply exactly the retained choices reached on this path in natural
+  coordinates. Reuse the lowered program with fresh arguments and choices.
+  No sampling occurs until reconstruction. A scalar joint request skips
+  event collection, though address validation still uses space per site.
+* A predictive term retains its address and original kind for inspection.
+  It is **not** an original pointwise likelihood for LOO. To recover those
+  likelihoods, evaluate the full program with reconstructed choices.
+* One literal, unconditional sample can be selected for integration.
+  Conjugacy is checked during interpretation on the executed path. The
+  prior and known observation scales can depend on retained variables.
+  The eliminated value can appear in the result directly or inside vectors.
+  Unsupported uses such as a branch test, arbitrary arithmetic, a scale or
+  a factor depending on that value cause refusal. A successful evaluation
+  at one point does not certify a fixed layout or differentiability for HMC.
+* The interpreter traverses the structured loop on each score call. This
+  prototype checks probability semantics. Numeric lowering, differentiation,
+  data-only preprocessing and backend selection remain separate work.

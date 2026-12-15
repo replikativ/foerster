@@ -10,6 +10,7 @@
             [org.replikativ.foerster.ordered.anf :as anf]
             [org.replikativ.foerster.ordered.conjugacy :as conjugacy]
             [org.replikativ.foerster.ordered.interpreter :as ir]
+            [org.replikativ.foerster.ordered.score :as score]
             [org.replikativ.foerster.random :as random]))
 
 (defn- failure [f]
@@ -73,7 +74,7 @@
                  [a b false nil])))))
 
 (deftest compare-to-spindel-traces
-  (let [program (anf/prepare recurrence)]
+  (let [program (anf/prepare recurrence) lowered (score/lower program)]
     (doseq [ys [[] [0.5] [1.0 -2.0 3.0]]]
       (let [app (a/application recurrence ys)
             reference (b/run-infer 91 #(infer/infer app {:method :rmh :execution :trace
@@ -83,9 +84,13 @@
                 ids (into [:x :z] (map #(vector :y %) (range (count ys))))
                 supplied (into {} (for [k [:x :z]] [k (m/site-value particle k)]))
                 {:keys [result events joint]} (ir/run program [ys] {:choices supplied})
+                residual (score/evaluate lowered [ys] supplied)
                 scores (mapv #(get-in trace [% :log-prob]) ids)]
             (is (= (m/get-value particle) result))
             (is (= ids (mapv :address events)))
+            (is (= result (:result residual)))
+            (is (= joint (:joint residual)))
+            (is (= (mapv #(dissoc % :law) events) (:events residual)))
             (is (= scores (mapv :score events)))
             (is (= (reduce + 0.0 scores) joint))))))))
 
@@ -236,3 +241,138 @@
                                p))]
     (is (= :parameter-escape
            (:reason (failure #(conjugacy/target (anf/prepare indirect) [])))))))
+
+(def hierarchical
+  (a/model [ys scales]
+           (let [mu (sample (d/normal 0 10) :id :mu)
+                 x (sample (d/normal mu 1) :id :x)]
+             (loop [i 0]
+               (when (< i (count ys))
+                 (observe (d/normal x (nth scales i)) (nth ys i) :id [:y i])
+                 (recur (inc i))))
+             [mu x])))
+
+(deftest integrate-one-choice
+  (let [program (anf/prepare hierarchical)
+        reduced (score/lower program :x)
+        score-at (fn [mu y]
+                   (score/evaluate reduced [[y] [2.0]] {:mu mu}))]
+    (doseq [mu [-2.0 0.1 1.0] y [-0.7 0.5 3.0]]
+      (let [{:keys [joint posterior events]} (score-at mu y)
+            h 1.0e-5
+            gradient (/ (- (:joint (score-at (+ mu h) y)) (:joint (score-at (- mu h) y))) (* 2 h))]
+        (is (= [:sample :predictive] (mapv :kind events)))
+        (is (close? joint (+ (d/logpdf (d/normal 0 10) mu)
+                             (d/logpdf (d/normal mu (Math/sqrt 5.0)) y))))
+        (is (close? (:mu posterior) (/ (+ (* 4 mu) y) 5)))
+        (is (close? (:sigma posterior) (Math/sqrt 0.8)))
+        (is (close? gradient (+ (/ (- mu) 100.0) (/ (- y mu) 5.0))))))
+    (doseq [args [[[] []] [[0.4] [2.0]] [[-1.0 1.2 0.2] [0.5 1.0 3.0]]]
+            mu [-0.3 1.4]]
+      (let [{:keys [posterior joint reconstruct] :as marginal}
+            (score/evaluate reduced args {:mu mu})]
+        (doseq [x [-1.0 0.25 2.0]]
+          (let [{:keys [result choices]} (reconstruct x)
+                original (ir/run program args {:choices choices})]
+            (is (= [mu x] result (:result original)))
+            (is (= {:mu mu :x x} choices))
+            (is (close? (:joint original) (+ joint (d/logpdf posterior x))))))
+        (let [seeded #(random/with-stream* [1 3] :restore %)]
+          (is (= (reconstruct (seeded #(d/draw posterior)))
+                 (seeded #(score/reconstruct marginal)))))))
+    (let [n 1500
+          result (score/evaluate reduced [(vec (repeat n 0.5)) (vec (repeat n 2.0))] {:mu 0.0})]
+      (is (= (inc n) (count (:events result))))
+      (is (close? (get-in result [:posterior :sigma]) (Math/sqrt (/ 1.0 (+ 1.0 (/ n 4)))))))))
+
+(deftest retain-dependent-choices-and-factors
+  (let [model (a/model []
+                       (let [mu (sample (d/normal 0 1) :id :mu)
+                             x (sample (d/normal mu 2) :id :x)
+                             z (sample (d/normal x 3) :id :z)]
+                         (factor (- (* z z)))
+                         (observe (d/normal z 1) 0 :id :other)
+                         [mu [x z]]))
+        program (anf/prepare model)
+        reduced (score/lower program :x)
+        {:keys [events joint posterior reconstruct]}
+        (score/evaluate reduced [] {:mu 0.25 :z 0.5})
+        {:keys [choices result]} (reconstruct 0.75)
+        original (ir/run program [] {:choices choices})]
+    (is (= [:sample :predictive :factor :observe] (mapv :kind events)))
+    (is (= [0.25 [0.75 0.5]] result (:result original)))
+    (is (close? (:joint original) (+ joint (d/logpdf posterior 0.75))))))
+
+(deftest residual-score-boundaries
+  (let [program (anf/prepare nested)]
+    (doseq [s [-1 1]]
+      (let [run #(score/evaluate (score/lower program) [s] {:first 0.0})]
+        (is (= (if (neg? s) -1 -2) (get-in (failure run) [:parameters :sigma]))))))
+  (let [model (a/model [flag] (let [x (sample (d/normal 0 1) :id :x)]
+                                (if flag (observe (d/normal x 1) 2 :id :ok)
+                                    (factor x))
+                                x))
+        reduced (score/lower (anf/prepare model) :x)]
+    (is (= :parameter-escape (:reason (failure #(score/evaluate reduced [false] {})))))
+    (is (close? (:joint (score/evaluate reduced [true] {}))
+                (d/logpdf (d/normal 0 (Math/sqrt 2.0)) 2))))
+  (let [model (a/model [] (let [x (sample (d/normal 0 1) :id :x)]
+                            (if (pos? x) x 0)))
+        program (anf/prepare model)
+        reduced (score/lower program :x)]
+    (is (= :parameter-escape (:reason (failure #(score/evaluate reduced [] {})))))
+    (is (= :eliminated-choice (:reason (failure #(score/evaluate reduced [] {:x 0.3})))))
+    (is (= :missing-choice (:reason (failure #(score/evaluate (score/lower program) [] {})))))
+    (is (= :unknown-root (:reason (failure #(score/lower program :missing)))))
+    (is (= :invalid-syntax (:reason (failure #(anf/verify! (assoc program :dialect :score))))))
+    (is (= :invalid-syntax (:reason (failure #(anf/verify! (dissoc reduced :dialect)))))))
+  (let [model (a/model [flag] (if flag (sample (d/normal 0 1) :id :x) 1))]
+    (is (= :nonunique-root (:reason (failure #(score/lower (anf/prepare model) :x)))))))
+
+(deftest beta-rule-applies-to-a-retained-hyperparameter
+  (let [model (a/model [ys]
+                       (let [a (sample (d/exponential 1) :id :a)
+                             p (sample (d/beta a 3) :id :p)]
+                         (loop [i 0]
+                           (when (< i (count ys))
+                             (observe (d/bernoulli p) (nth ys i) :id [:y i])
+                             (recur (inc i))))
+                         [a p]))
+        program (anf/prepare model)
+        reduced (score/lower program :p)]
+    (doseq [a [0.5 1.0 5.0] p [0.2 0.9]]
+      (let [args [[0 1 0 1]]
+            {:keys [posterior joint]} (score/evaluate reduced args {:a a})
+            original (ir/run program args {:choices {:a a :p p}})]
+        (is (= (d/beta (+ a 2) 5) posterior))
+        (is (close? (:joint original) (+ joint (d/logpdf posterior p))))))))
+
+(deftest score-invariants-and-scalar-projection
+  (let [program (anf/prepare hierarchical)
+        full (score/lower program)
+        marginal (score/lower program :x)
+        args [[2.0 0.0] [1.5 0.2]]]
+    (doseq [[plan choices] [[full {:mu 1.0 :x 0.0}] [marginal {:mu 1.0}]]]
+      (is (= (:joint (score/evaluate plan args choices)) (score/joint plan args choices))))
+    (is (= :unused-choices (:reason (failure #(score/joint marginal args {:mu 1 :stale 2})))))
+    (is (= :missing-integration (:reason (failure #(anf/verify! (assoc full :eliminate :x))))))
+    (is (= :unexpected-integration (:reason (failure #(anf/verify! (dissoc marginal :eliminate))))))
+    (let [corrupt (update-in full [:body 1] (fn [steps] (into (subvec steps 0 2) (subvec steps 3))))]
+      (is (= :unscored-lookup (:reason (failure #(anf/verify! corrupt))))))))
+
+(deftest dynamic-choice-layout
+  (let [model (a/model [n]
+                       (loop [i 0 xs []]
+                         (if (< i n)
+                           (let [x (sample (d/normal i 1) :id [:x i])]
+                             (recur (inc i) (conj xs x)))
+                           xs)))
+        program (anf/prepare model)
+        lowered (score/lower program)]
+    (doseq [n [0 1 3 11]]
+      (let [choices (into {} (for [i (range n)] [[:x i] (* 0.25 i)]))
+            expected (ir/run program [n] {:choices choices})
+            actual (score/evaluate lowered [n] choices)]
+        (is (= (:result expected) (:result actual)))
+        (is (= (:joint expected) (:joint actual)))
+        (is (= (mapv :address (:events expected)) (mapv :address (:events actual))))))))
