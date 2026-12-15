@@ -10,6 +10,7 @@
             [org.replikativ.foerster.ordered.anf :as anf]
             [org.replikativ.foerster.ordered.conjugacy :as conjugacy]
             [org.replikativ.foerster.ordered.interpreter :as ir]
+            [org.replikativ.foerster.ordered.numeric :as numeric]
             [org.replikativ.foerster.ordered.score :as score]
             [org.replikativ.foerster.random :as random]))
 
@@ -376,3 +377,67 @@
         (is (= (:result expected) (:result actual)))
         (is (= (:joint expected) (:joint actual)))
         (is (= (mapv :address (:events expected)) (mapv :address (:events actual))))))))
+
+(def affine-hierarchy
+  (a/model [xs ys]
+           (let [a (sample (d/normal 0 2) :id :a)
+                 b (sample (d/normal a 1) :id :b)
+                 x (sample (d/normal (+ a (* 1.5 b)) 0.7) :id :x)]
+             (factor -0.1)
+             (loop [i 0]
+               (when (< i (count ys))
+                 (observe (d/normal x 0.6) (nth ys i) :id [:y i])
+                 (observe (d/normal (- a (/ (* b (nth xs i)) 2.0)) 1.5) 0.2 :id [:z i])
+                 (recur (inc i))))
+             [a b x])))
+
+(deftest specialize-numerical-regions
+  (doseq [elim [nil :x]]
+    (let [plan (score/lower (anf/prepare affine-hierarchy) elim)
+          empty-region (numeric/specialize plan [[] []])]
+      (doseq [data [[[] []] [[3.0] [0.5]] [[0.2 1.5 -0.3] [-2.0 0.0 1.5]]]]
+        (let [{:keys [body addresses] :as region} (numeric/specialize plan data)]
+          (is (= (if elim [:a :b] [:a :b :x]) addresses))
+          (is (= (:body empty-region) body))
+          (doseq [a [-1.2 0.0 0.4] b [-0.8 0.0 1.5]]
+            (let [theta (cond-> [a b] (not elim) (conj 0.2))]
+              (is (close? (score/joint plan data (zipmap addresses theta))
+                          (numeric/interpret region theta))))))))))
+
+(deftest numerical-region-rejections
+  (doseq [model [(a/model [] (let [mu (sample (d/normal 0 1) :id :mu)]
+                               (observe (d/normal (* mu mu) 1) 1 :id :y)))
+                 (a/model [] (let [s (sample (d/normal 0 1) :id :s)]
+                               (observe (d/normal 0 s) 1 :id :y)))
+                 (a/model [] (let [x (sample (d/normal 0 1) :id :x)]
+                               (if (pos? x) 1 0)))
+                 (a/model [] (sample (d/exponential 1) :id :x))]]
+    (let [plan (score/lower (anf/prepare model))]
+      (is (some? (failure #(numeric/specialize plan []))))))
+  (let [plan (score/lower (anf/prepare hierarchical) :x)
+        region (numeric/specialize plan [[0.5] [1.5]])]
+    (is (= ::d/invalid-parameters (:type (failure #(numeric/specialize plan [[0.5] [-1.0]])))))
+    (doseq [[field x reason] [[:body [:ordered-sum [:column 18]] :invalid-column]
+                              [:body [:ordered-sum [:theta 1]] :invalid-coordinate]
+                              [:body [:ordered-sum [:future-op]] :invalid-syntax]
+                              [:size 999 :invalid-layout]]]
+      (is (= reason (:reason (failure #(numeric/verify! (assoc region field x)))))))))
+
+(deftest signed-zero-through-typed-arithmetic
+  (is (= Long/MIN_VALUE
+         (Double/doubleToRawLongBits (ir/invoke-core 'clojure.core// [-0.0 2.0]))))
+  (is (= :ambiguous-primitive
+         (:reason (failure #(ir/invoke-core 'clojure.core/- [-0.0 0]))))))
+
+(deftest retained-child-updates-the-numerical-conditional
+  (let [model (a/model []
+                       (let [u (sample (d/normal 0 1) :id :u)
+                             x (sample (d/normal u 1) :id :x)
+                             v (sample (d/normal x 2) :id :v)]
+                         (observe (d/normal x 0.3) 1.0 :id :y)
+                         [u x v]))
+        plan (score/lower (anf/prepare model) :x)
+        region (numeric/specialize plan [])]
+    (is (= [:u :v] (:addresses region)))
+    (doseq [u [0.1 1.2] v [-0.4 0.3]]
+      (is (close? (score/joint plan [] {:u u :v v}) (numeric/interpret region [u v]))))))

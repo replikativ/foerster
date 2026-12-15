@@ -8,20 +8,32 @@
 (defn- fail [reason detail]
   (throw (ex-info "Ordered interpretation failed" {:reason reason :detail detail})))
 
-(defn- invoke-core [q args]
-  ;; This interpreter applies boxed functions. A primitive division by
-  ;; floating zero, for instance, can return infinity instead of throwing.
-  (when (or (some fold/representation-sensitive? args)
-            (and (= q 'clojure.core//)
-                 (some #(and (number? %) (zero? %))
-                       (if (= 1 (count args)) args (next args)))))
-    (fail :ambiguous-primitive q))
-  (apply (find-var q) args))
+(defn invoke-core [q args]
+  ;; Binary double arithmetic has explicit representation evidence. It
+  ;; preserves a signed zero produced by a previous multiplication.
+  (if (and (= 2 (count args)) (every? double? args)
+           (every? #(Double/isFinite (double %)) args)
+           (#{'clojure.core/+ 'clojure.core/- 'clojure.core/* 'clojure.core//} q))
+    (let [x (double (first args)) y (double (second args))]
+      (case q
+        clojure.core/+ (+ x y)
+        clojure.core/- (- x y)
+        clojure.core/* (* x y)
+        clojure.core// (if (zero? y) (fail :ambiguous-primitive q) (/ x y))))
+    (do
+      ;; Host overloads with mixed operands and division by zero can
+      ;; disagree with boxed calls. Leave these outside the reference.
+      (when (or (some fold/representation-sensitive? args)
+                (and (= q 'clojure.core//)
+                     (some #(and (number? %) (zero? %))
+                           (if (= 1 (count args)) args (next args)))))
+        (fail :ambiguous-primitive q))
+      (apply (find-var q) args))))
 
 (defn execute
   "Interpret a prepared program. A symbolic interpretation can restrict
   demand for a concrete value via ground. No source expansion or eval."
-  [{:keys [params body]} inputs {:keys [ground law site lookup pack] :or {ground identity pack identity}}]
+  [{:keys [params body]} inputs {:keys [ground law site lookup pack invoke] :or {ground identity pack identity}}]
   (when-not (= (count inputs) (count params)) (fail :arity (count inputs)))
   (when-not (every? region/inert? inputs) (fail :opaque-input nil))
   (let [inputs (vec inputs)
@@ -43,7 +55,8 @@
                              (case op
                                :vector (pack (mapv read-value x))
                                :lookup (lookup (concrete x))
-                               :call (invoke-core x (mapv concrete y))
+                               :call (if invoke (invoke x (mapv read-value y))
+                                         (invoke-core x (mapv concrete y)))
                                :law (law x (mapv read-value y))
                                :factor (site {:kind :factor :source x :weight (concrete y)})
                                (:sample :observe :logpdf :integrate)
@@ -52,7 +65,10 @@
                                  (when (@visited address) (fail :duplicate-address address))
                                  (vswap! visited conj address)
                                  (site (cond-> {:kind op :source x :address address :law (read-value y)}
-                                         (#{:observe :logpdf} op) (assoc :value (concrete w))))))])]
+                                         (= :observe op) (assoc :value (concrete w))
+                                         (= :logpdf op) (assoc :value (if (= :sample (:kind x))
+                                                                        (read-value w)
+                                                                        (concrete w)))))))])]
                       (if (= :again transfer)
                         [transfer value]
                         (recur (assoc env id value) (next remaining))))

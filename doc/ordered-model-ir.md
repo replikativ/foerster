@@ -174,3 +174,50 @@ Bernoulli observations. Unrelated score terms remain in order.
 * The interpreter traverses the structured loop on each score call. This
   prototype checks probability semantics. Numeric lowering, differentiation,
   data-only preprocessing and backend selection remain separate work.
+
+## Numerical residualization
+
+[NumericRegion](../experiments/org/replikativ/foerster/ordered/numeric.clj)
+is the first numerical consumer of ScoreANF. It runs under the same
+`:ordered-ir` alias without any Raster dependency.
+
+```clojure
+(require '[org.replikativ.foerster.ordered.numeric :as numeric])
+(def region (numeric/specialize marginal-program args))
+(:addresses region)               ; [:mu]
+(:size region)                    ; 3, the prior and two predictive terms
+(numeric/interpret region [0.5])  ; compare with (score/joint marginal-program args retained)
+```
+
+The pass interprets data-dependent control once per binding. Retained
+Normal choices become symbolic coordinates. Means can contain affine
+sums, differences, products by constants and division by a constant.
+Scales must be fixed by the data. Constant factors retain their position.
+A latent-dependent test, address, scale or unsupported arithmetic refuses
+specialization. This is a deliberately narrow, opt-in experiment.
+
+Every row contributes `c - 0.5 * ((offset + dot(w, theta)) / sd)^2`.
+The residual has one ordered sum. A prior contributes a row just like an
+observation. Constants include the full normalization. For one integrated
+Normal mean with current conditional mean m and deviation s, a child with
+deviation r contributes a predictive row with mean m and deviation
+`t = hypot(s, r)`. The next conditional has mean
+`(r/t)^2 m + (s/t)^2 y` and deviation `s (r/t)`. Both m and the child value
+y may be affine in retained coordinates. This keeps the dependence between
+children while removing posterior updates from repeated score calls.
+The original score program still owns reconstruction and diagnostics.
+
+Only the row expression and dimensions determine code shape. Column buffers
+are owned by the binding and must be treated as read-only. Their lengths and
+values can change on rebinding. Preparing rows takes a pass over the model
+and materializes dense columns, with space proportional to rows times
+coordinates. The experiment caps this at 64 coordinates and ten million
+column elements. It targets small parameter vectors and large datasets.
+The CPU bridge has a tighter argument limit.
+
+This transformation preserves a mathematical density in natural coordinates.
+Affine reassociation, conditioning formulas and backend arithmetic can change
+rounding and exceptional behavior, especially for ill-conditioned inputs.
+The numerical checks exercise finite, well-scaled data. They do not establish
+IEEE equivalence or automatic eligibility. Coordinate transformations,
+algorithm selection and any fallback remain outside this experiment.
