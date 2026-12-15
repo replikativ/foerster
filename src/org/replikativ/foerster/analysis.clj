@@ -160,7 +160,12 @@
   (let [arg-values (if ctor
                      (mapv (fn [a source] (assoc (walk st a) :form source)) (nth law 2) (rest dist-form))
                      [(assoc (escape! st (walk st law) :distribution) :form dist-form)])
+        before-args (count (:sites @state))
         values (mapv #(walk st %) args)
+        ;; The expression emitter constructs a direct law at the outer site.
+        ;; A nested site in a later argument would then run before validation.
+        _ (when (and ctor (:site-ref st) (< before-args (count (:sites @state))))
+            (decline! :nested-site-after-law))
         value (when (= :observed kind)
                 (escape! st (get values (:observe positions)) :observed-value))
         id-value (when id-form (get values (:id positions)))

@@ -286,3 +286,16 @@
                          (repeat 128 (d/logpdf (d/normal 0 1) 0.5)))]
     (is (= expected (drop 2 scores)))
     (is (= (reduce + 0.0 expected) ((:log-density (c/compile-density model)) theta)))))
+
+(deftest preserve-law-validation-before-nested-sites
+  (let [model (a/model []
+                       (observe (d/normal 0 -1) (do (sample (d/normal 0 -2) :id :aux) 0.0) :id :y)
+                       1)
+        plan (planning/explain (a/application model) {:method :rmh})]
+    (is (= :trace (:backend plan)))
+    (is (= :nested-site-after-law (-> plan :reasons first :reason)))
+    (is (= :nested-site-after-law
+           (try (c/compile-model model)
+                (catch clojure.lang.ExceptionInfo e (-> e ex-data :refusals first :reason)))))
+    (is (= -1 (try (b/run-infer 12 model)
+                   (catch clojure.lang.ExceptionInfo e (-> e ex-data :parameters :sigma)))))))
