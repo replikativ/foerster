@@ -260,6 +260,49 @@ moving an expression across await, a signal read, a callback or a choice.
 Inference creates its own world family. Resolve caller-owned reactive
 dependencies in the caller and start a new inference run on a changed
 snapshot. Do not dereference a live handle in a gradient or mutate bound
-columns during a chain. Automatic extraction would require proving the
+columns during a chain. Automatic replacement would require proving the
 region's input dependencies, ownership and effect boundaries for the
 specific inference algorithm. Neither experimental pass installs a hook.
+
+### Discovering local scores in a mixed task
+
+`ordered.regions/discover` works on the resolved definition attached to a
+closed, fixed-arity `analysis/model`. It flattens straight-line `let` and
+`do` in evaluation order. Local IDs come from the original lexical resolver.
+The whole-model and region passes share the ANF normalizer and verifier.
+
+An operation outside ModelCore or its primitive vocabulary ends the current
+candidate. This includes awaits, nested tasks, unknown calls and opaque
+macros. A branch or loop with an unsupported operation anywhere inside is
+one boundary. Neither arm is lifted out of its control context. An eligible
+run needs at least one direct sample. Its return value is discarded because
+the pass extracts only the local score. The original task still produces
+all return values and runs every effect.
+
+```clojure
+(require '[org.replikativ.foerster.ordered.regions :as regions]
+         '[org.replikativ.foerster.ordered-test :as examples])
+(def calls (atom 0))
+(def app (a/application examples/mixed-task calls [2.0 1.0]))
+(mapv :kind (regions/bind app))
+;; [:boundary :numerical :boundary :numerical :boundary]
+@calls ;; 0
+```
+
+A free reference becomes an input at its first use. Only used arguments
+are read from the application. A local crossing a boundary has a
+`[:local id name]` slot. Missing slots yield `:missing-snapshot`. For
+experiments a second argument to `bind` supplies a map of slot to inert
+value. The caller must establish that these are the values of this
+particular execution. The compiler cannot recover them from a continuation
+or verify their freshness. A speculative binding is limited to 100,000
+loop body entries per candidate, shared across nested loops.
+
+A local numerical score may exclude dependencies on both sides of the
+region. Even if two local gradients agree with a particular trace, that
+does not establish coverage for all paths. The pass never installs a
+sampler, writes to a world or erases an observation. An inference consumer
+would need an explicit contract for partial forces and a full-trace
+acceptance test, or proof that all relevant factors are present. A live
+capture would also need to associate actual inputs with the correct
+world and checkpoint, and invalidate them on replay.

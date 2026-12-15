@@ -91,20 +91,21 @@
 (defn specialize
   "Retain unconstrained continuous latents. Only consecutive terms with
   identical expression structure share a loop. No global score reordering."
-  [{:keys [dialect eliminate] :as program} inputs]
-  (when-not (and (= :score dialect) (nil? eliminate)) (decline :expected-full-score))
-  (let [coords (volatile! [])
-        rows (volatile! [])
-        site (fn [{:keys [kind law value weight]}]
-               (case kind
-                 :factor (vswap! rows conj (row (:tree (expr weight))))
-                 :logpdf (do (when-not (instance? Law law) (decline :invalid-law))
-                             (vswap! rows conj (row (density law value))))
-                 (decline :unsupported-site))
-               value)]
-    (ir/execute program inputs
-                {:ground ground :law law :invoke invoke :site site
-                 :lookup #(->Expr [:theta (dec (count (vswap! coords conj %)))] nil)
-                 :pack #(if (some symbolic? %) (->Product %) %)})
-    (when (empty? @coords) (decline :no-coordinates))
-    (mapv (partial segment @coords) (partition-by first @rows))))
+  ([program inputs] (specialize program inputs nil))
+  ([{:keys [dialect eliminate] :as program} inputs loop-budget]
+   (when-not (and (= :score dialect) (nil? eliminate)) (decline :expected-full-score))
+   (let [coords (volatile! [])
+         rows (volatile! [])
+         site (fn [{:keys [kind law value weight]}]
+                (case kind
+                  :factor (vswap! rows conj (row (:tree (expr weight))))
+                  :logpdf (do (when-not (instance? Law law) (decline :invalid-law))
+                              (vswap! rows conj (row (density law value))))
+                  (decline :unsupported-site))
+                value)]
+     (ir/execute program inputs
+                 {:ground ground :law law :invoke invoke :site site :loop-budget loop-budget
+                  :lookup #(->Expr [:theta (dec (count (vswap! coords conj %)))] nil)
+                  :pack #(if (some symbolic? %) (->Product %) %)})
+     (when (empty? @coords) (decline :no-coordinates))
+     (mapv (partial segment @coords) (partition-by first @rows)))))

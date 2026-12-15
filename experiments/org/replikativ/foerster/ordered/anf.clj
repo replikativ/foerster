@@ -20,7 +20,20 @@
       :observed [:observe source law id (get args (:observe positions))]
       :factor [:factor source law])))
 
-(defn- normalize [params program]
+(defn- check-operation! [op q]
+  (case op
+    :call (when-not (and (analysis/pure-fns q)
+                         (or (= "clojure.core" (namespace q))
+                             (= q 'org.replikativ.foerster.dist/lgamma)))
+            (reject :unsupported-call q))
+    :law (when-not (and (= "org.replikativ.foerster.dist" (namespace q))
+                        (::dist/constructor (meta (find-var q))))
+           (reject :unsupported-law q))))
+
+(defn normalizer
+  "Lower one or more resolved expressions in a shared SSA name supply.
+  External references are resolved by the caller, never from source names."
+  [external]
   (let [counter (volatile! -1)
         fresh #(vswap! counter inc)]
     (letfn [(block [env expr]
@@ -38,7 +51,7 @@
                                 a))]
                 (case op
                   :literal [:lit data]
-                  :ref (or (env data) (reject :unbound data))
+                  :ref (or (env data) (external data))
                   :do (if (seq args)
                         (do (doseq [x (butlast args)] (operand x))
                             (lower env emit (peek args)))
@@ -59,20 +72,12 @@
                         (emit [:branch (operand t) (block env yes) (block env no)]))
                   :site (let [[law options] args]
                           (emit (lower-site data (operand law) (mapv operand options))))
-                  :constructor (emit [:law data (mapv operand args)])
-                  :call (emit [:call (first data) (mapv operand args)])
+                  :constructor (do (check-operation! :law data) (emit [:law data (mapv operand args)]))
+                  :call (do (check-operation! :call (first data)) (emit [:call (first data) (mapv operand args)]))
                   :vector (emit [:vector (mapv operand args)]))))]
-      (block (zipmap params (mapv (fn [i] [:arg i]) (range (count params)))) program))))
-
-(defn- check-operation! [op q]
-  (case op
-    :call (when-not (and (analysis/pure-fns q)
-                         (or (= "clojure.core" (namespace q))
-                             (= q 'org.replikativ.foerster.dist/lgamma)))
-            (reject :unsupported-call q))
-    :law (when-not (and (= "org.replikativ.foerster.dist" (namespace q))
-                        (::dist/constructor (meta (find-var q))))
-           (reject :unsupported-law q))))
+      (fn [env program]
+        (lang/check! lang/ModelCore program)
+        (block env program)))))
 
 (defn- verify-score-steps!
   "Every supplied choice is scored once, at the read. A score-only
@@ -140,12 +145,19 @@
       (verify #{} body nil (:eliminate program))
       (assoc program :next-id (inc (reduce max -1 @seen))))))
 
-(defn prepare
-  "A shadow compiler for closed, fixed-arity analysis/model definitions."
+(defn definition
+  "Resolved source for a closed, fixed-arity analysis/model."
   [model]
   (let [{:keys [params program closed?]} (::analysis/source (meta model))]
     (when-not (and closed? (every? simple-symbol? params)
                    (not-any? #{'&} params) (= (count params) (count (set params))))
       (reject :unsupported-definition params))
-    (lang/check! lang/ModelCore program)
-    (verify! {:params params :body (normalize params program)})))
+    {:params params :program program}))
+
+(defn prepare
+  "A shadow compiler for closed, fixed-arity analysis/model definitions."
+  [model]
+  (let [{:keys [params program]} (definition model)
+        normalize (normalizer #(reject :unbound %))
+        env (zipmap params (mapv (fn [i] [:arg i]) (range (count params))))]
+    (verify! {:params params :body (normalize env program)})))

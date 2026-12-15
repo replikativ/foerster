@@ -12,6 +12,8 @@
             [org.replikativ.foerster.ordered.interpreter :as ir]
             [org.replikativ.foerster.ordered.numeric :as numeric]
             [org.replikativ.foerster.ordered.residual :as residual]
+            [org.replikativ.foerster.ordered.regions :as regions]
+            [org.replikativ.spindel.core :as sp]
             [org.replikativ.foerster.ordered.score :as score]
             [org.replikativ.foerster.random :as random]))
 
@@ -470,3 +472,85 @@
                                             (if (< x 0) x 1.0)))]
            [:expected-binary-observation (a/model [] (sample (d/bernoulli-logit 0.0) :id :x))]]]
     (is (= reason (:reason (failure #(residual/specialize (score/lower (anf/prepare model)) [])))))))
+
+(def mixed-task
+  (a/model [counter ys]
+           (sp/await (sp/task (swap! counter inc)))
+           (let [x (sample (d/normal 0 1) :id :x)]
+             (loop [i 0]
+               (when (< i (count ys))
+                 (observe (d/normal x 2) (nth ys i) :id [:y i])
+                 (recur (inc i))))
+             (sp/await (sp/task (swap! counter inc)))
+             (let [z (sample (d/cauchy 0 1) :id :z)]
+               (observe (d/normal z 1) 0.75 :id :last)
+               (sp/await (sp/task [x z]))))))
+
+(deftest discover-without-executing
+  (let [counter (atom 0)
+        result (regions/bind (a/application mixed-task counter [2.0 1.0]))
+        [left right] (filter #(= :numerical (:kind %)) result)]
+    (is (= [:boundary :numerical :boundary :numerical :boundary] (mapv :kind result)))
+    (is (= [[:arg 1]] (get-in left [:score :params])))
+    (is (= [] (get-in right [:score :params])))
+    (is (= [1 2] (mapv :size (:segments left))))
+    (is (= 0 @counter))))
+
+(def shadow-task
+  (a/model [y]
+           (let [y (sp/await (sp/task (+ y 2.0)))
+                 x (sample (d/normal y 1) :id :x)]
+             (observe (d/normal x 1) y :id :obs)
+             x)))
+
+(deftest local-snapshots-are-explicit
+  (let [app (a/application shadow-task 1.0)
+        [_ pending] (regions/bind app)
+        [slot] (:missing pending)
+        [_ bound] (regions/bind app {slot 3.0})]
+    (is (= :missing-snapshot (:reason pending)))
+    (is (= :local (first slot)))
+    (is (= 'y (last slot)))
+    (is (= :numerical (:kind bound)))
+    (is (close? (* 2 (d/logpdf (d/normal 3.0 1) 0.7))
+                (reduce + (map #(numeric/interpret % [0.7]) (:segments bound)))))
+    (is (= :opaque-input (:reason (second (regions/bind app {slot (atom 3.0)})))))))
+
+(def mixed-refusal
+  (a/model []
+           (let [x (sample (d/normal 0 1) :id :x)]
+             (observe (d/normal 0 x) 1.0 :id :y)
+             (sp/await (sp/task x))
+             (sample (d/normal 0 1) :id :z))))
+
+(deftest independent-region-refusal
+  (let [result (regions/bind (a/application mixed-refusal))]
+    (is (= [:ordinary :boundary :numerical] (mapv :kind result)))
+    (is (= :unproven-scale (:reason (first result))))))
+
+(def branch-task
+  (a/model [gate]
+           (if gate
+             (sp/await (sp/task (sample (d/normal 0 1) :id :inside)))
+             (sample (d/normal 0 1) :id :other))
+           (sample (d/normal 0 1) :id :outside)))
+
+(deftest indivisible-control-flow
+  (doseq [gate [true false]]
+    (let [[fence region] (regions/bind (a/application branch-task gate))]
+      (is (= [:boundary :if] ((juxt :kind :op) fence)))
+      (is (= [:outside] (-> region :segments first :addresses)))
+      (is (empty? (get-in region [:score :params]))))))
+
+(def long-loop-task
+  (a/model [limit]
+           (let [x (sample (d/normal 0 1) :id :x)]
+             (loop [i 0]
+               (when (< i limit) (recur (inc i))))
+             x)))
+
+(deftest bounded-region-inspection
+  (let [plan (score/lower (anf/prepare long-loop-task))]
+    (is (= :loop-budget (:reason (failure #(residual/specialize plan [20] 10)))))
+    (is (= 1 (count (residual/specialize plan [9] 10)))))
+  (is (= :opaque-factory (:reason (failure #(regions/bind (fn [] (throw (Exception.)))))))))
