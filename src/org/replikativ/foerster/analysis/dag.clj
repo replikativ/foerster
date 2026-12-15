@@ -72,6 +72,15 @@
       (let [result (when-not (.isEmpty repeated) (emit graph))]
         (body @bindings (or result (list 'quote graph)))))))
 
+(defn ordered
+  "Sequence strict computations before their uses. The same expression
+  objects occur in the output, so code lowers each once within a block."
+  [steps expr]
+  (let [prefix (if (and (seq steps) (identical? expr (:expr (peek steps)))) (pop steps) steps)]
+    (if (and (some? expr) (seq prefix))
+      (cons 'do (conj (mapv :expr prefix) expr))
+      expr)))
+
 (defn code
   "Lower strict operands left to right into lexical bindings when a DAG
   needs sharing. A branch can use dominating bindings, never the bindings

@@ -326,10 +326,11 @@
   discard the value. Pure calls can still throw. Folded values, direct site
   reads and proven vector slots have already discharged that obligation."
   ([st v] (require-evaluation st v :expression))
-  ([{:keys [site-ref record? state]} v kind]
+  ([{:keys [site-ref record? state path]} v kind]
    (if (and site-ref record? (not (:known? v)) (nil? (:exact v)) (not (::slots v)))
-     (let [id (Object.)]
-       (swap! state update ::required (fnil conj #{}) id)
+     (let [id (count (::steps @state))
+           step {:id id :scope path :at (count (:sites @state)) :expr (:expr v)}]
+       (swap! state update ::steps (fnil conj []) step)
        (when (= kind :constructor)
          (swap! state update ::constructors (fnil conj #{}) id))
        (update v ::required (fnil conj #{}) id))
@@ -343,10 +344,43 @@
   (let [v (reads t a b)]
     (if-let [all (::required v)]
       (assoc v ::required
-             (set/union (set/difference all before)
+             (set/union (into #{} (filter #(>= % before)) all)
                         (or (::required t) #{})
                         (set/intersection (or (::required a) #{}) (or (::required b) #{}))))
       v)))
+
+(defn- steps
+  "Project the ordered instructions for one output. Only include local
+  definitions. A nested branch is responsible for its own instructions."
+  [st ids]
+  (when (seq ids)
+    (let [table (::steps @(:state st))]
+      (into [] (keep (fn [id]
+                       (let [step (nth table id)]
+                         (when (identical? (:scope step) (:path st)) step))))
+            (sort ids)))))
+
+(defn- output [st v]
+  (dag/ordered (steps st (::required v)) (:expr v)))
+
+(defn- walk-if [{:keys [state] :as st} implicit-nil? [test then else]]
+  (let [t (walk st test)]
+    (if (:known? t)
+      (walk st (if (:value t) then else))
+      (let [branch (fn [taken?] (-> st
+                                    (update :control set/union (:reads t))
+                                    (assoc :uncertain? true)
+                                    (update :path conj [(:expr t) taken?])))
+            before (count (::steps @state))
+            left (branch true)
+            right (branch false)
+            a (walk left then)
+            b (walk right else)
+            expr (when (and (some? (:expr t)) (some? (:expr a))
+                            (or implicit-nil? (some? (:expr b))))
+                   (list 'if (:expr t) (output left a) (output right b)))
+            v (assoc (branch-reads before t a b) :expr expr)]
+        (if (and expr (seq (::required v))) (require-evaluation st v) v)))))
 
 (defn- walk-call [st [q f callee] args]
   (cond
@@ -419,19 +453,7 @@
              (when-let [{:keys [recurs]} (peek (:loops st))]
                (swap! recurs conj {:vals vals :uncertain? (:uncertain? st)}))
              const)
-    :if (let [[test then else] args
-              t (walk st test)]
-          (if (:known? t)
-               ;; a known test: only the branch taken runs
-            (walk st (if (:value t) then else))
-            (let [st' (-> st (update :control set/union (:reads t)) (assoc :uncertain? true))
-                  before (::required @state #{})
-                  a (walk (update st' :path conj [(:expr t) true]) then)
-                  b (walk (update st' :path conj [(:expr t) false]) else)]
-              (assoc (branch-reads before t a b)
-                     :expr (when (and (some? (:expr t)) (some? (:expr a))
-                                      (or data (some? (:expr b))))
-                             (list 'if (:expr t) (:expr a) (:expr b)))))))
+    :if (walk-if st data args)
     :case (let [t (walk st data)
                 st' (-> st (update :control set/union (:reads t)) (assoc :uncertain? true))]
             (apply reads t (map #(walk st' %) args)))
@@ -492,24 +514,27 @@
          strip (fn [xs] (into #{} (remove marker?) xs))]
      ;; A symbolic loop has no concrete evaluation paths. The compiler
      ;; reports :unresolved-loop for that graph before emitting any code.
-     (when-let [required (and (every? :unrolled (vals loops)) (::required @state))]
-       (let [site-args (mapcat #(get-in % [:dist :args]) (vals sites))
+     (when-let [instructions (and (every? :unrolled (vals loops)) (::steps @state))]
+       (let [required (set (range (count instructions)))
+             site-args (mapcat #(get-in % [:dist :args]) (vals sites))
              remaining (reduce set/difference required (keep ::required site-args))]
          (when (some remaining (::constructors @state))
            (decline! :unused-constructor))
          (when (seq (set/difference remaining (or (::required result) #{})))
            (decline! :discarded-expression))))
      {:sites (into {} (for [[n s] sites]
-                        [n (-> s
-                               (update :reads strip)
-                               (update :control strip)
-                               (update :address-reads strip)
+                        [n (let [ids (keep ::required (get-in s [:dist :args]))]
+                             (-> s
+                                 (cond-> (seq ids) (assoc ::steps (steps st (reduce set/union ids))))
+                                 (update :reads strip)
+                                 (update :control strip)
+                                 (update :address-reads strip)
                                  ;; a known argument keeps its value if it is a scalar
-                               (update-in [:dist :args]
-                                          (fn [as] (mapv #(cond-> (update (dissoc % ::slots ::required ::inert) :reads strip)
-                                                            (not (scalar? (:value %))) (dissoc :value))
-                                                         as)))
-                               (cond-> (escapes n) (assoc :escapes (escapes n))))]))
+                                 (update-in [:dist :args]
+                                            (fn [as] (mapv #(cond-> (update (dissoc % ::slots ::required ::inert) :reads strip)
+                                                              (not (scalar? (:value %))) (dissoc :value))
+                                                           as)))
+                                 (cond-> (escapes n) (assoc :escapes (escapes n)))))]))
       :loops (into {} (for [[id l] loops]
                         (let [;; the loop's sites whose values a site of the loop
                                 ;; reads in a later iteration
@@ -535,7 +560,7 @@
       :unknown unknown
         ;; the model's value: known, or its expression of the sites
       :result (cond (:known? result) {:value (:value result)}
-                    (some? (:expr result)) {:expr (:expr result)})})))
+                    (some? (:expr result)) {:expr (output st result)})})))
 
 (defmacro analyze
   "The site graph of the model `body` (a `task` or `spin` form or the forms inside one),

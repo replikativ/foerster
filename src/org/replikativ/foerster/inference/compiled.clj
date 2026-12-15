@@ -113,6 +113,24 @@
        ~(total 1 #{:observed :factor})
        ~out)))
 
+(defn- ordered-terms
+  "Project onto selected outputs (joint, observations, or prior). Place
+  each needed instruction before the first selected site following its
+  definition. Schedule before chunking so a late use cannot delay a throw."
+  [sites terms]
+  (let [instructions (into (sorted-map)
+                           (for [[_ s] sites step (::analysis/steps s)] [(:id step) step]))]
+    (if (empty? instructions)
+      terms
+      (loop [pending (vals instructions) i 0 out terms]
+        (if-let [step (first pending)]
+          (let [n (key (sites i))]
+            (if (> (:at step) n)
+              (recur pending (inc i) out)
+              (let [[now later] (split-with #(<= (:at %) n) pending)]
+                (recur later (inc i) (update out i #(dag/ordered (vec now) %))))))
+          out)))))
+
 (defn- score-form [x sites terms index pointwise? runtime]
   ;; Split unrolled plates into methods to leave room under the JVM's 64 KiB
   ;; bytecode limit. Carry the running sum across boundaries, never a sum of
@@ -121,6 +139,7 @@
         x (with-meta x {:tag 'doubles})
         out (with-meta (gensym "scores") {:tag 'doubles})
         acc (if pointwise? out (gensym "joint"))
+        terms (ordered-terms sites terms)
         step (fn [indices]
                (if pointwise?
                  (pointwise-step out sites terms indices)
@@ -218,13 +237,16 @@
                      `(fn [~inputs ~prepared] (let ~bind ~score))))
           slots (fn [kind] (keep-indexed (fn [i [_ s]] (when (= kind (:kind s)) i)) sites))
           observed (when (#{:deferred :conditional} mode) (slots :observed))
-          draw `(fn [~inputs]
-                  (let ~bind
-                    (fn [~@runtime]
-                      (let [~x (double-array ~(count latents))]
-                        ~@(for [n latents]
-                            `(aset ~x ~(index n) (double (dist/draw ~(code (dist-expr ((:sites g) n)) index x)))))
-                        ~x))))
+          draw (delay
+                 (let [rows (mapv sites (slots :latent))
+                       draws (mapv (fn [[n s]]
+                                     `(aset ~x ~(index n) (double (dist/draw ~(dist-expr s))))) rows)
+                       body (cons 'do (conj (ordered-terms rows draws) x))]
+                   `(fn [~inputs]
+                      (let ~bind
+                        (fn [~@runtime]
+                          (let [~x (double-array ~(count latents))]
+                            ~(code body index x)))))))
           result (let [{:keys [value expr]} (:result g)]
                    (if expr
                      `(fn [~inputs] (let ~bind (fn [~(with-meta x {:tag 'doubles})] ~(code expr index x))))
@@ -245,7 +267,7 @@
                    {:score (observation-reader addresses names score!)
                     :observed (into {} (map (fn [[_ s]] [(:address s) (get-in s [:observed :value])])) rows)})))
         (= mode :conditional)
-        (assoc :sample (compile draw)
+        (assoc :sample (compile @draw)
                :sample-log-density (let [indices (slots :latent)]
                                      (compile (scorer (mapv sites indices) (mapv terms indices) false) scorers)))
         (= mode :pointwise)
@@ -255,7 +277,7 @@
                               (assoc (select-keys s [:address :kind :observed])
                                      :ctor (get-in s [:dist :ctor]))) sites))
         (not= mode :pointwise) (assoc :log-density (compile (scorer sites terms false) scorers))
-        (not (#{:density :conditional} mode)) (assoc :draw (compile draw) :result (compile result))))))
+        (not (#{:density :conditional} mode)) (assoc :draw (compile @draw) :result (compile result))))))
 
 (defn- compile-instance [model args mode]
   (let [graph (try

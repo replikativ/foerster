@@ -73,3 +73,45 @@
       (is (= :compiled (:backend (explain false))))
       (is (= :unknown-macro (-> (explain true) :reasons first :reason)))))
   (is (= :unsupported-form (-> (a/analyze-form nil {:program [:future-op]}) :unknown first :reason))))
+
+(deftest throwing-bindings-run-in-definition-order
+  (let [m (a/model []
+                   (let [x (sample (d/normal 0 1) :id :x)
+                         a (nth [0] (int x))
+                         b (/ 1 (int (- x x)))]
+                     (observe (d/normal b a) 1 :id :y)
+                     [b a]))
+        x (double-array [2.0])
+        {:keys [result log-density]} (c/compile-model m)
+        {:keys [size score!]} (c/compile-pointwise m)]
+    (is (thrown? IndexOutOfBoundsException (result x)))
+    (is (thrown? IndexOutOfBoundsException (log-density x)))
+    (is (thrown? IndexOutOfBoundsException (score! x (double-array size))))
+    (is (thrown? ArithmeticException (result (double-array [0.0]))))))
+
+(deftest conditional-instructions-stay-in-their-arm
+  (let [m (a/model []
+                   (let [x (sample (d/normal 0 1) :id :x)]
+                     (if (pos? x)
+                       (let [a (nth [0] (int x))
+                             b (/ 1 (int (- x x)))]
+                         [b a])
+                       [x x])))
+        f (:result (c/compile-model m))]
+    (is (= [-2.0 -2.0] (f (double-array [-2.0]))))
+    (is (thrown? IndexOutOfBoundsException (f (double-array [2.0]))))))
+
+(deftest strict-order-across-scoring-chunks
+  (let [m (a/model [n]
+                   (let [x (sample (d/normal 0 1) :id :x)
+                         a (nth [0] (int x))]
+                     (observe (d/normal x (/ 1 (int (- x x)))) 0 :id :first)
+                     (loop [i 0]
+                       (when (< i n)
+                         (observe (d/normal x 1) 0 :id [:y i])
+                         (recur (inc i))))
+                     (observe (d/normal a 1) 0 :id :last)
+                     x))]
+    (doseq [n [0 130]]
+      (let [f (:log-density (c/compile-density m n))]
+        (is (thrown? IndexOutOfBoundsException (f (double-array [3.0]))))))))
