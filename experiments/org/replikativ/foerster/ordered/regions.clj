@@ -26,6 +26,16 @@
         (conj result {:kind :ordinary :reason :no-root-sample})))
     result))
 
+(defn- recorded-input [[op target args]]
+  ;; Recognize an existing effect by resolved Var and fixed address.
+  ;; Leave the value expression (possibly an await) entirely to Spindel.
+  (when (and (= :call op)
+             (#{'org.replikativ.foerster.effects/deterministic
+                'org.replikativ.foerster.core/deterministic} (first target))
+             (= 3 (count args)) (= [:literal :id] (second args))
+             (= :literal (first (last args))) (keyword? (second (last args))))
+    (second (last args))))
+
 (defn discover
   "Return ordered candidates and fences. No model invocation or macro expansion.
   Capture descriptors identify parameter slots or previously evaluated locals."
@@ -52,10 +62,13 @@
                              (throw e))))]
           (when binding (vswap! scope assoc id [:local id name]))
           (if-let [reason (:reason block)]
-            (do (vreset! slots {}) (vreset! captures [])
-                (recur (next units) empty-run
-                       (conj (finish result run)
-                             {:kind :boundary :op (first expr) :reason reason :binding binding})))
+            (let [recorded (recorded-input expr)]
+              (vreset! slots {})
+              (vreset! captures [])
+              (recur (next units) empty-run
+                     (conj (finish result run)
+                           (cond-> {:kind :boundary :op (first expr) :reason reason :binding binding}
+                             recorded (assoc :recorded-at recorded)))))
             (let [[_ steps [_ value]] block]
               (recur (next units)
                      {:steps (into (:steps run) steps)

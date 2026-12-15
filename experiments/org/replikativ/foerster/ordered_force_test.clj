@@ -1,0 +1,94 @@
+(ns org.replikativ.foerster.ordered-force-test
+  (:require [clojure.test :refer [deftest is]]
+            [org.replikativ.foerster.analysis :as a]
+            [org.replikativ.foerster.dist :as d]
+            [org.replikativ.foerster.effects :refer [deterministic observe sample]]
+            [org.replikativ.foerster.moves.hmc :as hmc]
+            [org.replikativ.foerster.moves.kernel :as k]
+            [org.replikativ.foerster.ordered.force :as force]
+            [org.replikativ.foerster.ordered.numeric :as numeric]
+            [org.replikativ.foerster.random :as random]
+            [org.replikativ.foerster.runtime.async :as async]
+            [org.replikativ.foerster.runtime.trace :as trace]
+            [org.replikativ.spindel.core :as sp]
+            [org.replikativ.spindel.savepoint :as savepoint]))
+
+(def model
+  (a/model [reading]
+           (let [y (deterministic (sp/await (sp/task reading)) :id :input)
+                 x (sample (d/normal 0 1) :id :x)]
+             (observe (d/normal x 1) y :id :local)
+             (let [v (sp/await (sp/task x))]
+               (observe (d/normal v 1) 2.0 :id :remote)
+               x))))
+
+(defn- await-op [op]
+  (let [p (promise)]
+    ((async/op-of op) #(deliver p [:ok %]) #(deliver p [:error %]))
+    (let [[k v] (deref p 15000 [:timeout nil])]
+      (case k :ok v :error (throw v) :timeout (throw (ex-info "Timeout" {}))))))
+
+(defn- with-trace [app f]
+  (let [root (sp/world)
+        session (savepoint/open! root {:seed [7 33]})]
+    (try
+      (f (await-op (trace/run session app (trace/policy {:init? true}) {:anchor? trace/anchor?})))
+      (finally
+        (await-op (savepoint/close-op session))
+        (sp/release-world! root)
+        (is (sp/await-complete root 10000 false))))))
+
+(defn- refusal [f]
+  (try (f) nil (catch clojure.lang.ExceptionInfo e (:reason (ex-data e)))))
+
+(deftest prefix-binding
+  (let [app (a/application model 1.0)
+        plan (force/plan app :x)
+        builds (atom 0)
+        bindings (atom 0)
+        bind (fn [segments] (swap! bindings inc)
+               {:score (fn [x] (reduce + (map #(numeric/interpret % [x]) segments)))})
+        prepared (force/prepare app :x (fn [segments]
+                                         (swap! builds inc)
+                                         (assoc (bind segments) :bind bind)))]
+    (is (= [[:recorded :input]] (:sources plan)))
+    (doseq [reading [1.0 -3.0 2.0]]
+      (with-trace (a/application model reading)
+        (fn [t]
+          (let [exec (prepared t)]
+            (is (identical? exec (prepared t)))
+            (is (< (abs (- ((:score exec) 0.3)
+                           (+ (d/logpdf (d/normal 0 1) 0.3)
+                              (d/logpdf (d/normal 0.3 1) reading)))) 1.0e-10)))
+          (is (= :not-in-prefix
+                 (refusal #(prepared (assoc t :trace/order [:x :input :local :remote])))))
+          (is (= :not-in-prefix
+                 (refusal #(prepared (update t :trace/entries dissoc :input)))))
+          (is (= :unsupported-target
+                 (refusal #(prepared (assoc-in t [:trace/entries :x :savepoint] nil))))))))
+    (is (= [1 3] [@builds @bindings]))))
+
+(deftest full-trace-ratio
+  (let [app (a/application model -2.0)
+        force-at (fn [_] {:value+grad (fn [q] [0.0 [(- -2.0 (* 2 (first q)))]])})
+        kernel (force/kernel 1 :x force-at {:steps 1 :step-size 0.25})]
+    (with-trace app
+      (fn [t]
+        (let [q (:trace/result t)
+              p (random/in-world-stream (:trace/world t) [::hmc/momentum :x 3]
+                                        #(d/draw (d/normal 0.0 1.0)))
+              half (+ p (* 0.125 (- -2.0 (* 2 q))))
+              next-q (+ q (* 0.25 half))
+              next-p (+ half (* 0.125 (- -2.0 (* 2 next-q))))
+              ;; Constants drop out. The two likelihoods have opposite means.
+              expected (+ (* 1.5 (- (* q q) (* next-q next-q)))
+                          (* 0.5 (- (* p p) (* next-p next-p))))
+              result (await-op ((k/custom-step kernel) t {:iteration 3}))]
+          (is (< (abs (- expected (:log-ratio result))) 1.0e-10))
+          (is (= (if (:accepted? result) next-q q) (get-in result [:trace :trace/result]))))))))
+
+(deftest no-implicit-capture
+  (let [raw (a/model [] (let [input (sp/await (sp/task 0.0))]
+                          (sample (d/normal input 1) :id :x)))]
+    (is (= :missing-snapshot (refusal #(force/plan (a/application raw) :x))))
+    (is (= :ambiguous-target (refusal #(force/plan (a/application model 0.0) :missing))))))

@@ -306,3 +306,57 @@ would need an explicit contract for partial forces and a full-trace
 acceptance test, or proof that all relevant factors are present. A live
 capture would also need to associate actual inputs with the correct
 world and checkpoint, and invalidate them on replay.
+
+### Using a local force with full-trace HMC
+
+`ordered.force` implements the partial-force contract for a single
+explicitly addressed, unconstrained continuous scalar. The model runs as
+an ordinary Spindel task. An existing deterministic site can publish an
+async result to the trace, for example
+
+```clojure
+(let [y (deterministic (sp/await (sp/task reading)) :id :input)
+      x (sample (d/normal 0 1) :id :x)]
+  (observe (d/normal x 1) y :id :local)
+  (let [v (sp/await (sp/task x))]
+    (observe (d/normal v 1) 2.0 :id :remote)
+    x))
+```
+
+This is an explicit trace entry. Its value is visible to trace consumers
+and has no probability weight. The resolved effect and literal keyword ID
+identify the local. The compiler never evaluates the expression inside
+the deterministic site. An unrecorded async result is still unavailable.
+
+For each trajectory the move requires a live anchor at the selected site.
+Every recorded input must occur strictly earlier in this trace and be a
+deterministic entry. Application parameters are fixed for the kernel.
+The numerical pass accepts inert inputs only. A single binding cache keeps
+the last immutable inputs and executable. It compares input identities,
+never addresses alone. A new input rebinds the columns. Incompatible
+layouts fail. The cache does not hold a world, session or continuation.
+A concurrent chain retains its own immutable executable for its trajectory.
+
+The force depends on the proposed coordinate and the retained prefix.
+Replaying from the sample preserves that prefix, so the reverse move uses
+the same force function. Each fixed-step momentum or position update is a
+shear with unit Jacobian. Reversing momentum reverses the trajectory.
+The existing HMC driver replays the original suffix and uses the ordinary
+trace MH ratio plus the change in kinetic energy. Missing likelihood terms
+can reduce acceptance. They still enter the target through replay.
+
+This opt-in kernel has the evidence status of a custom transition. Use the
+same application for planning and inference, with fixed site addresses
+and a replayable suffix. Compose moves for other latents. The prototype
+does not infer coverage of arbitrary models, cross a stopped frontier,
+handle tempering or silently switch to another proposal on a bind error.
+The built-in HMC kernel retains its existing block-only selection policy.
+
+Run the scalar and regression tests with JDK 25.
+
+```sh
+clojure -M:ordered-ir:test -d experiments -d test \
+  -n org.replikativ.foerster.ordered-force-test \
+  -n org.replikativ.foerster.ordered-test \
+  -n org.replikativ.foerster.hmc-test
+```

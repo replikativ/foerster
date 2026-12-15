@@ -31,47 +31,41 @@
 (defn- finite-vector? [v] (every? #(not (or (NaN? %) (infinite? %))) v))
 
 (defn- leapfrog
-  "`steps` leapfrog steps of size `eps` from (q, p) under the block's force."
-  [dist q p eps steps]
-  (let [grad #(second (block/value+grad dist %))]
-    (loop [q q
-           p (axpy (* 0.5 eps) (grad q) p)
-           i 1]
-      (let [q (axpy eps p q)]
-        (cond
-          (not (finite-vector? q)) [q p]
-          (= i steps) [q (axpy (* 0.5 eps) (grad q) p)]
-          :else (recur q (axpy eps (grad q) p) (inc i)))))))
+  "`steps` leapfrog steps of size `eps` from (q, p) under a fixed force."
+  [grad q p eps steps]
+  (loop [q q
+         p (axpy (* 0.5 eps) (grad q) p)
+         i 1]
+    (let [q (axpy eps p q)]
+      (cond
+        (not (finite-vector? q)) [q p]
+        (= i steps) [q (axpy (* 0.5 eps) (grad q) p)]
+        :else (recur q (axpy eps (grad q) p) (inc i))))))
 
 (defn block-site?
   "Whether the trace entry at `address` is a block site."
   [trace address]
   (block/block-dist? (get-in trace [:trace/entries address :note :dist])))
 
-(defn hmc-step
-  "One HMC move of the block site at `address` of `trace`.
-
-  Options: `:step-size`, `:steps` (leapfrog steps), `:iteration`,
-  `:constraints` (the chain's conditioning, as for `mh-step`). Returns a CPS
-  operation resolving {:trace :accepted? :log-ratio :incomplete-target?}."
+(defn ^:no-doc trajectory-step
+  "Internal HMC driver. The site adapter supplies a position, a deterministic
+  force held fixed across replay in either direction, and a decoder. Only
+  the trace and the momentum densities participate in acceptance."
   [trace {:keys [address step-size steps iteration]
-          :or {step-size 0.1 steps 10 iteration 0} :as context}]
+          :or {step-size 0.1 steps 10 iteration 0} :as context} site]
   (fn [resolve reject]
     (try
       (tc/require-untempered! context :hmc)
-      (let [{q0 :value {dist :dist} :note} (get-in trace [:trace/entries address])
-            _ (when-not (block/block-dist? dist)
-                (throw (ex-info "HMC moves block sites only"
-                                {:type ::not-a-block :address address})))
+      (let [[q0 grad decode] (site (get-in trace [:trace/entries address]))
             p0 (random/in-world-stream
                 (:trace/world trace) [::momentum address iteration]
                 #(vec (repeatedly (count q0) (fn [] (dist/draw (dist/normal 0.0 1.0))))))
-            [q1 p1] (leapfrog dist q0 p0 step-size steps)]
+            [q1 p1] (leapfrog grad q0 p0 step-size steps)]
         (if-not (finite-vector? q1)
           (resolve {:trace trace :accepted? false :log-ratio ##-Inf :incomplete-target? false})
           (let [move (tc/policy context #{address} (fn [sp _]
                                                      (when (= address (:savepoint/address sp))
-                                                       {:value q1 :symmetric? true})))]
+                                                       {:value (decode q1) :symmetric? true})))]
             ((itrace/reexecute trace #{address} move (tc/replay-options context trace [::move address iteration]))
              (fn [proposed]
                (try
@@ -105,6 +99,21 @@
              reject))))
       (catch #?(:clj Throwable :cljs :default) error
         (reject error)))))
+
+(defn hmc-step
+  "One HMC move of the block site at `address` of `trace`.
+
+  Options: `:step-size`, `:steps` (leapfrog steps), `:iteration`,
+  `:constraints` (the chain's conditioning, as for `mh-step`). Returns a CPS
+  operation resolving {:trace :accepted? :log-ratio :incomplete-target?}."
+  [trace {:keys [address] :as context}]
+  (trajectory-step
+   trace context
+   (fn [{q :value {dist :dist} :note}]
+     (when-not (block/block-dist? dist)
+       (throw (ex-info "HMC moves block sites only"
+                       {:type ::not-a-block :address address})))
+     [q #(second (block/value+grad dist %)) identity])))
 
 (defn within-gibbs
   "A step for `foerster.runtime.trace/mh-chain` (`:step`): an HMC move of every
