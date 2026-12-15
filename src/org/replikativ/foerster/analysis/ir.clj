@@ -30,6 +30,32 @@
 (defn- qualified [^clojure.lang.Var v]
   (when v (symbol (str (.-ns v)) (str (.-sym v)))))
 
+(defn- site
+  "Resolve the law and argument positions once. The argument vector
+  preserves source order, including choose's optional observed value."
+  [ns kind form resolve-arg]
+  (let [[_ law & more] form
+        {:keys [line column]} (meta form)
+        dist (resolve-arg law)
+        ctor (when (and (not= :factor kind) (= :constructor (first dist)))
+               (symbol (name (second dist))))
+        options (if (= kind :observed) (rest more) more)
+        ks (take-nth 2 options)
+        allowed (if (= kind :choose) #{:id :observe} #{:id})
+        valid? (and (next form) (or (not= kind :observed) (seq more))
+                    (even? (count options)) (= (count ks) (count (set ks))) (every? allowed ks))
+        pairs (partition 2 options)
+        args (cond->> pairs (= kind :observed) (cons [:observe (first more)]))
+        positions (zipmap (map first args) (range))
+        id-form (when-not (= kind :factor)
+                  (when-let [i (:id positions)] (second (nth args i))))]
+    [:site {:kind (if (= kind :choose) (if (contains? positions :observe) :observed :latent) kind)
+            :valid? valid? :positions positions :id-form id-form
+            :address (or id-form [:loc line column])
+            :loc (when line (bit-and 0x3fffffff (hash [(str (ns-name ns)) line column])))
+            :dist-form law :ctor ctor}
+     [dist (mapv #(resolve-arg (second %)) args)]]))
+
 (defn resolve-form
   "Resolve a definition once. Caller-supplied macros remain explicit
   boundaries for automatic execution even after graph analysis expands them."
@@ -54,7 +80,7 @@
                     v (target ns env f)
                     q (qualified v)]
                 (cond
-                  (site-fns q) [:site [(site-fns q) form] (mapv #(node env %) args)]
+                  (site-fns q) (site ns (site-fns q) form #(node env %))
                   (spin-macros q) [:task nil (block env args)]
                   (:macro (meta v))
                   (let [body (node env (binding [*ns* ns] (macroexpand-1 form)))]

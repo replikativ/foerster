@@ -182,3 +182,19 @@
                (try (compile-fn model arg) nil
                     (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))))
     (is (zero? @calls))))
+
+(deftest resolved-option-positions-and-source-locations
+  (let [model (a/model []
+                       (let [x (sample (d/normal 0.0 1.0) :id :x)]
+                         (sample (d/flip 0.25) :observe false :id :a)
+                         (sample (d/normal x 1.0) :id :b :observe 0.5)
+                         x))
+        definition (:sites (a/graph-of model))
+        instance (:sites (c/automatic-graph model []))
+        {:keys [size score!]} (c/compile-pointwise model)]
+    (is (= [:x :a :b] (mapv (comp :address instance) (range 3))))
+    (is (= [false 0.5] (mapv #(get-in instance [% :observed :value]) [1 2])))
+    (is (every? integer? (map :loc (vals definition))))
+    (is (= (mapv (comp :loc definition) (range 3)) (mapv (comp :loc instance) (range 3))))
+    (is (= [(d/logpdf (d/flip 0.25) false) (d/logpdf (d/normal 0 1) 0.5)]
+           (subvec (vec (score! (double-array [0.0]) (double-array size))) 3)))))

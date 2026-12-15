@@ -119,9 +119,6 @@
   {:reads #{} :exact nil :expr (if (scalar? v) v expr) :known? true :value v
    ::inert (region/inert? v)})
 
-(defn- options [opts]
-  (when (even? (count opts)) (apply hash-map opts)))
-
 (declare walk)
 
 (defn- escape!
@@ -152,46 +149,24 @@
 
 (defn- record-site!
   "Record the site of `(f args…)` and return its value."
-  [{:keys [state] :as st} [source-kind form] nodes]
-  (let [[_ dist-form & more] form
-        observed? (= source-kind :observed)
-        opts (if observed? (rest more) more)
-        keys-in-order (take-nth 2 opts)
-        opts (options opts)
-        allowed (case source-kind
-                  :choose #{:id :observe}
-                  :factor (if (:automatic? st) #{} #{:id})
-                  #{:id})
-        _ (when-not (and opts (= (count keys-in-order) (count opts)) (every? allowed keys-in-order))
-            (opaque! st :site-options))
-        kind (if (= source-kind :choose) (if (contains? opts :observe) :observed :latent) source-kind)
-        ;; Only declared constructors yield law arguments. Analyze factors
-        ;; and all other expressions through the normal expression rules.
-        [tag q dist-args] (first nodes)
-        ctor (when (and (not= :factor kind) (= :constructor tag)) (symbol (name q)))
-        arg-values (if ctor
-                     (mapv (fn [a source] (assoc (walk st a) :form source)) dist-args (rest dist-form))
-                     [(assoc (escape! st (walk st (first nodes)) :distribution) :form dist-form)])
-        observation (when observed? (walk st (second nodes)))
-        option-nodes (drop (if observed? 2 1) nodes)
-        option-values (zipmap keys-in-order (mapv #(walk st %) (take-nth 2 (rest option-nodes))))
+  [{:keys [state] :as st} {:keys [kind valid? positions id-form address loc dist-form ctor]} [law args]]
+  (when (or (not valid?) (and (:automatic? st) (= :factor kind) (seq positions)))
+    (opaque! st :site-options))
+  (let [arg-values (if ctor
+                     (mapv (fn [a source] (assoc (walk st a) :form source)) (nth law 2) (rest dist-form))
+                     [(assoc (escape! st (walk st law) :distribution) :form dist-form)])
+        values (mapv #(walk st %) args)
         value (when (= :observed kind)
-                (escape! st (if observed? observation (:observe option-values)) :observed-value))
-        id-form (when-not (= kind :factor) (:id opts))
-        id-value (when id-form (:id option-values))
+                (escape! st (get values (:observe positions)) :observed-value))
+        id-value (when id-form (get values (:id positions)))
         _ (when (and (:automatic? st) (:record? st) (not= kind :factor)
                      (not (and (:known? id-value) (:value id-value))))
             (decline! :implicit-or-dynamic-address))
         n (count (:sites @state))
         site {:kind kind
-              :address (cond (:known? id-value) (:value id-value)
-                             id-form id-form
-                             :else [:loc (:line (meta form)) (:column (meta form))])
+              :address (if (:known? id-value) (:value id-value) address)
               :structural? (nil? id-form)
-              ;; where it is written, as a site's runtime payload has it
-              ;; (`:site`: spindel's call-site hash of ns, line and column)
-              :loc (when (:line (meta form))
-                     (bit-and 0x3fffffff (hash [(str (ns-name (:ns st))) (:line (meta form)) (:column (meta form))])))
+              :loc loc
               :dist (cond-> {:args arg-values}
                       ;; A supplied law has no constructor syntax. Record the
                       ;; capability without retaining the input in the graph.
@@ -565,8 +540,7 @@
    (let [ns (the-ns ns)
          program (or program (ir/resolve-form ns (concat locals symbolic (keys given)) form))
          state (atom {:sites {} :loops {} :unknown [] :escapes {}})
-         st {:ns ns
-             :env (into (into {} (for [sym symbolic] [sym (assoc const :expr sym)]))
+         st {:env (into (into {} (for [sym symbolic] [sym (assoc const :expr sym)]))
                         (for [[sym v] given] [sym (known v sym)]))
              :control #{} :path [] :loops [] :state state :record? true
              :unroll-plates? unroll-plates? :site-ref site-ref :automatic? automatic?}]
