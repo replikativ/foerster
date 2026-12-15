@@ -489,3 +489,54 @@ must be replayable and runs once per finite endpoint. A separate fixed
 surrogate may include additional likelihood terms. Neither option needs
 to differentiate the live task. The prototype does not adapt step size,
 learn a mass matrix, or implement NUTS.
+
+## Whole-score specialization and HMC
+
+The experiment exposes two different contracts. A region may provide a
+deterministic force for a proposal. Its missing contributions are corrected
+by replay. A whole-score plan can instead advance the chain numerically,
+with no Spindel world or trace. Using a region as the complete target
+would generally sample the wrong posterior.
+
+`ordered.complete/plan` starts from an inspectable application and goes
+through ModelANF, Score and residual specialization over **the whole
+model**. It never calls region discovery. Admission requires a direct
+vector of unconditional real samples in source order, literal keyword
+addresses and matching executed coordinates. Symbolic control demands,
+unknown scales, unsupported operations, opaque data, extra executed
+choices and asynchronous tasks decline. Fixed-data loops have an
+iteration budget. The returned code specializes to these inputs. Replan
+when the application changes, even if the numerical backend can reuse
+its compiled kernels. The original application remains available for
+ordinary inference.
+
+The optional noncentering pass works on verified sample definitions
+before score lowering. For a Gaussian child with an earlier sampled
+parent as its mean and a finite, strictly positive literal scale, it
+introduces a fresh standard normal and reconstructs the child in the
+original binding. The triangular map has determinant equal to the
+product of the replaced scales. Each standard normal term already
+accounts for its log scale adjustment. The original constructor remains
+in evaluation order and the transformed program is verified again.
+Retained positions are decoded in parent order. This changes geometry
+and can reduce effective sample size for a given integrator. The pass
+is explicit and disabled by default.
+
+`ordered.dense/prepare` supplies only verified segments to a trusted
+value-and-gradient backend. The backend must evaluate the entire score,
+be deterministic, return a stable gradient in address order and never
+retain or mutate the input array. Layout checks cannot prove an arbitrary
+callback implements this contract. `dense/chain` takes an initial point
+in internal coordinates, a seed, a positive step size and step count,
+burn-in and draw count. It uses identity mass and refreshes momentum at
+each transition. One initial force and one force per leapfrog step
+suffice. Trial and current arrays are separate, so rejection retains
+the old score and gradient. The output contains decoded draws and an
+acceptance count including burn-in. Invalid backend evaluations abort.
+There is no automatic fallback during a chain.
+
+These experiments do not implement general result reconstruction, trace
+inspection, conditioning by an external replay policy, constrained
+coordinates, or adaptation. In particular the numerical chain cannot
+skip callbacks, materialize a trace on demand, or change the execution
+of an ordinary `infer` call.
