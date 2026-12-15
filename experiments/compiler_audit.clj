@@ -21,7 +21,7 @@
                             (swap! counts update (:name (meta v)) (fnil inc 0))
                             (apply orig xs))]))
         hooks [#'ir/resolve-form #'a/analyze-form #'a/walk #'sc/prepare-effect
-               #'tc/analyze-in #'c/compile-graph #'clojure.core/eval]
+               #'tc/analyze-in #'c/refusals #'c/emit-graph #'clojure.core/eval]
         result (with-redefs-fn (into {} (map instrument hooks)) f)]
     (prn label @counts)
     result))

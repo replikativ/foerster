@@ -115,3 +115,20 @@
     (doseq [n [0 130]]
       (let [f (:log-density (c/compile-density m n))]
         (is (thrown? IndexOutOfBoundsException (f (double-array [3.0]))))))))
+
+(deftest validation-belongs-to-the-plan
+  (let [calls (atom 0)
+        check c/refusals
+        app (a/application plate [0.5 1.0])]
+    (with-redefs [c/refusals (fn [g] (swap! calls inc) (check g))]
+      (let [plan (planning/plan app :rmh {})
+            first-run (planning/materialize plan)
+            second-run (planning/materialize plan)]
+        (is (= 1 @calls))
+        (is (not (identical? (:log-density first-run) (:log-density second-run))))
+        (is (= ((:log-density first-run) (double-array [0.5]))
+               ((:log-density second-run) (double-array [0.5])))))
+      (is (not (contains? (planning/explain app {:method :rmh}) ::c/emit)))
+      (is (= 2 @calls))
+      (is (thrown? clojure.lang.ExceptionInfo (c/compile-graph plate [] :model {})))
+      (is (= 3 @calls)))))

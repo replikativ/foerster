@@ -205,79 +205,89 @@
   (ex-info "The model's structure is not static given its data"
            {:type ::not-static :refusals why} cause))
 
-(defn ^:no-doc compile-graph [model args mode g]
-  (let [why (refusals g)]
-    (when (seq why)
-      (throw (not-static why nil)))
-    (let [sites (vec (sort-by key (:sites g)))
-          latents (vec (keep (fn [[n s]] (when (= :latent (:kind s)) n)) sites))
-          addresses (mapv #(:address ((:sites g) %)) latents)
-          index (zipmap latents (range))
-          x (gensym "x")
+(defn- emit-graph [model args mode g]
+  (let [sites (vec (sort-by key (:sites g)))
+        latents (vec (keep (fn [[n s]] (when (= :latent (:kind s)) n)) sites))
+        addresses (mapv #(:address ((:sites g) %)) latents)
+        index (zipmap latents (range))
+        x (gensym "x")
           ;; Capture a single table. One closed-over local per observation
           ;; exceeds the JVM method parameter limit on modest plates.
-          prepared (with-meta (gensym "prepared") {:tag 'objects})
-          scorers (object-array (map (comp prepare-site val) sites))
-          term (fn [slot [n s]]
-                 (case (:kind s)
-                   :factor (dist-expr s)
-                   :latent `(dist/logpdf ~(dist-expr s) (aget ~x ~(index n)))
-                   :observed (let [law (dist-expr s)]
-                               (if (aget scorers slot)
-                                 `((aget ~prepared ~slot) ~law)
-                                 `(dist/logpdf ~law '~(:value (:observed s)))))))
-          ns (the-ns (:ns (::analysis/source (meta model))))
-          {:keys [params]} (::analysis/source (meta model))
-          inputs (gensym "inputs")
-          runtime (when (= mode :conditional) (take 1 params))
-          bind (vec (mapcat (fn [p i] [p `(nth ~inputs ~i)]) (drop (count runtime) params) (range)))
-          terms (mapv term (range) sites)
-          scorer (fn [sites terms pointwise?]
-                   (let [score (score-form x (vec sites) terms index pointwise? runtime)]
-                     `(fn [~inputs ~prepared] (let ~bind ~score))))
-          slots (fn [kind] (keep-indexed (fn [i [_ s]] (when (= kind (:kind s)) i)) sites))
-          observed (when (#{:deferred :conditional} mode) (slots :observed))
-          draw (delay
-                 (let [rows (mapv sites (slots :latent))
-                       draws (mapv (fn [[n s]]
-                                     `(aset ~x ~(index n) (double (dist/draw ~(dist-expr s))))) rows)
-                       body (cons 'do (conj (ordered-terms rows draws) x))]
-                   `(fn [~inputs]
-                      (let ~bind
-                        (fn [~@runtime]
-                          (let [~x (double-array ~(count latents))]
-                            ~(code body index x)))))))
-          result (let [{:keys [value expr]} (:result g)]
-                   (if expr
-                     `(fn [~inputs] (let ~bind (fn [~(with-meta x {:tag 'doubles})] ~(code expr index x))))
-                     `(fn [~'_] (fn [~'_] '~value))))
-          compile (fn [form & extra] (apply (binding [*ns* ns] (eval form)) (vec args) extra))]
-      (cond-> {:addresses addresses}
-        (seq observed)
-        (assoc :pointwise
-               (let [rows (mapv sites observed)
-                     names (mapv (comp :address val) rows)
+        prepared (with-meta (gensym "prepared") {:tag 'objects})
+        scorers (object-array (map (comp prepare-site val) sites))
+        term (fn [slot [n s]]
+               (case (:kind s)
+                 :factor (dist-expr s)
+                 :latent `(dist/logpdf ~(dist-expr s) (aget ~x ~(index n)))
+                 :observed (let [law (dist-expr s)]
+                             (if (aget scorers slot)
+                               `((aget ~prepared ~slot) ~law)
+                               `(dist/logpdf ~law '~(:value (:observed s)))))))
+        ns (the-ns (:ns (::analysis/source (meta model))))
+        {:keys [params]} (::analysis/source (meta model))
+        inputs (gensym "inputs")
+        runtime (when (= mode :conditional) (take 1 params))
+        bind (vec (mapcat (fn [p i] [p `(nth ~inputs ~i)]) (drop (count runtime) params) (range)))
+        terms (mapv term (range) sites)
+        scorer (fn [sites terms pointwise?]
+                 (let [score (score-form x (vec sites) terms index pointwise? runtime)]
+                   `(fn [~inputs ~prepared] (let ~bind ~score))))
+        slots (fn [kind] (keep-indexed (fn [i [_ s]] (when (= kind (:kind s)) i)) sites))
+        observed (when (#{:deferred :conditional} mode) (slots :observed))
+        draw (delay
+               (let [rows (mapv sites (slots :latent))
+                     draws (mapv (fn [[n s]]
+                                   `(aset ~x ~(index n) (double (dist/draw ~(dist-expr s))))) rows)
+                     body (cons 'do (conj (ordered-terms rows draws) x))]
+                 `(fn [~inputs]
+                    (let ~bind
+                      (fn [~@runtime]
+                        (let [~x (double-array ~(count latents))]
+                          ~(code body index x)))))))
+        result (delay (let [{:keys [value expr]} (:result g)]
+                        (if expr
+                          `(fn [~inputs] (let ~bind (fn [~(with-meta x {:tag 'doubles})] ~(code expr index x))))
+                          `(fn [~'_] (fn [~'_] '~value)))))
+        compile (fn [form & extra] (apply (binding [*ns* ns] (eval form)) (vec args) extra))]
+    (cond-> {:addresses addresses}
+      (seq observed)
+      (assoc :pointwise
+             (let [rows (mapv sites observed)
+                   names (mapv (comp :address val) rows)
                      ;; Terms keep their slots in the same prepared table.
-                     score! (compile (scorer rows (mapv terms observed) true) scorers)]
-                 (if (= mode :conditional)
-                   (fn [theta input]
-                     (let [out (double-array (+ 2 (count names)))]
-                       (score! theta out input)
-                       (score-row names out)))
-                   {:score (observation-reader addresses names score!)
-                    :observed (into {} (map (fn [[_ s]] [(:address s) (get-in s [:observed :value])])) rows)})))
-        (= mode :conditional)
-        (assoc :sample (compile @draw)
-               :sample-log-density (let [indices (slots :latent)]
-                                     (compile (scorer (mapv sites indices) (mapv terms indices) false) scorers)))
-        (= mode :pointwise)
-        (assoc :score! (compile (scorer sites terms true) scorers)
-               :size (+ 2 (count sites))
-               :sites (mapv (fn [[_ s]]
-                              (assoc (select-keys s [:address :kind :observed])
-                                     :ctor (get-in s [:dist :ctor]))) sites))
-        (not= mode :pointwise) (assoc :log-density (compile (scorer sites terms false) scorers))
-        (not (#{:density :conditional} mode)) (assoc :draw (compile @draw) :result (compile result))))))
+                   score! (compile (scorer rows (mapv terms observed) true) scorers)]
+               (if (= mode :conditional)
+                 (fn [theta input]
+                   (let [out (double-array (+ 2 (count names)))]
+                     (score! theta out input)
+                     (score-row names out)))
+                 {:score (observation-reader addresses names score!)
+                  :observed (into {} (map (fn [[_ s]] [(:address s) (get-in s [:observed :value])])) rows)})))
+      (= mode :conditional)
+      (assoc :sample (compile @draw)
+             :sample-log-density (let [indices (slots :latent)]
+                                   (compile (scorer (mapv sites indices) (mapv terms indices) false) scorers)))
+      (= mode :pointwise)
+      (assoc :score! (compile (scorer sites terms true) scorers)
+             :size (+ 2 (count sites))
+             :sites (mapv (fn [[_ s]]
+                            (assoc (select-keys s [:address :kind :observed])
+                                   :ctor (get-in s [:dist :ctor]))) sites))
+      (not= mode :pointwise) (assoc :log-density (compile (scorer sites terms false) scorers))
+      (not (#{:density :conditional} mode)) (assoc :draw (compile @draw) :result (compile @result)))))
+
+(defn ^:no-doc prepare-graph
+  "Check the graph once. Capture exactly the checked immutable instance in
+  the builder. Emission creates fresh observation caches on every call."
+  [model args g]
+  (let [why (refusals g)]
+    (if (seq why)
+      {:reasons why}
+      {::emit (fn [mode] (emit-graph model args mode g))})))
+
+(defn ^:no-doc compile-graph [model args mode g]
+  (let [{::keys [emit] :keys [reasons]} (prepare-graph model args g)]
+    (if emit (emit mode) (throw (not-static reasons nil)))))
 
 (defn- compile-instance [model args mode]
   (let [graph (try

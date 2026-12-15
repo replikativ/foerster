@@ -28,10 +28,8 @@
   (if-let [[model args] (analysis/application-parts factory)]
     (try
       (let [g (compiled/automatic-graph model args)
-            reasons (compiled/refusals g)]
-        (if (seq reasons)
-          {:reasons reasons}
-          (assoc (compiled/describe g) ::graph g)))
+            checked (compiled/prepare-graph model args g)]
+        (if (:reasons checked) checked (merge checked (compiled/describe g))))
       (catch clojure.lang.ExceptionInfo e
         (if (= ::analysis/trace-required (:type (ex-data e)))
           {:reasons [{:reason (:reason (ex-data e))}]}
@@ -65,30 +63,30 @@
           (seq missing) (assoc :reasons [{:reason :missing-capabilities :missing missing}]))))))
 
 (defn explain [factory {:keys [method] :as opts}]
-  (dissoc (select-backend factory method opts) ::graph))
+  (dissoc (select-backend factory method opts) ::compiled/emit))
 
 (defn plan [factory method opts]
   (let [decision (select-backend factory method opts)]
     (when (= :unsupported (:backend decision))
       (throw (ex-info "The requested population proposal needs an eligible numeric model"
-                      (assoc (dissoc decision ::graph) :type ::unsupported-proposal :proposal (:proposal opts)))))
-    (cond-> decision (= :compiled (:backend decision)) (assoc ::factory factory))))
+                      (assoc (dissoc decision ::compiled/emit) :type ::unsupported-proposal :proposal (:proposal opts)))))
+    (cond-> decision (:requested? decision) (assoc ::factory factory))))
 
 (defn materialize
   "Build one instance of the chosen executable map. Only the resulting
   numeric functions and their layout reach the sampling loop."
   [{:keys [requires] :as plan}]
-  (let [factory (::factory plan)
-        [model args] (or (analysis/application-parts factory)
-                         (when (:requested? plan) (analysis/applied factory))
-                         (throw (ex-info "Expected an analysis/model application"
-                                         {:type :org.replikativ.foerster.core/not-an-analysis-model})))
-        mode (cond (requires :score!) :pointwise
+  (let [mode (cond (requires :score!) :pointwise
                    (requires :diagnostics) :deferred
                    :else :model)]
-    (if-let [g (::graph plan)]
-      (compiled/compile-graph model args mode g)
-      (apply (if (= mode :pointwise) compiled/compile-pointwise compiled/compile-model) model args))))
+    (if-let [emit (::compiled/emit plan)]
+      (emit mode)
+      (let [factory (::factory plan)
+            [model args] (or (analysis/application-parts factory)
+                             (when (:requested? plan) (analysis/applied factory))
+                             (throw (ex-info "Expected an analysis/model application"
+                                             {:type :org.replikativ.foerster.core/not-an-analysis-model})))]
+        (apply (if (= mode :pointwise) compiled/compile-pointwise compiled/compile-model) model args)))))
 
 (defn conditional-block
   "Compile a complete conditional once as an ordinary Foerster block.
@@ -100,13 +98,13 @@
   these coordinates and never score the same observations outside it."
   [id model & data]
   (let [g (compiled/automatic-graph model data 1)
-        reasons (compiled/refusals g)
+        {:keys [reasons] emit ::compiled/emit} (compiled/prepare-graph model data g)
         {:keys [provides]} (compiled/describe g)]
     (when (or (seq reasons) (not (contains? provides :real-line)))
       (throw (ex-info "A conditional block needs fixed sites and real-line latents"
                       {:type ::unsupported-conditional
                        :refusals (if (seq reasons) reasons [{:reason :real-line-latents-required}])})))
-    (let [{:keys [addresses] :as executable} (compiled/compile-graph model data :conditional g)]
+    (let [{:keys [addresses] :as executable} (emit :conditional)]
       (block/block {:block/id id :block/target :complete-conditional
                     :block/latents (mapv (fn [a] {:name a :shape [] :support :real}) addresses)}
                    (select-keys executable [:log-density :sample :sample-log-density :pointwise])))))
