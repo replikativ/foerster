@@ -203,3 +203,33 @@
             result (await-op (step t {:iteration 5}))]
         (is (= ##-Inf (:log-ratio result)))
         (is (identical? t (:trace result)))))))
+
+(sp/defeffect sensor [[calls mode value] _]
+  (swap! calls inc)
+  (case mode
+    :direct [:value value]
+    :delayed [:external (fn [complete!] (future (complete! value)) nil)]))
+
+(def sensor-model
+  (a/model [calls mode reading]
+           (let [y (deterministic (sensor calls mode reading) :id :input)
+                 x (sample (d/normal 0 1) :id :x)]
+             (observe (d/normal x 1) y :id :local)
+             x)))
+
+(deftest custom-effect-prefix
+  (doseq [mode [:direct :delayed]]
+    (let [calls (atom 0)
+          app (a/application sensor-model calls mode 2.0)
+          force-at (force/prepare app :x (fn [segments]
+                                          {:score (fn [x] (reduce + (map #(numeric/interpret % [x]) segments)))}))]
+      (is (zero? @calls))
+      (with-trace app
+        (fn [t]
+          (is (= 1 @calls))
+          (let [score (:score (force-at t))]
+            (doseq [x [-1.0 0.3 1.2]]
+              (is (< (abs (- (score x)
+                             (+ (d/logpdf (d/normal 0 1) x)
+                                (d/logpdf (d/normal x 1) 2.0)))) 1.0e-10))))
+          (is (= 1 @calls)))))))

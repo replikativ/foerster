@@ -4,7 +4,8 @@
   Local references name an integer binding, parameters retain their symbols.
   Keep source forms only for diagnostics and public graph annotations."
   (:require [org.replikativ.foerster.analysis.fold :as fold]
-            [org.replikativ.foerster.dist :as dist]))
+            [org.replikativ.foerster.dist :as dist]
+            [org.replikativ.spindel.impl.cps :as cps]))
 
 (def ^:private site-fns
   '{org.replikativ.foerster.effects/sample :choose
@@ -73,7 +74,10 @@
   "Resolve a definition once. Caller-supplied macros remain explicit
   boundaries. Only Spindel can supply their actual expansion environment."
   [ns locals form]
-  (let [next-id (volatile! -1)]
+  ;; Snapshot at definition time. Registrations made after task compilation
+  ;; must not retroactively change the interpretation of an ordinary call.
+  (let [effects (cps/effects)
+        next-id (volatile! -1)]
     (letfn [(block [env forms] [:do nil (mapv #(node env %) forms)])
             (bindings [env op pairs body]
               (loop [env env pairs (seq pairs) ids []]
@@ -105,6 +109,10 @@
                 (cond
                   (site-fns q) (site ns (site-fns q) form #(node env %))
                   (spin-macros q) [:task nil (block env args)]
+                  ;; Registered breakpoints take precedence over expansion
+                  ;; even when their Var is also a macro, as in partial-cps.
+                  (contains? effects q)
+                  [:effect (cps/canonical q) (mapv #(node env %) args)]
                   (and (:macro (meta v)) (not= "clojure.core" (namespace q)) (not (graph-macros q)))
                   [:opaque-macro q (closure env form)]
                   (:macro (meta v))

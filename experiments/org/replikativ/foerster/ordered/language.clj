@@ -18,6 +18,7 @@
         [:loop [(?:* [?id ?sym ?e:init])] ?e:body]
         [:recur nil [(?:* e)]]
         [:if ?flag [?e:test ?e:yes ?e:no]]
+        [:effect ?q [(?:* e)]]
         [:math ?q [(?:* e)]]
         [:call ?target [(?:* e)]]
         [:constructor ?q [(?:* e)]]
@@ -33,9 +34,7 @@
         '(Operand [a :enforce] [:lit ?lit] [:arg ?id] [:use ?id])
         (concat '(Op [o :enforce]
                      [:call ?q [(?:* a)]]
-                     [:law ?q [(?:* a)]]
                      [:vector [(?:* a)]]
-                     [:factor ?loc ?a]
                      [:branch ?a ?b:yes ?b:no]
                      [:loop [(?:* [?id ?a:init])] ?b:body])
                 site-ops)
@@ -44,11 +43,18 @@
         '(Block [b :enforce] [:block [(?:* s)] ?x])
         '(entry Block)))
 
+(ordered-dialect EffectANF
+                 [:effect ?q [(?:* a)]])
+
 (ordered-dialect ModelANF
+                 [:law ?q [(?:* a)]]
+                 [:factor ?loc ?a]
                  [:sample ?loc ?a:law ?a:address]
                  [:observe ?loc ?a:law ?a:address ?a:value])
 
 (ordered-dialect ScoreANF
+                 [:law ?q [(?:* a)]]
+                 [:factor ?loc ?a]
                  [:lookup ?a:address]
                  [:logpdf ?loc ?a:law ?a:address ?a:value]
                  [:integrate ?loc ?a:law ?a:address])

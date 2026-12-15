@@ -1,22 +1,11 @@
 (ns org.replikativ.foerster.ordered.plan
   "Definition-level analysis for ordered inference. Structure is shared
   across consumers. No world state or machine code here."
-  (:require [org.replikativ.foerster.analysis :as analysis]
+  (:require [org.replikativ.foerster.ordered.control :as control]
+            [org.replikativ.foerster.analysis :as analysis]
             [org.replikativ.foerster.ordered.anf :as anf]
             [org.replikativ.foerster.ordered.score :as score]
             [org.replikativ.foerster.runtime.region :as region]))
-
-(defn- spine
-  "Flatten straight-line evaluation only. Branches and loops are indivisible.
-  Resolved local IDs are unique across the definition, including shadowing."
-  [binding [op data args :as expr]]
-  (case op
-    :let (concat (mapcat (fn [[id name init]] (spine [id name] init)) data)
-                 (spine binding args))
-    :do (if (seq args)
-          (concat (mapcat #(spine nil %) (pop args)) (spine binding (peek args)))
-          [[binding [:literal nil]]])
-    [[binding expr]]))
 
 (defn- summarize
   "Index dominating samples before score lowering changes their binders.
@@ -52,56 +41,21 @@
 (defn- recorded-input [[op target args]]
   ;; Recognize an existing effect by resolved Var and fixed address.
   ;; Leave the value expression (possibly an await) entirely to Spindel.
-  (when (and (= :call op)
+  (when (and (= :effect op)
              (#{'org.replikativ.foerster.effects/deterministic
-                'org.replikativ.foerster.core/deterministic} (first target))
+                'org.replikativ.foerster.core/deterministic} target)
              (= 3 (count args)) (= [:literal :id] (second args))
              (= :literal (first (last args))) (keyword? (second (last args))))
     (second (last args))))
 
-(defn- partition-definition
-  "Return ordered candidates and fences. No model invocation or macro expansion.
-  Capture descriptors identify parameter slots or previously evaluated locals."
-  [model]
-  (let [{:keys [params program]} (anf/definition model)
-        scope (volatile! (zipmap params (mapv #(vector :arg %) (range (count params)))))
-        slots (volatile! {})
-        captures (volatile! [])
-        external (fn [id]
-                   (let [slot (or (@scope id) (throw (ex-info "Unknown external" {:reason :unbound})))]
-                     (or (@slots slot)
-                         (let [arg [:arg (count @captures)]]
-                           (vswap! slots assoc slot arg)
-                           (vswap! captures conj slot)
-                           arg))))
-        lower (anf/normalizer external)
-        empty-run {:steps [] :env {} :captures []}]
-    (loop [units (seq (spine nil program)) run empty-run result []]
-      (if-let [[[id name :as binding] expr] (first units)]
-        (let [block (try (lower (:env run) expr)
-                         (catch clojure.lang.ExceptionInfo e
-                           (if-let [reason (:reason (ex-data e))]
-                             {:reason reason}
-                             (throw e))))]
-          (when binding (vswap! scope assoc id [:local id name]))
-          (if-let [reason (:reason block)]
-            (let [recorded (recorded-input expr)]
-              (vreset! slots {})
-              (vreset! captures [])
-              (recur (next units) empty-run
-                     (conj (finish result run)
-                           (cond-> {:kind :boundary :op (first expr) :reason reason :binding binding}
-                             recorded (assoc :recorded-at recorded)))))
-            (let [[_ steps [_ value :as exit]] block]
-              (recur (next units)
-                     {:steps (into (:steps run) steps)
-                      :captures @captures :exit exit
-                      :env (cond-> (:env run) binding (assoc id value))}
-                     result))))
-        (finish result run)))))
+(defn- boundary [binding [op :as expr] {:keys [reason context]}]
+  (let [recorded (recorded-input expr)]
+    (cond-> {:kind :boundary :op op :reason reason :binding binding}
+      (= :effect-boundary reason) (assoc :effect context)
+      recorded (assoc :recorded-at recorded))))
 
 (defn definition [model]
-  (let [entries (partition-definition model)
+  (let [entries (control/partition-program (anf/definition model) anf/normalizer finish boundary)
         counts (frequencies (mapcat #(map :address (:samples %)) entries))
         groups (filterv #(every? (fn [address] (= 1 (counts address))) %) (mapcat :groups entries))
         recorded (into {} (for [{:keys [binding recorded-at]} entries :when (and binding recorded-at)]

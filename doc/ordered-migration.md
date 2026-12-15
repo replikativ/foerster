@@ -127,3 +127,73 @@ The ordered code still adds a second interpreter. The source resolver is
 shared, but the existing JVM graph walker and the ordered normalizer are
 parallel implementations. Deleting the graph walker or automatically
 dispatching to the dense sampler now would lose functionality.
+
+## Task structure and simulator effects
+
+The JVM experiment now shares [ordered control](../experiments/org/replikativ/foerster/ordered/control.clj)
+between two consumers. The control pass owns binding order, branching, loop
+parameters, SSA scope checks and partitioning at refusals. It has no inference
+dependencies. [EffectANF](../experiments/org/replikativ/foerster/ordered/effect.clj)
+describes ordinary first-order task fragments for inspection. Its calls can
+throw, do IO or invoke arbitrary code. ModelANF has a narrower call vocabulary
+and adds laws and probabilistic operations. ScoreANF has separate pairing
+and integration checks. The dialects share structural rules. A model need
+not be materialized in all three forms to plan a single inference.
+
+The prototype snapshots Spindel's breakpoint vocabulary during source
+resolution. A resolved custom operation becomes an effect boundary even
+when its handler can return a value immediately. The model planner discards
+the tentative lowering of the enclosing expression on refusal, including
+its captures. A branch or loop with such a refusal stays intact. The next
+straight-line region can use a previously bound local only if its value
+is supplied. An ordinary trace can expose a recorded immutable input
+through a dominating deterministic site. An arbitrary result from a handler
+does not automatically count as recorded. See the [sensor regression](../experiments/org/replikativ/foerster/ordered_force_test.clj)
+for the same local force with immediate and external delivery.
+
+This still uses Spindel's internal JVM breakpoint map. It is a discovery
+prototype, with the same restricted source coverage as the model resolver.
+A production interface should expose occurrences from the task compiler in
+the actual lexical environment, including scope boundaries. Partial-cps
+already caches expansions and lexical extensions within one inversion and
+can emit breakpoint-free forms directly. A second independent macro walk
+cannot reproduce that context. Keep unsupported forms opaque. A future
+compiler extension should consume the resolved occurrence and ordered
+operands. Any permission to complete an operation inline must also hold
+for the active handler, world and inference policy.
+
+## Page folds for a simulator
+
+From the Spindel chunk experiment checkout at f41f3d25, run the following
+with the path to this checkout.
+
+```sh
+clojure -J-Xmx2g -M:chunk-experiment ../foerster-compiler-review/experiments/chunk_simulation.clj
+```
+
+The [workload](../experiments/chunk_simulation.clj) consumes 5,000 immutable
+forcing values with one or 64 nonlinear transitions per input. Every trial
+checks both final state and accumulated error against a serial fold. Each
+uses a fresh world with default scheduling. Timings exclude setup, validation
+and teardown. Medians in ms from one local run after 12 warmups and 15 trials:
+
+| Substeps | Host | Spindel positions | Page 8 | Page 32 | Page 128 | Page 128 exposed as positions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.20 | 15.48 | 5.32 | 1.86 | 0.66 | 19.58 |
+| 64 | 11.38 | 32.09 | 12.77 | 11.39 | 10.40 | 26.46 |
+
+This is manual page consumption on resident data. It measures neither
+automatic compilation nor end-to-end inference. In the heavier case the
+page and host measurements are close enough to warrant repeated JVM runs
+before ranking them. Pages amortize scheduling while preserving the serial
+recurrence, so no associativity or parallel reduction is required.
+
+The first optimization worth trying is a terminal fold over a source with
+explicit bulk-read semantics. Preserve early termination and exception order.
+Keep reads, sharing and outstanding work under Spindel. Bound work within
+a page for fairness and cancellation. A cursor that escapes, an observable
+intermediate position, a reactive dependency, a random choice, a resampling
+frontier or an unknown callback can require finer granularity. Never fetch
+the next page speculatively or restart an executed prefix on suspension.
+For stochastic simulation, start with a deterministic microstep loop between
+observable events. Compare the complete event trace as well as terminal state.

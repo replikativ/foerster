@@ -420,7 +420,7 @@
       :task (opaque! st :nested-task)
       (:macro :opaque-macro) (opaque! st :unknown-macro)
       :quote (when (:automatic? st) (decline! :unsupported-form))
-      (:literal :ref :do :let :loop :recur :if :math :call :constructor :site :map :vector :set) nil
+      (:literal :ref :do :let :loop :recur :if :math :call :effect :constructor :site :map :vector :set) nil
       (opaque! st :unsupported-form)))
   (case op
     :literal (known data data)
@@ -436,6 +436,8 @@
                       (walk st args))
     :site (record-site! st data args)
     :math (walk-intrinsic st data args)
+    :effect (do (opaque! st :unknown-call)
+                (walk-args st args {:call data}))
     :call (walk-call st data args)
     :constructor
     (if (:site-ref st)
