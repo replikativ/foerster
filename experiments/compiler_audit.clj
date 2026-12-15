@@ -3,6 +3,7 @@
 (ns compiler-audit
   (:require [org.replikativ.foerster.analysis :as a]
             [org.replikativ.foerster.analysis.dag :as dag]
+            [org.replikativ.foerster.analysis.ir :as ir]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.dist :as d]
             [org.replikativ.foerster.effects :refer [sample observe]]
@@ -19,7 +20,7 @@
                        [v (fn [& xs]
                             (swap! counts update (:name (meta v)) (fnil inc 0))
                             (apply orig xs))]))
-        hooks [#'a/analyze-form #'a/walk #'sc/prepare-effect
+        hooks [#'ir/resolve-form #'a/analyze-form #'a/walk #'sc/prepare-effect
                #'tc/analyze-in #'c/compile-graph #'clojure.core/eval]
         result (with-redefs-fn (into {} (map instrument hooks)) f)]
     (prn label @counts)

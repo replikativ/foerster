@@ -42,6 +42,7 @@
             [clojure.string :as str]
             [org.replikativ.foerster.analysis.dag :as dag]
             [org.replikativ.foerster.analysis.fold :as fold]
+            [org.replikativ.foerster.analysis.ir :as ir]
             [org.replikativ.foerster.dist :as dist]
             ;; `model` expands to a task
             [org.replikativ.spindel.core]
@@ -50,21 +51,6 @@
 ;; -----------------------------------------------------------------------------
 ;; What the walk recognizes
 ;; -----------------------------------------------------------------------------
-
-(def ^:private site-fns
-  '{org.replikativ.foerster.effects/sample :choose
-    org.replikativ.foerster.core/sample :choose
-    org.replikativ.foerster.effects/observe :observed
-    org.replikativ.foerster.core/observe :observed
-    org.replikativ.foerster.effects/choose :choose
-    org.replikativ.foerster.effects/factor :factor
-    org.replikativ.foerster.core/factor :factor})
-
-(def ^:private spin-macros
-  '#{org.replikativ.spindel.core/task org.replikativ.spindel.core/spin
-     org.replikativ.spindel.impl.engine/task org.replikativ.spindel.impl.engine/spin})
-
-(def ^:private dist-ns "org.replikativ.foerster.dist")
 
 (def support
   "The support of a distribution, by its constructor in `foerster.dist`."
@@ -133,25 +119,6 @@
   {:reads #{} :exact nil :expr (if (scalar? v) v expr) :known? true :value v
    ::inert (region/inert? v)})
 
-(defn- resolve-sym
-  "The fully qualified symbol `sym` names in `ns`, or nil for a local, a
-  special form, a class or an unresolvable name."
-  [ns locals sym]
-  (when (and (symbol? sym) (not (contains? locals sym)))
-    (let [v (try (ns-resolve ns sym) (catch Exception _ nil))]
-      (when (var? v) (symbol (str (.-ns ^clojure.lang.Var v)) (str (.-sym ^clojure.lang.Var v)))))))
-
-(defn- macro? [ns locals sym]
-  (when (and (symbol? sym) (not (contains? locals sym)))
-    (let [v (try (ns-resolve ns sym) (catch Exception _ nil))]
-      (and (var? v) (:macro (meta v))))))
-
-(defn- binding-syms
-  "The symbols a let*/loop* binding vector binds (already destructured by the
-  macros that expand to them)."
-  [bvec]
-  (take-nth 2 bvec))
-
 (defn- options [opts]
   (when (even? (count opts)) (apply hash-map opts)))
 
@@ -175,37 +142,35 @@
 (defn- decline! [reason]
   (throw (ex-info "Model requires trace execution" {:type ::trace-required :reason reason})))
 
-(defn- law-constructor? [q]
-  (and q (= dist-ns (namespace q)) (::dist/constructor (meta (find-var q)))))
-
 (defn- record-site!
   "Record the site of `(f args…)` and return its value."
-  [{:keys [state] :as st} kind form args]
-  (let [[dist-form & more] args
-        [value-form opts] (case kind
-                            :observed [(first more) (rest more)]
-                            [nil more])
+  [{:keys [state] :as st} [source-kind form] nodes]
+  (let [[_ dist-form & more] form
+        observed? (= source-kind :observed)
+        opts (if observed? (rest more) more)
         _ (when (and (:automatic? st)
                      (not (and (even? (count opts))
                                (= (count opts) (* 2 (count (options opts))))
-                               (every? (case kind :choose #{:id :observe} :factor #{} #{:id})
+                               (every? (case source-kind :choose #{:id :observe} :factor #{} #{:id})
                                        (take-nth 2 opts)))))
             (decline! :site-options))
+        keys-in-order (take-nth 2 opts)
         opts (options opts)
-        value-form (if (= kind :choose) (:observe opts) value-form)
-        kind (if (= kind :choose) (if (contains? opts :observe) :observed :latent) kind)
+        kind (if (= source-kind :choose) (if (contains? opts :observe) :observed :latent) source-kind)
         ;; Only declared constructors yield law arguments. Analyze factors
         ;; and all other expressions through the normal expression rules.
-        [ctor dist-args] (when (and (not= :factor kind) (seq? dist-form) (symbol? (first dist-form)))
-                           (let [q (resolve-sym (:ns st) (:locals st) (first dist-form))]
-                             (when q [q (rest dist-form)])))
-        ctor (when (law-constructor? ctor) (symbol (name ctor)))
+        [tag q dist-args] (first nodes)
+        ctor (when (and (not= :factor kind) (= :constructor tag)) (symbol (name q)))
         arg-values (if ctor
-                     (mapv (fn [a] (assoc (walk st a) :form a)) dist-args)
-                     [(assoc (escape! st (walk st dist-form) :distribution) :form dist-form)])
-        value (when (= :observed kind) (escape! st (walk st value-form) :observed-value))
+                     (mapv (fn [a source] (assoc (walk st a) :form source)) dist-args (rest dist-form))
+                     [(assoc (escape! st (walk st (first nodes)) :distribution) :form dist-form)])
+        observation (when observed? (walk st (second nodes)))
+        option-nodes (drop (if observed? 2 1) nodes)
+        option-values (zipmap keys-in-order (mapv #(walk st %) (take-nth 2 (rest option-nodes))))
+        value (when (= :observed kind)
+                (escape! st (if observed? observation (:observe option-values)) :observed-value))
         id-form (when-not (= kind :factor) (:id opts))
-        id-value (when id-form (walk st id-form))
+        id-value (when id-form (:id option-values))
         _ (when (and (:automatic? st) (:record? st) (not= kind :factor)
                      (not (and (:known? id-value) (:value id-value))))
             (decline! :implicit-or-dynamic-address))
@@ -272,78 +237,65 @@
                             (map vector syms vals)))
         marked (mapv (fn [v sym] (update v :reads conj [:via tag sym])) vals syms)]
     (walk (-> (bind st syms marked {:id nil :recurs (atom [])} false) (assoc :probe probe))
-          (cons 'do body))
+          body)
     (boolean (some (fn [rs] (some #(and (vector? %) (= tag (second %)) (contains? carrying (nth % 2))) rs))
                    @probe))))
 
-(defn- iterations
-  "The loop variables' values of each iteration of a loop whose control is
-  known (each recur decided by known tests), or nil past `unroll-budget`."
-  [st syms inits body]
-  (loop [vals inits acc []]
-    (when (<= (count acc) unroll-budget)
-      (let [recurs (atom [])]
-        (walk (-> (bind st syms vals {:id nil :recurs recurs} false) (dissoc :probe)) (cons 'do body))
-        (let [rs @recurs]
-          (cond (empty? rs) (conj acc vals)
-                (or (next rs) (:uncertain? (first rs))) nil
-                :else (recur (:vals (first rs)) (conj acc vals))))))))
+(defn- fixed-point [st syms inits pass]
+  (loop [vals inits k 0]
+    (let [[_ recurs] (pass vals false {:id nil})
+          next-vals (mapv (fn [v i] (apply reads v (map #(nth (:vals %) i const) recurs)))
+                          vals (range (count syms)))]
+      (cond
+        (= (map :reads next-vals) (map :reads vals)) next-vals
+        (> k 20) (do (when (:record? st)
+                       (swap! (:state st) update :unknown conj {:reason :loop-not-converged :bindings syms}))
+                     next-vals)
+        :else (recur next-vals (inc k))))))
+
+(defn- unroll
+  "Record each iteration once. The only speculative writes are to the
+  invocation's graph. Restore the persistent snapshot on uncertain control
+  or budget exhaustion, including nested loops, obligations and escapes."
+  [state id inits pass]
+  (let [before @state]
+    (loop [vals inits k 0]
+      (if (> k unroll-budget)
+        (do (reset! state before) nil)
+        (let [[result [r & more]] (pass vals true {:id id :iter k})]
+          (cond
+            (nil? r) (do (swap! state assoc-in [:loops id :unrolled] (inc k)) result)
+            (or more (:uncertain? r)) (do (reset! state before) nil)
+            :else (recur (:vals r) (inc k))))))))
 
 (defn- walk-loop
-  "loop*. A sequential loop whose control is known (`specialize`) is unrolled:
-  its body is walked once per iteration with the variables' values, so its
-  sites get concrete addresses and iteration-level edges. Otherwise iterate
-  the body until what the loop variables read is stable, then walk it once
-  more recording sites; in that walk each loop variable also reads a marker
-  [:via loop sym], so a site that reads a value carried from an earlier
-  iteration can be told from one that reads its own iteration's."
-  [{:keys [state] :as st} [_ bvec & body]]
-  (let [syms (vec (binding-syms bvec))
-        record? (:record? st)
-        n0 (count (:sites @state))
-        [st inits] (reduce (fn [[st acc] [s init]]
+  "A concrete instance tries known control first. Public dependency graphs
+  also need a fixed point to distinguish sequential carries from plates."
+  [{:keys [state record?] :as st} bindings body]
+  (let [ids (mapv first bindings)
+        syms (mapv second bindings)
+        [st inits] (reduce (fn [[st acc] [id _ init]]
                              (let [v (walk st init)]
-                               [(-> st (update :env assoc s v) (update :locals conj s)) (conj acc v)]))
-                           [st []] (partition 2 bvec))
-        body-pass (fn [vals record? frame]
-                    (let [recurs (atom [])
-                          result (walk (bind st syms vals (assoc frame :recurs recurs) record?) (cons 'do body))]
-                      [result @recurs]))
-        vals (loop [vals inits k 0]
-               (let [[_ recurs] (body-pass vals false {:id nil})
-                     vals' (mapv (fn [v i] (apply reads v (map #(nth (:vals %) i const) recurs)))
-                                 vals (range (count syms)))]
-                 (cond
-                   (= (map :reads vals') (map :reads vals)) vals'
-                   ;; no fixpoint: what the loop carries is not known, so
-                   ;; nothing about it may be relied on
-                   (> k 20) (do (when (:record? st)
-                                  (swap! state update :unknown conj {:reason :loop-not-converged :bindings syms}))
-                                vals')
-                   :else (recur vals' (inc k)))))
-        unrolled (when (and record? (every? :known? inits)
-                            (or (:unroll-plates? st) (sequential-loop? st syms vals body n0)))
-                   (iterations st syms inits body))
+                               [(update st :env assoc id v) (conj acc v)]))
+                           [st []] bindings)
+        n0 (count (:sites @state))
         id (when record? (let [id (count (:loops @state))]
                            (swap! state assoc-in [:loops id] {:bindings syms :sites #{}})
-                           id))]
-    (cond
-      unrolled
-      ;; the dry run decided the iterations; the recorded walk threads its
-      ;; own recur values, whose sites are the recorded ones
-      (let [result (loop [vals inits k 0]
-                     (let [[result recurs] (body-pass vals true {:id id :iter k})]
-                       (if (seq recurs) (recur (:vals (first recurs)) (inc k)) result)))]
-        (swap! state update-in [:loops id] assoc :unrolled (count unrolled))
-        result)
-
-      record?
-      (let [marked (mapv (fn [v s] (-> v (update :reads conj [:via id s]) (assoc :expr s))) vals syms)
-            [result _] (body-pass marked true {:id id})]
-        (swap! state assoc-in [:loops id :carried] (zipmap syms (map :reads vals)))
-        result)
-
-      :else (first (body-pass vals false {:id nil})))))
+                           id))
+        pass (fn [vals record? frame]
+               (let [recurs (atom [])
+                     v (walk (bind st ids vals (assoc frame :recurs recurs) record?) body)]
+                 [v @recurs]))
+        summary (delay (fixed-point st syms inits pass))]
+    (or (when (and record? (every? :known? inits)
+                   (or (:unroll-plates? st) (sequential-loop? st ids @summary body n0)))
+          (unroll state id inits pass))
+        (if record?
+          (let [marked (mapv (fn [v s] (-> v (update :reads conj [:via id s]) (assoc :expr s))) @summary syms)
+                [result _] (pass marked true {:id id})]
+            (swap! state assoc-in [:loops id :carried] (zipmap syms (map :reads @summary)))
+            result)
+          (first (pass @summary false {:id nil}))))))
 
 (defn- vector-slots
   "Keep a projection only when every element is already a scalar constant
@@ -396,52 +348,27 @@
                         (set/intersection (or (::required a) #{}) (or (::required b) #{}))))
       v)))
 
-(defn- walk-call [{:keys [ns locals env] :as st} form]
-  (let [[f & args] form
-        q (resolve-sym ns locals f)]
-    (cond
-      (contains? site-fns q) (record-site! st (site-fns q) form args)
+(defn- walk-call [st [q f callee] args]
+  (cond
+    (or (contains? pure-fns q) (and (nil? q) (fold/math-call? f (count args))))
+    (let [vs (mapv #(walk st %) args)
+          exprs (map :expr vs)
+          expr (when (every? some? exprs) (cons (or q f) exprs))
+          folded (when (and q (every? ::inert vs))
+                   (fold/evaluate q (mapv :value vs)))]
+      (when (:automatic? st)
+        (when (= ::fold/failed folded) (decline! :failed-constant))
+        (when (and (= q 'org.replikativ.foerster.dist/lgamma) (not (dist/standard-lgamma?)))
+          (decline! :replaced-function)))
+      (require-evaluation st
+                          (specialize-call st q vs (if (vector? folded)
+                                                     (known (first folded) expr)
+                                                     (assoc (apply reads vs) :expr expr)))))
 
-      (contains? spin-macros q) (if (:automatic? st) (decline! :nested-task) (walk st (cons 'do args)))
-
-      (macro? ns locals f)
-      (if (and (:automatic? st) (not ('#{clojure.core/let clojure.core/loop clojure.core/when
-                                         clojure.core/when-not clojure.core/if-not} q)))
-        (decline! :unknown-macro)
-        (walk st (binding [*ns* ns] (macroexpand-1 form))))
-
-      ;; A constructor can validate even constant parameters. Retain
-      ;; the call as an expression and require it to reach a site.
-      (and (:site-ref st) (law-constructor? q))
-      (let [vs (mapv #(walk st %) args)
-            v (assoc (apply reads vs) :expr (when (every? (comp some? :expr) vs)
-                                              (cons q (map :expr vs))))]
-        (require-evaluation st v :constructor))
-
-      (or (contains? pure-fns q) (and (nil? q) (fold/math-call? f (count args))))
-      (let [vs (mapv #(walk st %) args)
-            exprs (map :expr vs)
-            expr (when (every? some? exprs) (cons (or q f) exprs))
-            folded (when (and q (every? ::inert vs))
-                     (fold/evaluate q (mapv :value vs)))]
-        (when (:automatic? st)
-          (when (= ::fold/failed folded) (decline! :failed-constant))
-          (when (and (= q 'org.replikativ.foerster.dist/lgamma) (not (dist/standard-lgamma?)))
-            (decline! :replaced-function)))
-        (require-evaluation st
-                            (specialize-call st q vs (if (vector? folded)
-                                                       (known (first folded) expr)
-                                                       (assoc (apply reads vs) :expr expr)))))
-
-      (:automatic? st) (decline! :unknown-call)
-      :else
-      (reads (if (symbol? f) (get env f const) (walk st f))
-             (walk-args st args {:call f})))))
-
-(defn- contains-site? [{:keys [ns locals]} form]
-  (some (fn [x] (and (seq? x) (symbol? (first x))
-                     (contains? site-fns (resolve-sym ns locals (first x)))))
-        (tree-seq coll? seq form)))
+    (:automatic? st) (decline! :unknown-call)
+    :else
+    (reads (if callee (walk st callee) const)
+           (walk-args st args {:call f}))))
 
 (defn- check-literal-keys!
   "Rebuilding a literal must not silently deduplicate its keys after
@@ -455,95 +382,89 @@
         (swap! state update :unknown conj {:reason :collapsed-literal})))))
 
 (defn walk
-  "The value `form` computes, recording the sites it runs into `(:state st)`."
-  [{:keys [env state] :as st} form]
-  (cond
-    ;; a name not bound in the model: an input or a global
-    (symbol? form) (if (and (:automatic? st) (not (contains? env form)))
-                     (decline! :free-variable)
-                     (get env form {:reads #{} :exact nil :expr form}))
-
-    (and (seq? form) (seq form))
-    (let [[op & args] form]
-      (when (and (:automatic? st) (special-symbol? op)
-                 (not (contains? '#{do let* loop* recur if} op)))
-        (decline! :unsupported-form))
-      (case op
-        quote (known (second form) form)
-        var const
-        do (if (seq args) (do (doseq [a (butlast args)] (walk st a)) (walk st (last args))) const)
-        let* (let [[bvec & body] args
-                   st' (reduce (fn [st [s init]]
-                                 (-> st (update :env assoc s (walk st init)) (update :locals conj s)))
-                               st (partition 2 bvec))]
-               (walk st' (cons 'do body)))
-        loop* (walk-loop st form)
-        ;; in an unrolled loop a recur value only binds the next iteration's
-        ;; variable, which the walk follows; elsewhere it is carried unseen
-        recur (let [unrolled? (:iter (peek (:loops st)))
-                    vals (mapv #(let [v (walk st %)] (if unrolled? v (escape! st v :loop-carry))) args)]
-                (when-let [{:keys [recurs]} (peek (:loops st))]
-                  (swap! recurs conj {:vals vals :uncertain? (:uncertain? st)}))
-                const)
-        if (let [[test then else] args
-                 t (walk st test)]
-             (if (:known? t)
+  "Interpret a resolved operation over abstract values and record dependencies."
+  [{:keys [env state] :as st} [op data args]]
+  (when (:automatic? st)
+    (case op
+      :task (decline! :nested-task)
+      :macro (decline! :unknown-macro)
+      (:literal :ref :do :let :loop :recur :if :call :constructor :site :map :vector :set) nil
+      (decline! :unsupported-form)))
+  (case op
+    :literal (known data data)
+    :ref (if (and (:automatic? st) (not (contains? env data)))
+           (decline! :free-variable)
+           (get env data {:reads #{} :exact nil :expr data}))
+    :quote (known data (list 'quote data))
+    :var const
+    :do (reduce (fn [_ a] (walk st a)) const args)
+    (:task :macro) (walk st args)
+    :site (record-site! st data args)
+    :call (walk-call st data args)
+    :constructor
+    (if (:site-ref st)
+      ;; Validation may throw, even on constants. Require a use by a site.
+      (let [vs (mapv #(walk st %) args)
+            v (assoc (apply reads vs) :expr (when (every? (comp some? :expr) vs)
+                                              (cons data (map :expr vs))))]
+        (require-evaluation st v :constructor))
+      (walk-call st [data data] args))
+    :let (walk (reduce (fn [st [id _ init]]
+                         (update st :env assoc id (walk st init))) st data) args)
+    :loop (walk-loop st data args)
+    ;; in an unrolled loop a recur value only binds the next iteration's
+    ;; variable, which the walk follows; elsewhere it is carried unseen
+    :recur (let [unrolled? (:iter (peek (:loops st)))
+                 vals (mapv #(let [v (walk st %)] (if unrolled? v (escape! st v :loop-carry))) args)]
+             (when-let [{:keys [recurs]} (peek (:loops st))]
+               (swap! recurs conj {:vals vals :uncertain? (:uncertain? st)}))
+             const)
+    :if (let [[test then else] args
+              t (walk st test)]
+          (if (:known? t)
                ;; a known test: only the branch taken runs
-               (walk st (if (:value t) then else))
-               (let [st' (-> st (update :control set/union (:reads t)) (assoc :uncertain? true))
-                     before (::required @state #{})
-                     a (walk (update st' :path conj [(:expr t) true]) then)
-                     b (walk (update st' :path conj [(:expr t) false]) else)]
-                 (assoc (branch-reads before t a b)
-                        :expr (when (and (some? (:expr t)) (some? (:expr a))
-                                         (or (nil? else) (some? (:expr b))))
-                                (list 'if (:expr t) (:expr a) (:expr b)))))))
-        case* (let [[_e _shift _mask default imap] (rest form)
-                    t (walk st (second form))
-                    st' (-> st (update :control set/union (:reads t)) (assoc :uncertain? true))]
-                (apply reads t (walk st' default) (map #(walk st' (second %)) (vals imap))))
-        fn* (let [captured (keep env (filter symbol? (tree-seq coll? seq form)))]
-              (when (contains-site? st form)
-                (swap! state update :unknown conj {:reason :closure :form form}))
-              (doseq [v captured] (escape! st v :closure))
-              ;; a closure reads what it closes over
-              (apply reads captured))
-        letfn* (do (when (contains-site? st form)
-                     (swap! state update :unknown conj {:reason :closure :form form}))
-                   (walk st (cons 'do (rest args))))
-        ;; a caught exception continues the run on a path that depends on
-        ;; values the walk does not follow
-        try (do (when (and (:record? st)
-                           (some #(and (seq? %) (= 'catch (first %))) args))
-                  (swap! state update :unknown conj {:reason :try-catch :form form}))
-                (walk-args st args :host))
-        (catch finally throw new set! . monitor-enter monitor-exit)
-        (walk-args st args :host)
-        (walk-call st form)))
-
-    ;; a collection holds its elements: where they go is where it goes
-    (map? form) (let [ks (mapv #(walk st %) (keys form))
-                      vs (mapv #(walk st %) (vals form))]
-                  (check-literal-keys! st ks)
-                  (require-evaluation
-                   st
-                   (cond-> (assoc (apply reads (concat ks vs))
-                                  :expr (when (every? (comp some? :expr) (concat ks vs))
-                                          (zipmap (map :expr ks) (map :expr vs))))
-                     (every? :known? (concat ks vs))
-                     (assoc :known? true :value (zipmap (map :value ks) (map :value vs))))))
-    (coll? form) (let [vs (mapv #(walk st %) form)
-                       rebuild (fn [xs] (cond (vector? form) (vec xs) (set? form) (set xs) :else nil))
-                       value (cond-> (assoc (apply reads vs) :expr (when (every? (comp some? :expr) vs)
-                                                                     (rebuild (map :expr vs))))
-                               (and (every? :known? vs) (or (vector? form) (set? form)))
-                               (assoc :known? true :value (rebuild (map :value vs)))
-                               (and (vector? form) (every? ::inert vs)) (assoc ::inert true))]
-                   (cond
-                     (vector? form) (vector-slots value st [] vs)
-                     (set? form) (do (check-literal-keys! st vs) (require-evaluation st value))
-                     :else value))
-    :else (known form form)))
+            (walk st (if (:value t) then else))
+            (let [st' (-> st (update :control set/union (:reads t)) (assoc :uncertain? true))
+                  before (::required @state #{})
+                  a (walk (update st' :path conj [(:expr t) true]) then)
+                  b (walk (update st' :path conj [(:expr t) false]) else)]
+              (assoc (branch-reads before t a b)
+                     :expr (when (and (some? (:expr t)) (some? (:expr a))
+                                      (or data (some? (:expr b))))
+                             (list 'if (:expr t) (:expr a) (:expr b)))))))
+    :case (let [t (walk st data)
+                st' (-> st (update :control set/union (:reads t)) (assoc :uncertain? true))]
+            (apply reads t (map #(walk st' %) args)))
+    :closure (let [captured (keep env args)]
+               (when data (swap! state update :unknown conj {:reason :closure :form data}))
+               (doseq [v captured] (escape! st v :closure))
+               (apply reads captured))
+    :letfn (do (walk st data) (walk st args))
+    :host (do (when (and (:record? st) data)
+                (swap! state update :unknown conj {:reason :try-catch :form data}))
+              (walk-args st args :host))
+    :map (let [entries (mapv #(walk st %) args)
+               ks (take-nth 2 entries)
+               vs (take-nth 2 (rest entries))]
+           (check-literal-keys! st ks)
+           (require-evaluation
+            st
+            (cond-> (assoc (apply reads (concat ks vs))
+                           :expr (when (every? (comp some? :expr) (concat ks vs))
+                                   (zipmap (map :expr ks) (map :expr vs))))
+              (every? :known? (concat ks vs))
+              (assoc :known? true :value (zipmap (map :value ks) (map :value vs))))))
+    (:vector :set)
+    (let [vs (mapv #(walk st %) args)
+          rebuild (if (= :vector op) vec set)
+          value (cond-> (assoc (apply reads vs) :expr (when (every? (comp some? :expr) vs)
+                                                        (rebuild (map :expr vs))))
+                  (every? :known? vs) (assoc :known? true :value (rebuild (map :value vs)))
+                  (and (= :vector op) (every? ::inert vs)) (assoc ::inert true))]
+      (if (= :vector op)
+        (vector-slots value st [] vs)
+        (do (check-literal-keys! st vs) (require-evaluation st value))))
+    (do (swap! state update :unknown conj {:reason :unsupported-form :form data}) const)))
 
 ;; -----------------------------------------------------------------------------
 ;; Graph and facts
@@ -556,14 +477,16 @@
   whose values are given (`specialize`). `symbolic` parameters remain in
   emitted expressions without supplying values at analysis time."
   ([form] (analyze-form form nil))
-  ([form {:keys [ns locals unroll-plates? site-ref automatic? symbolic] given :known :or {ns *ns*}}]
-   (let [state (atom {:sites {} :loops {} :unknown [] :escapes {}})
-         st {:ns (the-ns ns) :locals (into (into (set locals) symbolic) (keys given))
+  ([form {:keys [ns locals program unroll-plates? site-ref automatic? symbolic] given :known :or {ns *ns*}}]
+   (let [ns (the-ns ns)
+         program (or program (ir/resolve-form ns (concat locals symbolic (keys given)) form))
+         state (atom {:sites {} :loops {} :unknown [] :escapes {}})
+         st {:ns ns
              :env (into (into {} (for [sym symbolic] [sym (assoc const :expr sym)]))
                         (for [[sym v] given] [sym (known v sym)]))
              :control #{} :path [] :loops [] :state state :record? true
              :unroll-plates? unroll-plates? :site-ref site-ref :automatic? automatic?}
-         result (walk st form)
+         result (walk st program)
          {:keys [sites loops unknown escapes]} @state
          marker? vector?
          strip (fn [xs] (into #{} (remove marker?) xs))]
@@ -660,7 +583,8 @@
   `applied`'s probe it records itself and its arguments instead."
   [args & body]
   (let [inputs (concat (keys &env) (flatten args))
-        g (analyze-form (cons 'do body) {:ns *ns* :locals inputs})
+        program (ir/resolve-form *ns* inputs (cons 'do body))
+        g (analyze-form nil {:ns *ns* :locals inputs :program program})
         token (gensym "region")
         compile (when (and (not (:ns &env)) (every? simple-symbol? args)) @terminal-compiler)
         definition (when (and compile (empty? &env) (not-any? #{'&} args))
@@ -680,7 +604,7 @@
                              (vreset! probe# [@self# (vec xs#)])
                              (apply make# xs#)))
                 (cond-> {::graph ~(dag/literal g) ::owner self#
-                         ::source {:ns '~(ns-name *ns*) :closed? ~(empty? &env) :params '~args :body '~body}}
+                         ::source {:ns '~(ns-name *ns*) :closed? ~(empty? &env) :params '~args :body '~body :program '~program}}
                   ~(boolean definition) (assoc ::definition '~definition)))]
        (deliver self# f#)
        f#)))
@@ -729,25 +653,25 @@
   concrete addresses, edges between iterations and `:iterations`. Plates stay
   symbolic. The model's parameters must be plain symbols."
   [model & args]
-  (let [{:keys [ns params body]} (::source (meta model))]
+  (let [{:keys [ns params body program]} (::source (meta model))]
     (when-not (and (every? simple-symbol? params) (not-any? #{'&} params))
       (throw (ex-info "specialize needs a model whose parameters are fixed simple symbols"
                       {:type ::destructured-params :params params})))
-    (analyze-form (cons 'do body) {:ns ns :known (zipmap params args)})))
+    (analyze-form (cons 'do body) {:program program :ns ns :known (zipmap params args)})))
 
 (defn ^:no-doc automatic-instance
   "Specialize only closed applications over inert inputs. Unlike dependency
   analysis, refuse opaque operations even when their results are discarded."
   ([model args site-ref] (automatic-instance model args site-ref 0))
   ([model args site-ref runtime-count]
-   (let [{:keys [ns params body closed?]} (model-source model)]
+   (let [{:keys [ns params body program closed?]} (model-source model)]
      (when-not closed? (decline! :lexical-environment))
      (when-not (and (every? simple-symbol? params) (not-any? #{'&} params)
                     (= (count params) (count (set params))))
        (decline! :unsupported-parameters))
      (when-not (= (count params) (+ runtime-count (count args))) (decline! :invalid-arity))
      (when-not (every? region/inert? args) (decline! :opaque-input))
-     (analyze-form (cons 'do body) {:ns ns :known (zipmap (drop runtime-count params) args)
+     (analyze-form (cons 'do body) {:program program :ns ns :known (zipmap (drop runtime-count params) args)
                                     :symbolic (take runtime-count params)
                                     :unroll-plates? true :automatic? true :site-ref site-ref}))))
 
@@ -755,11 +679,11 @@
   "Allow compilers to distinguish latent reads from ordinary model data.
   Public graph consumers retain the familiar {:site n} representation."
   [model args site-ref]
-  (let [{:keys [ns params body]} (::source (meta model))]
+  (let [{:keys [ns params body program]} (::source (meta model))]
     (when-not (and (every? simple-symbol? params) (not-any? #{'&} params))
       (throw (ex-info "instance needs a model whose parameters are fixed simple symbols"
                       {:type ::destructured-params :params params})))
-    (analyze-form (cons 'do body) {:ns ns :known (zipmap params args) :unroll-plates? true
+    (analyze-form (cons 'do body) {:program program :ns ns :known (zipmap params args) :unroll-plates? true
                                    :site-ref site-ref})))
 
 (defn instance
