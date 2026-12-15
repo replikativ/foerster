@@ -166,3 +166,19 @@
           (is (= (m/get-value particle) (result x)))
           (is (= scores (subvec (vec (score! x (double-array size))) 2)))
           (is (= (reduce + 0.0 scores) (joint x))))))))
+
+(deftest explicit-compilation-cannot-discard-opaque-work
+  (let [calls (atom 0)
+        callback (fn [] (swap! calls inc))
+        opaque (a/model [f] (f) (sample (d/normal 0 1) :id :x))
+        protected (a/model [f]
+                           (try (sample (d/normal 0 1) :id :x)
+                                (finally (f))))
+        initialized (a/model [x] (sample (d/normal 0 1) :id :x :init x))]
+    (doseq [[model arg] [[opaque callback] [protected callback] [initialized 2.0]]]
+      (is (= :trace (:backend (planning/explain (a/application model arg) {:method :rmh}))))
+      (doseq [compile-fn [c/compile-model c/compile-density c/compile-pointwise]]
+        (is (= ::c/not-static
+               (try (compile-fn model arg) nil
+                    (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))))
+    (is (zero? @calls))))

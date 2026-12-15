@@ -142,20 +142,28 @@
 (defn- decline! [reason]
   (throw (ex-info "Model requires trace execution" {:type ::trace-required :reason reason})))
 
+(defn- opaque!
+  "Automatic inspection can stop immediately. Explicit compilation collects
+  site-specific diagnostics as well, even if this operation is discarded."
+  [{:keys [automatic? site-ref record? state]} reason]
+  (cond
+    automatic? (decline! reason)
+    (and site-ref record?) (swap! state update :unknown conj {:reason reason})))
+
 (defn- record-site!
   "Record the site of `(f args…)` and return its value."
   [{:keys [state] :as st} [source-kind form] nodes]
   (let [[_ dist-form & more] form
         observed? (= source-kind :observed)
         opts (if observed? (rest more) more)
-        _ (when (and (:automatic? st)
-                     (not (and (even? (count opts))
-                               (= (count opts) (* 2 (count (options opts))))
-                               (every? (case source-kind :choose #{:id :observe} :factor #{} #{:id})
-                                       (take-nth 2 opts)))))
-            (decline! :site-options))
         keys-in-order (take-nth 2 opts)
         opts (options opts)
+        allowed (case source-kind
+                  :choose #{:id :observe}
+                  :factor (if (:automatic? st) #{} #{:id})
+                  #{:id})
+        _ (when-not (and opts (= (count keys-in-order) (count opts)) (every? allowed keys-in-order))
+            (opaque! st :site-options))
         kind (if (= source-kind :choose) (if (contains? opts :observe) :observed :latent) source-kind)
         ;; Only declared constructors yield law arguments. Analyze factors
         ;; and all other expressions through the normal expression rules.
@@ -401,10 +409,10 @@
                                                      (known (first folded) expr)
                                                      (assoc (apply reads vs) :expr expr)))))
 
-    (:automatic? st) (decline! :unknown-call)
     :else
-    (reads (if callee (walk st callee) const)
-           (walk-args st args {:call f}))))
+    (do (opaque! st :unknown-call)
+        (reads (if callee (walk st callee) const)
+               (walk-args st args {:call f})))))
 
 (defn- check-literal-keys!
   "Rebuilding a literal must not silently deduplicate its keys after
@@ -420,17 +428,18 @@
 (defn walk
   "Interpret a resolved operation over abstract values and record dependencies."
   [{:keys [env state] :as st} [op data args]]
-  (when (:automatic? st)
+  (when (or (:site-ref st) (:automatic? st))
     (case op
-      :task (decline! :nested-task)
-      :macro (decline! :unknown-macro)
+      :task (opaque! st :nested-task)
+      :macro (opaque! st :unknown-macro)
+      :quote (when (:automatic? st) (decline! :unsupported-form))
       (:literal :ref :do :let :loop :recur :if :call :constructor :site :map :vector :set) nil
-      (decline! :unsupported-form)))
+      (opaque! st :unsupported-form)))
   (case op
     :literal (known data data)
-    :ref (if (and (:automatic? st) (not (contains? env data)))
-           (decline! :free-variable)
-           (get env data {:reads #{} :exact nil :expr data}))
+    :ref (or (get env data)
+             (do (opaque! st :free-variable)
+                 {:reads #{} :exact nil :expr data}))
     :quote (known data (list 'quote data))
     :var const
     :do (reduce (fn [_ a] (walk st a)) const args)
