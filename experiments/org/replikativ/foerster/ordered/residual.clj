@@ -1,7 +1,8 @@
 (ns org.replikativ.foerster.ordered.residual
   "Specialize score terms into consecutive, shape-compatible reductions.
   Data and control are fixed for a binding. Active values never drive the host."
-  (:require [org.replikativ.foerster.ordered.interpreter :as ir]
+  (:require [org.replikativ.foerster.dist :as dist]
+            [org.replikativ.foerster.ordered.interpreter :as ir]
             [org.replikativ.foerster.ordered.numeric :as numeric]))
 
 (defn- decline [reason]
@@ -24,11 +25,30 @@
     :else (decline :expected-scalar)))
 
 (defn- invoke [q [x y :as args]]
-  (if-not (some symbolic? args)
-    (ir/invoke-core q args)
+  (cond
+    (not-any? symbolic? args) (ir/invoke-core q args)
+
+    ;; Only the contents may be symbolic. Never pass a compiler value to a
+    ;; host collection operation or use a latent to decide the layout.
+    (= q 'clojure.core/vector) (->Product args)
+    (and (= [q (count args)] ['clojure.core/conj 2])
+         (or (instance? Product x) (vector? x)))
+    (->Product (conj (if (vector? x) x (:values x)) y))
+    (and (instance? Product x) (= [q (count args)] ['clojure.core/count 1]))
+    (count (:values x))
+    (and (instance? Product x) (= [q (count args)] ['clojure.core/nth 2]))
+    (if (and (integer? (ground y)) (<= 0 y) (< y (count (:values x))))
+      (nth (:values x) y)
+      (decline :invalid-index))
+
+    :else
     (let [{a :tree s :sign} (expr x)
           {b :tree t :sign} (when (= 2 (count args)) (expr y))]
       (case [q (count args)]
+        [java.lang.Math/exp 1] (->Expr [:exp a] :positive)
+        [java.lang.Math/sin 1] (->Expr [:sin a] nil)
+        [java.lang.Math/cos 1] (->Expr [:cos a] nil)
+        [java.lang.Math/tanh 1] (->Expr [:tanh a] nil)
         [clojure.core/- 1] (->Expr [:subtract [:literal 0.0] a] nil)
         [clojure.core/- 2] (->Expr [:subtract a b] nil)
         [clojure.core/+ 2] (->Expr [:add a b] (when (and s t)
@@ -41,17 +61,50 @@
                              (decline :unsafe-division))
         (decline :unsupported-call)))))
 
-(defn- law [q args]
+(defn- count-data [x]
+  ;; Stay within the exact integer domain of double-valued parameter columns.
+  (when-not (dist/standard-lgamma?) (decline :nonstandard-lgamma))
+  (when-not (and (number? x) (<= 0 x 9007199254740991)
+                 (== x (Math/floor (double x))))
+    (decline :expected-count))
+  (long x))
+
+(defn- positive-tree [x]
+  (let [{:keys [sign tree]} (expr x)]
+    (when-not (= :positive sign) (decline :unproven-scale))
+    tree))
+
+(defn- law [q [x y :as args]]
   (let [[family arity] (case q
                          org.replikativ.foerster.dist/normal [:normal 2]
                          org.replikativ.foerster.dist/cauchy [:cauchy 2]
+                         org.replikativ.foerster.dist/log-normal [:log-normal 2]
                          org.replikativ.foerster.dist/bernoulli-logit [:logit 1]
-                         (decline :unsupported-law))
-        params (mapv expr args)]
-    (when-not (= arity (count params)) (decline :law-arity))
-    (when (and (= arity 2) (not= :positive (:sign (second params))))
-      (decline :unproven-scale))
-    (->Law family (mapv :tree params))))
+                         org.replikativ.foerster.dist/binomial-logit [:binomial-logit 2]
+                         org.replikativ.foerster.dist/poisson [:poisson 1]
+                         org.replikativ.foerster.dist/exponential [:exponential 1]
+                         org.replikativ.foerster.dist/zero-inflated [:zero-inflated 2]
+                         (decline :unsupported-law))]
+    (when-not (= arity (count args)) (decline :law-arity))
+    (->Law family
+           (case family
+             :logit [(:tree (expr x))]
+             :binomial-logit [(count-data x) (:tree (expr y))]
+             (:exponential :poisson) [(positive-tree x)]
+             :zero-inflated
+             (do (when-not (and (number? x) (< 0.0 (double x) 1.0)
+                                (instance? Law y) (#{:poisson :binomial-logit :logit} (:family y)))
+                   (decline :unsupported-mixture))
+                 [(double x) y])
+             [(:tree (expr x)) (positive-tree y)]))))
+
+(defn- checked-observation [x valid?]
+  (when-not (and (number? x) (Double/isFinite (double x)) (valid? (double x)))
+    (decline :outside-support))
+  (double x))
+
+(defn- log-success [eta]
+  [:subtract [:literal 0.0] [:softplus [:multiply [:literal -1.0] eta]]])
 
 (defn- density [{:keys [family args]} value]
   (let [[mu sd] args]
@@ -60,6 +113,28 @@
       (do (when-not (and (number? value) (or (== value 0) (== value 1)))
             (decline :expected-binary-observation))
           [:subtract [:literal 0.0] [:softplus [:multiply [:data (if (zero? value) 1.0 -1.0)] mu]]])
+      :binomial-logit
+      (let [[n eta] args
+            k (count-data value)]
+        (when (> k n) (decline :invalid-successes))
+        (let [coefficient (- (dist/lgamma (+ n 1.0)) (dist/lgamma (+ k 1.0))
+                             (dist/lgamma (+ (- n k) 1.0)))]
+          [:subtract [:add [:data coefficient] [:multiply [:data (double k)] (log-success eta)]]
+           [:multiply [:data (double (- n k))] [:softplus eta]]]))
+      :exponential
+      [:subtract [:log mu] [:multiply mu [:data (checked-observation value #(>= % 0.0))]]]
+      :poisson
+      (let [k (count-data value)]
+        [:subtract [:subtract [:multiply [:data (double k)] [:log mu]] mu]
+         [:data (dist/lgamma (+ k 1.0))]])
+      :zero-inflated
+      (let [[p base] args
+            inner [:add [:data (Math/log1p (- p))] (density base value)]
+            a [:data (Math/log p)]]
+        (if (zero? value) [:add a [:softplus [:subtract inner a]]] inner))
+      :log-normal
+      (let [lx (Math/log (checked-observation value pos?))]
+        [:subtract (density (->Law :normal args) lx) [:data lx]])
       (:normal :cauchy)
       (let [z [:divide [:subtract (:tree (expr value)) mu] sd]]
         (case family
@@ -161,18 +236,34 @@
         rows (volatile! [])
         emit #(vswap! rows conj (row % :column))
         sink (volatile! emit)
+        ;; An eager law may validate a parameter computed from a latent.
+        ;; Dropping an unused constructor would silently drop that check.
+        ;; Track instances, since equal parameter trees can occur twice.
+        pending (java.util.IdentityHashMap.)
+        construct (fn [q args]
+                    (let [result (law q args)]
+                      (when (some #(or (instance? Law %)
+                                       (and (instance? Expr %) (not= :theta (first (:tree %)))))
+                                  args)
+                        (.put pending result true))
+                      result))
+        consume (fn consume [law]
+                  (when (.remove pending law)
+                    (doseq [arg (:args law) :when (instance? Law arg)] (consume arg))))
         site (fn [{:keys [kind law value weight]}]
                (case kind
                  :factor (@sink (:tree (expr weight)))
                  :logpdf (do (when-not (instance? Law law) (decline :invalid-law))
+                             (consume law)
                              (@sink (density law value)))
                  (decline :unsupported-site))
                value)]
     (ir/execute program inputs
-                {:ground ground :law law :invoke invoke :site site :loop-budget loop-budget
+                {:ground ground :law construct :invoke invoke :site site :loop-budget loop-budget
                  :run-loop (when folds (partial run-fold folds sink emit))
                  :lookup #(->Expr [:theta (dec (count (vswap! coords conj %)))] nil)
                  :pack #(if (some symbolic? %) (->Product %) %)})
+    (when-not (.isEmpty pending) (decline :unused-constructor))
     (when (empty? @coords) (decline :no-coordinates))
     (mapv (partial segment @coords (when folds @folds)) (partition-by first @rows))))
 

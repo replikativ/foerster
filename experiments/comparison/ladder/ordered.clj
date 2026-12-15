@@ -45,6 +45,9 @@
                    (catch clojure.lang.ExceptionInfo e (or (:reason (ex-data e)) (throw e))))]
     (when (seq fences)
       (throw (ex-info "Missing ordered coverage" {:case name :level level :fences fences})))
+    (when (and (#{"decay" "golf" "counts" "tracking" "volatility" "radon"} name)
+               (not (vector? segments)))
+      (throw (ex-info "Lost numerical coverage" {:case name :level level :reason segments})))
     (let [compiled (when (and (= level "small") (= :compiled (:backend decision)))
                      (planning/materialize decision))]
       (doseq [seed [1 2 3]]
@@ -55,7 +58,7 @@
             (throw (ex-info "Ordered mismatch" {:case name :level level :seed seed})))
           (when (vector? segments)
             (let [q (mapv choices (:addresses (first segments)))
-                  value (reduce + (map #(numeric/interpret % q) segments))]
+                  value (numeric/interpret-series segments q)]
               (when-not (< (abs (- value joint)) 1e-8)
                 (throw (ex-info "Numerical mismatch" {:case name :seed seed})))))
           (when compiled

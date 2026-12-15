@@ -13,7 +13,8 @@
         [:theta ?id] [:column ?id] [:literal ?n]
         [:fold ?id [:states (?:* e:init)] [:states (?:* e:step)] ?id:out] [:carry ?id] [:input ?id]
         [:add ?e:l ?e:r] [:subtract ?e:l ?e:r]
-        [:multiply ?e:l ?e:r] [:divide ?e:l ?e:r] [:square ?e] [:log ?e] [:softplus ?e])
+        [:multiply ?e:l ?e:r] [:divide ?e:l ?e:r] [:square ?e] [:log ?e] [:softplus ?e]
+        [:exp ?e] [:sin ?e] [:cos ?e] [:tanh ?e])
   (Reduction [r :enforce] [:ordered-sum ?e] [:ordered-scan ?e])
   (entry Reduction))
 
@@ -100,7 +101,7 @@
               :theta (when (>= x (count addresses)) (decline :invalid-coordinate))
               :column (when (or series (>= x (count columns))) (decline :invalid-column))
               :literal (scalar x)
-              (:square :log :softplus) (check x series)
+              (:square :log :softplus :exp :sin :cos :tanh) (check x series)
               (do (check x series) (check y series))))]
     (check (second body) nil))
   region)
@@ -196,6 +197,10 @@
               (:input :column) (aget ^doubles (data x) i)
               :literal x
               :theta (scalar (nth theta x))
+              :exp (Math/exp (double (value i data carry x)))
+              :sin (Math/sin (double (value i data carry x)))
+              :cos (Math/cos (double (value i data carry x)))
+              :tanh (Math/tanh (double (value i data carry x)))
               :log (Math/log (double (value i data carry x)))
               :softplus (let [v (double (value i data carry x))]
                           (+ (max v 0.0) (Math/log1p (Math/exp (- (abs v))))))

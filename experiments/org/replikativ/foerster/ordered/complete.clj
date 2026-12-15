@@ -34,6 +34,24 @@
                 [step]))]
       (anf/verify! (update-in program [:body 1] #(into [] (mapcat lower) %))))))
 
+(defn- numerical-projection [model changes program]
+  ;; Noncentering deliberately leaves the source Normal in the reference
+  ;; program. Its positive literal scale is checked by offsets and its mean
+  ;; is a parent coordinate checked by decode. Remove only replaced laws
+  ;; with no remaining use, never arbitrary discarded constructors.
+  (let [replaced (set (map :id changes))
+        original (into #{} (keep (fn [[_ id [op _ law]]]
+                                   (when (and (= op :sample) (replaced id)) law)))
+                       (second (:body model)))
+        live (into #{} (filter original) (tree-seq vector? seq (:body program)))]
+    (anf/verify!
+     (update-in program [:body 1]
+                (fn [steps]
+                  (filterv (fn [[_ id]]
+                             (let [ref [:use id]]
+                               (or (not (original ref)) (live ref))))
+                           steps))))))
+
 (defn plan
   "Require a closed, inspectable application. Specialize the entire score
   in source order. Never fill missing score terms from a discovered region.
@@ -48,7 +66,8 @@
          addresses (mapv :address samples)
          changes (if noncenter? (offsets samples) [])
          program (if (seq changes) (score/lower (rewrite model changes)) @lowered)
-         segments (residual/specialize program inputs 100000)]
+         target (if (seq changes) (numerical-projection model changes program) program)
+         segments (residual/specialize target inputs 100000)]
      ;; A nested sample that executed would add a coordinate. Symbolic
      ;; branching and address or loop demands already decline in specialize.
      (when-not (= addresses (:addresses (first segments))) (refuse :unaccounted-choice))

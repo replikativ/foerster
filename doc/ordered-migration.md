@@ -87,17 +87,38 @@ The audit does not compare runtimes or draw streams.
 | Models | JVM planner | Numerical score specialization |
 |---|---|---|
 | Tracking with missing measurements | Compiled | Matched on all three sizes |
-| Radon | Compiled | Needs symbolic vector construction and indexing |
-| Golf | Compiled | Needs a binomial-logit score |
-| Volatility, decay, survival, counts | Compiled | Active exponential is the first unsupported call |
+| Radon | Compiled | Symbolic vector construction and fixed-data indexing |
+| Golf | Compiled | Binomial-logit observation with a data-only trial count |
+| Volatility and decay | Compiled | Exponential transforms in scales and means |
+| Counts | Compiled | Zero-inflated Poisson, including observed zeros |
+| Survival | Compiled | Censored Weibull needs a consistent tail convention |
 | Outliers, regime, pulse | Trace | Discrete choices require a different inference strategy |
 
-All ten models return scalars. The dense chain requires an ordered vector
-of all root choices and declines every fixture. Tracking also samples in
-a loop. Score coverage and result reconstruction are independent.
-The first refusal is only the first missing capability. For example,
-support for exponentials alone would still leave censored and mixture
-laws outside the current numerical dialect.
+The audit requires all six supported families to specialize. It compares
+the numerical score to 54 seeded traces. The other 36 runs check ordered
+execution. All ten models return scalars. The dense chain requires an
+ordered vector of all root choices and declines every fixture. Score
+coverage and result reconstruction are independent.
+
+The [residual pass](../experiments/org/replikativ/foerster/ordered/residual.clj)
+also supports log-normal and exponential observations, sine, cosine and
+hyperbolic tangent. A vector may hold symbolic elements, but its shape
+and indices must be concrete. A discrete or constrained observation law
+does not establish real-valued sampling coordinates. Unsupported mixtures,
+invalid observations and unconsumed dynamic constructors decline the
+region. Noncentering can retire a matched Gaussian only when its original
+law has no remaining users. The reference program retains validation.
+
+A boundary worth preserving is right censoring at 1.5 for a Weibull with
+shape 2 and log-scale −2. The current CDF rounds to 1, so the reference
+log mass is negative infinity. Evaluating the analytic log survival
+directly would give about −122.846. Establish the survival API and test
+the reference distribution before introducing this rewrite.
+
+These experiments assume finite coordinates, intermediate calculations
+and valid distribution parameters. Mathematical positivity of an exponential
+does not rule out floating-point underflow. Production selection needs
+consistent rejection of out-of-domain proposals across backends.
 
 ## Proposed migration order
 

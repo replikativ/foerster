@@ -554,3 +554,118 @@
     (is (= :loop-budget (:reason (failure #(residual/specialize plan [20] 10)))))
     (is (= 1 (count (residual/specialize plan [9] 10)))))
   (is (= :opaque-factory (:reason (failure #(regions/bind (fn [] (throw (Exception.)))))))))
+
+(defn- check-residual [model inputs points]
+  (let [program (score/lower (anf/prepare model))
+        regions (residual/specialize program inputs 10000)
+        coords (:addresses (first regions))]
+    (doseq [theta points]
+      (let [reference (score/joint program inputs (zipmap coords theta))
+            actual (numeric/interpret-series regions theta)]
+        (is (< (abs (- reference actual)) (* 1.0e-10 (max 1.0 (abs reference)))))))
+    coords))
+
+(def indexed-effects
+  (a/model [groups]
+           (let [mu (sample (d/normal 0 1) :id :mu)
+                 slopes (loop [i 0 xs []]
+                          (if (< i 3)
+                            (recur (inc i) (conj xs (sample (d/normal mu 0.3) :id [:b i])))
+                            xs))]
+             (loop [i 0]
+               (when (< i (count groups))
+                 (observe (d/binomial-logit 10 (nth slopes (nth groups i))) i :id [:y i])
+                 (recur (inc i))))
+             (count slopes))))
+
+(deftest hierarchical-gathers
+  (doseq [groups [[] [2 0 2 1] [1 1 1 1] [0 1 2 0]]]
+    (is (= [:mu [:b 0] [:b 1] [:b 2]]
+           (check-residual indexed-effects [groups]
+                           [[0.1 0.2 -0.3 0.4] [1.0 -1000.0 1000.0 0.0]]))))
+  (doseq [index [-1 3 1.5 4294967296]]
+    (is (= :invalid-index
+           (:reason (failure #(check-residual indexed-effects [[index]] [])))))))
+
+(def count-mixture
+  (a/model [ys p]
+           (let [z (sample (d/normal 0 1) :id :z)
+                 law (d/zero-inflated p (d/poisson (Math/exp z)))]
+             (loop [i 0]
+               (when (< i (count ys))
+                 (observe law (nth ys i) :id [:count i])
+                 (recur (inc i))))
+             z)))
+
+(deftest count-laws-and-extreme-logits
+  (doseq [p [1.0e-14 0.5 0.99999999999]]
+    (check-residual count-mixture [[0 3 1 0 0 100] p] [[-30.0] [-1.0] [0.0] [12.0]]))
+  (let [m (a/model [n y]
+                   (let [x (sample (d/normal 0 1) :id :x)]
+                     (observe (d/binomial-logit n x) y :id :y) x))]
+    (doseq [inputs [[0 0] [3.0 0] [100 100] [100 21]]]
+      (check-residual m inputs [[-1000.0] [-0.1] [0.0] [0.1] [1000.0]]))
+    (doseq [inputs [[1 -1] [-1 0] [1 2] [2 1.5] [1.5 0] [1 ##Inf]]]
+      (is (failure #(check-residual m inputs []))))))
+
+(deftest nonlinear-sensor
+  (let [m (a/model [y]
+                   (let [x (sample (d/normal 0 1) :id :x)
+                         mu (Math/tanh (+ (Math/sin x) (Math/cos x)))]
+                     (observe (d/log-normal mu (Math/exp x)) y :id :reading) x))]
+    (check-residual m [1.2] [[-4.0] [0.0] [2.5]])
+    (doseq [y [0.0 -1.0 ##Inf]]
+      (is (failure #(check-residual m [y] []))))))
+
+(deftest discrete-latents-and-dynamic-indices-remain-outside-the-real-score
+  (doseq [m [(a/model [] (sample (d/binomial-logit 10 0.1) :id :k))
+             (a/model [] (sample (d/poisson 2.0) :id :k))
+             (a/model [] (sample (d/log-normal 0.0 1.0) :id :x))
+             (a/model [] (let [x (sample (d/normal 0 1) :id :x)]
+                           (nth [x x] x)))
+             (a/model [] (let [x (sample (d/normal 0 1) :id :x)]
+                           (observe (d/poisson x) 0 :id :y) x))]]
+    (is (failure #(check-residual m [] [])))))
+
+(deftest constructors-are-strict-even-when-their-results-are-discarded
+  (let [m (a/model []
+                   (let [z (sample (d/normal 0 1) :id :z)
+                         rate (Math/exp z)
+                         _ (d/poisson rate)]
+                     (observe (d/poisson rate) 2 :id :observed)
+                     z))]
+    (is (= :unused-constructor (:reason (failure #(check-residual m [] [])))))))
+
+(deftest exponential-waiting-times
+  (let [m (a/model [t]
+                   (let [x (sample (d/normal 0 1) :id :x)]
+                     (observe (d/exponential (Math/exp x)) t :id :time)
+                     x))]
+    (doseq [t [0.0 0.7 5.0]]
+      (check-residual m [t] [[-30.0] [0.0] [10.0]]))
+    (is (= :outside-support (:reason (failure #(check-residual m [-1] [])))))))
+
+(deftest randomized-repeated-and-missing-groups
+  (let [rng (java.util.Random. 77103)]
+    (dotimes [_ 80]
+      (let [n (.nextInt rng 11)
+            groups (vec (repeatedly n #(.nextInt rng 3)))
+            point #(vec (repeatedly 4 (fn [] (* 4.0 (.nextGaussian rng)))))]
+        (check-residual indexed-effects [groups] [(point) (point)])))))
+
+(deftest count-constants-require-standard-log-gamma
+  (let [called? (atom false)]
+    (with-redefs [d/lgamma (fn [_] (reset! called? true) 0.0)]
+      (is (= :nonstandard-lgamma
+             (:reason (failure #(check-residual count-mixture [[0] 0.2] [])))))
+      (is (not @called?)))))
+
+(deftest censored-survival-requires-tail-semantics
+  ;; The mathematically equivalent -pow(t / scale, shape) can be finite
+  ;; where the current reference CDF rounds to one.
+  (let [m (a/model []
+                   (let [x (sample (d/normal 0 1) :id :x)]
+                     (observe (d/censored (d/weibull 2.0 (Math/exp x)) 0.0 1.5) 1.5 :id :y)
+                     x))]
+    (is (= :unsupported-law (:reason (failure #(check-residual m [] [])))))
+    (is (Double/isFinite (- (Math/pow (/ 1.5 (Math/exp -2.0)) 2.0))))))

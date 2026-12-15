@@ -80,3 +80,26 @@
     (doseq [bad [[0 []] [##Inf [0]] [0 [##NaN]]]]
       (is (thrown? clojure.lang.ExceptionInfo (dense/chain (assoc plan :value+grad (constantly bad)) [0.0] opts))))
     (is (thrown? clojure.lang.ExceptionInfo (dense/chain plan [0.0] (assoc opts :steps 0))))))
+
+(def shared-normal
+  (a/model []
+           (let [m (sample (d/normal 0 1) :id :m)
+                 law (d/normal m 2.0)
+                 v (sample law :id :v)]
+             (observe law 1.0 :id :y)
+             [m v])))
+
+(def discarded-rate
+  (a/model []
+           (let [m (sample (d/normal 0 1) :id :m)
+                 _ (d/poisson (Math/exp m))
+                 v (sample (d/normal m 2.0) :id :v)]
+             [m v])))
+
+(deftest noncentering-preserves-shared-and-unrelated-constructors
+  (let [{:keys [segments program]} (complete/plan (a/application shared-normal) {:noncenter? true})]
+    (is (< (abs (- (score/joint program [] {:m 0.1 :v 0.3})
+                   (numeric/interpret-series segments [0.1 0.3]))) 1.0e-10))
+    (is (= :unused-constructor
+           (try (complete/plan (a/application discarded-rate) {:noncenter? true})
+                (catch clojure.lang.ExceptionInfo e (:reason (ex-data e))))))))
