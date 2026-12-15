@@ -11,6 +11,7 @@
             [org.replikativ.foerster.ordered.conjugacy :as conjugacy]
             [org.replikativ.foerster.ordered.interpreter :as ir]
             [org.replikativ.foerster.ordered.numeric :as numeric]
+            [org.replikativ.foerster.ordered.residual :as residual]
             [org.replikativ.foerster.ordered.score :as score]
             [org.replikativ.foerster.random :as random]))
 
@@ -441,3 +442,31 @@
     (is (= [:u :v] (:addresses region)))
     (doseq [u [0.1 1.2] v [-0.4 0.3]]
       (is (close? (score/joint plan [] {:u u :v v}) (numeric/interpret region [u v]))))))
+
+(deftest residual-score-segments
+  (let [model (a/model [ys]
+                       (let [x (sample (d/cauchy 0.0 2.0) :id :x)
+                             s (+ 0.1 (* x x))]
+                         (loop [i 0]
+                           (when (< i (count ys))
+                             (observe (d/normal (* x x) s) (nth ys i) :id [:y i])
+                             (recur (inc i))))
+                         (observe (d/bernoulli-logit x) 0 :id :negative)
+                         x))
+        plan (score/lower (anf/prepare model))]
+    (doseq [ys [[] [0.1] [1.0 1.0 1.0] [-0.2 0.3 0.1]]
+            :let [segments (residual/specialize plan [ys])]]
+      (is (= (if (seq ys) [1 (count ys) 1] [1 1]) (mapv :size segments)))
+      (doseq [x [-1000.0 -1.0 0.0 0.3 1000.0]]
+        (is (close? (score/joint plan [ys] {:x x})
+                    (reduce + (map #(numeric/interpret % [x]) segments))))))))
+
+(deftest residual-refusals
+  (doseq [[reason model]
+          [[:unproven-scale (a/model [] (let [x (sample (d/normal 0 1) :id :x)]
+                                          (d/normal 0 (* x x)) x))]
+           [:unsafe-division (a/model [] (let [x (sample (d/normal 0 1) :id :x)] (/ 1.0 x) x))]
+           [:unsupported-call (a/model [] (let [x (sample (d/normal 0 1) :id :x)]
+                                            (if (< x 0) x 1.0)))]
+           [:expected-binary-observation (a/model [] (sample (d/bernoulli-logit 0.0) :id :x))]]]
+    (is (= reason (:reason (failure #(residual/specialize (score/lower (anf/prepare model)) [])))))))

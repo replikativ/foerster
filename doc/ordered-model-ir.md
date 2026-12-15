@@ -221,3 +221,45 @@ rounding and exceptional behavior, especially for ill-conditioned inputs.
 The numerical checks exercise finite, well-scaled data. They do not establish
 IEEE equivalence or automatic eligibility. Coordinate transformations,
 algorithm selection and any fallback remain outside this experiment.
+
+### Residual score series
+
+`ordered.residual/specialize` interprets a full ScoreANF program with
+symbolic real coordinates. It emits the same NumericRegion language as
+the affine Gaussian specializer. Consecutive terms of equal structure
+become one reduction with data columns. A change of structure ends that
+reduction. For example a Normal prior, a loop over Cauchy measurements
+and a loop over binary labels produce three reductions. The backend must
+thread the running sum through them in order. This recovers regular
+loops after traversing the data once at binding time. It still allocates
+row expressions during binding and alternating shapes can fragment a loop.
+
+Symbolic arithmetic supports binary addition, subtraction and multiplication,
+unary negation and division by a known finite nonzero scalar. A small sign
+analysis proves scales such as `(+ 0.4 (* x x))` positive. A square alone
+can be zero and is refused. The distribution rules cover Normal, Cauchy
+and observed Bernoulli-logit. The latter uses softplus for either label.
+Discrete choices, latent-driven control flow and uncertain scale domains
+are outside this pass. The affine pass still owns Gaussian integration.
+Both passes assume ordinary finite double arithmetic. They do not prove
+equivalence in the presence of overflow or exceptions in dead computations.
+
+### Continuations and ownership
+
+A numerical region has no continuation or world operations. A caller can
+bind a data snapshot and expose its density as one explicitly initialized
+block site in a Spindel task. HMC sees that site through the ordinary sample
+handler. Replay starts at its checkpoint, and downstream tasks, effects
+and scores retain the normal trace semantics. The block contains its own
+observations. Do not emit them again in the surrounding trace. The block
+does not provide the original per-observation savepoints or pointwise
+diagnostics. It cannot replace an observable sequence of SMC barriers.
+
+The existing effect preparer supplies site metadata. It does not authorize
+moving an expression across await, a signal read, a callback or a choice.
+Inference creates its own world family. Resolve caller-owned reactive
+dependencies in the caller and start a new inference run on a changed
+snapshot. Do not dereference a live handle in a gradient or mutate bound
+columns during a chain. Automatic extraction would require proving the
+region's input dependencies, ownership and effect boundaries for the
+specific inference algorithm. Neither experimental pass installs a hook.

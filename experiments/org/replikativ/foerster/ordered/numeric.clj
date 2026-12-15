@@ -12,12 +12,12 @@
   (Expr [e :enforce]
         [:theta ?id] [:column ?id] [:literal ?n]
         [:add ?e:l ?e:r] [:subtract ?e:l ?e:r]
-        [:multiply ?e:l ?e:r] [:divide ?e:l ?e:r] [:square ?e])
+        [:multiply ?e:l ?e:r] [:divide ?e:l ?e:r] [:square ?e] [:log ?e] [:softplus ?e])
   (Reduction [r :enforce] [:ordered-sum ?e])
   (entry Reduction))
 
 (defn- decline [reason]
-  (throw (ex-info "Outside the affine Gaussian region" {:reason reason})))
+  (throw (ex-info "Invalid numerical region" {:reason reason})))
 
 (defn- scalar [x]
   (if (and (number? x) (Double/isFinite (double x))) (double x)
@@ -155,6 +155,9 @@
               :literal x
               :theta (scalar (nth theta x))
               :column (aget ^doubles (columns x) i)
+              :log (Math/log (double (value i x)))
+              :softplus (let [z (double (value i x))]
+                          (+ (max z 0.0) (Math/log1p (Math/exp (- (abs z))))))
               :square (let [z (value i x)] (* z z))
               :add (+ (value i x) (value i y))
               :subtract (- (value i x) (value i y))
