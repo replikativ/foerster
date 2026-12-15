@@ -287,8 +287,10 @@
                      v (walk (bind st ids vals (assoc frame :recurs recurs) record?) body)]
                  [v @recurs]))
         summary (delay (fixed-point st syms inits pass))]
-    (or (when (and record? (every? :known? inits)
-                   (or (:unroll-plates? st) (sequential-loop? st ids @summary body n0)))
+    ;; Only control has to be known. Other carries can be symbolic.
+    (or (when (and record? (or (:unroll-plates? st)
+                               (and (every? :known? inits)
+                                    (sequential-loop? st ids @summary body n0))))
           (unroll state id inits pass))
         (if record?
           (let [marked (mapv (fn [v s] (-> v (update :reads conj [:via id s]) (assoc :expr s))) @summary syms)
@@ -492,6 +494,57 @@
 ;; Graph and facts
 ;; -----------------------------------------------------------------------------
 
+(defn- validate-uses!
+  "Every strict instruction must survive on all relevant paths. A symbolic
+  loop has no concrete paths yet and is separately refused by the emitter."
+  [{:keys [sites loops] ::keys [steps constructors]} result]
+  (when (and steps (every? :unrolled (vals loops)))
+    (let [args (mapcat #(get-in % [:dist :args]) (vals sites))
+          remaining (reduce set/difference (set (range (count steps))) (keep ::required args))]
+      (when (some remaining constructors) (decline! :unused-constructor))
+      (when (seq (set/difference remaining (or (::required result) #{})))
+        (decline! :discarded-expression)))))
+
+(defn- project-site [s escapes]
+  (let [ids (keep ::required (get-in s [:dist :args]))
+        strip #(into #{} (remove vector?) %)
+        argument (fn [v]
+                   (cond-> (update (dissoc v ::slots ::required ::inert) :reads strip)
+                     (not (scalar? (:value v))) (dissoc :value)))]
+    (cond-> (-> s
+                (update :reads strip)
+                (update :control strip)
+                (update :address-reads strip)
+                (update-in [:dist :args] #(mapv argument %)))
+      (seq ids) (assoc ::required (reduce set/union ids))
+      escapes (assoc :escapes escapes))))
+
+(defn- project-loop [sites id l]
+  ;; A dependency on an earlier iteration makes the loop sequential.
+  (let [members (:sites l)
+        carried (into #{}
+                      (for [n members
+                            m (concat (:reads (sites n)) (:control (sites n)))
+                            c (if (:unrolled l)
+                                (when (and (members m)
+                                           (< (get-in sites [m :iterations id])
+                                              (get-in sites [n :iterations id]))) [m])
+                                (when (and (vector? m) (= id (second m)))
+                                  (set/intersection (get (:carried l) (nth m 2)) members)))]
+                        c))]
+    (assoc (select-keys l [:bindings :sites :unrolled])
+           :carried carried :kind (if (seq carried) :sequential :plate))))
+
+(defn- project [st result]
+  (let [{:keys [sites loops unknown escapes] ::keys [steps] :as graph} @(:state st)]
+    (validate-uses! graph result)
+    (cond-> {:sites (into {} (for [[n s] sites] [n (project-site s (escapes n))]))
+             :loops (into {} (for [[id l] loops] [id (project-loop sites id l)]))
+             :unknown unknown
+             :result (cond (:known? result) {:value (:value result)}
+                           (some? (:expr result)) {:expr (output st result)})}
+      steps (assoc ::steps (filterv #(empty? (:scope %)) steps)))))
+
 (defn analyze-form
   "The site graph of a model's body `form` (see the namespace doc), symbols
   resolved in `ns` (default `*ns*`). `locals` are the model's inputs: names
@@ -507,60 +560,8 @@
              :env (into (into {} (for [sym symbolic] [sym (assoc const :expr sym)]))
                         (for [[sym v] given] [sym (known v sym)]))
              :control #{} :path [] :loops [] :state state :record? true
-             :unroll-plates? unroll-plates? :site-ref site-ref :automatic? automatic?}
-         result (walk st program)
-         {:keys [sites loops unknown escapes]} @state
-         marker? vector?
-         strip (fn [xs] (into #{} (remove marker?) xs))]
-     ;; A symbolic loop has no concrete evaluation paths. The compiler
-     ;; reports :unresolved-loop for that graph before emitting any code.
-     (when-let [instructions (and (every? :unrolled (vals loops)) (::steps @state))]
-       (let [required (set (range (count instructions)))
-             site-args (mapcat #(get-in % [:dist :args]) (vals sites))
-             remaining (reduce set/difference required (keep ::required site-args))]
-         (when (some remaining (::constructors @state))
-           (decline! :unused-constructor))
-         (when (seq (set/difference remaining (or (::required result) #{})))
-           (decline! :discarded-expression))))
-     {:sites (into {} (for [[n s] sites]
-                        [n (let [ids (keep ::required (get-in s [:dist :args]))]
-                             (-> s
-                                 (cond-> (seq ids) (assoc ::steps (steps st (reduce set/union ids))))
-                                 (update :reads strip)
-                                 (update :control strip)
-                                 (update :address-reads strip)
-                                 ;; a known argument keeps its value if it is a scalar
-                                 (update-in [:dist :args]
-                                            (fn [as] (mapv #(cond-> (update (dissoc % ::slots ::required ::inert) :reads strip)
-                                                              (not (scalar? (:value %))) (dissoc :value))
-                                                           as)))
-                                 (cond-> (escapes n) (assoc :escapes (escapes n)))))]))
-      :loops (into {} (for [[id l] loops]
-                        (let [;; the loop's sites whose values a site of the loop
-                                ;; reads in a later iteration
-                              carried (if (:unrolled l)
-                                        (into #{}
-                                              (for [n (:sites l)
-                                                    m (concat (:reads (sites n)) (:control (sites n)))
-                                                    :when (and (integer? m) (contains? (:sites l) m)
-                                                               (< (get-in sites [m :iterations id])
-                                                                  (get-in sites [n :iterations id])))]
-                                                m))
-                                        (into #{}
-                                              (for [n (:sites l)
-                                                    m (concat (:reads (sites n)) (:control (sites n)))
-                                                    :when (and (marker? m) (= id (second m)))
-                                                    c (set/intersection (get (:carried l) (nth m 2)) (:sites l))]
-                                                c)))]
-                          [id (cond-> {:bindings (:bindings l)
-                                       :sites (:sites l)
-                                       :carried carried
-                                       :kind (if (seq carried) :sequential :plate)}
-                                (:unrolled l) (assoc :unrolled (:unrolled l)))])))
-      :unknown unknown
-        ;; the model's value: known, or its expression of the sites
-      :result (cond (:known? result) {:value (:value result)}
-                    (some? (:expr result)) {:expr (output st result)})})))
+             :unroll-plates? unroll-plates? :site-ref site-ref :automatic? automatic?}]
+     (project st (walk st program)))))
 
 (defmacro analyze
   "The site graph of the model `body` (a `task` or `spin` form or the forms inside one),

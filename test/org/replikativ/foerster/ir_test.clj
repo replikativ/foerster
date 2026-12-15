@@ -2,6 +2,9 @@
   (:require [clojure.test :refer [deftest is]]
             [org.replikativ.foerster.analysis :as a]
             [org.replikativ.foerster.analysis.ir :as ir]
+            [org.replikativ.foerster.benchmark-test :as b]
+            [org.replikativ.foerster.core :as infer]
+            [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.dist :as d]
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.inference.compiled :as c]
@@ -132,3 +135,34 @@
       (is (= 2 @calls))
       (is (thrown? clojure.lang.ExceptionInfo (c/compile-graph plate [] :model {})))
       (is (= 3 @calls)))))
+
+(def ^:private recurrence
+  (a/model [ys]
+           (let [x (sample (d/normal 0.0 1.0) :id :x)
+                 u (+ x x)
+                 z (sample (d/normal u 1.0) :id :z)
+                 v (if (pos? z) (+ u z) (- u z))]
+             (loop [i 0 s v]
+               (if (< i (count ys))
+                 (do (observe (d/normal s 1.0) (nth ys i) :id [:y i])
+                     (recur (inc i) (+ s x)))
+                 [x z s])))))
+
+(deftest symbolic-carries-match-spindel-execution
+  (doseq [ys [[] [0.5] [0.5 1.25 -0.3]]]
+    (let [app (a/application recurrence ys)
+          plan (planning/plan app :rmh {:pointwise? true})
+          {:keys [addresses size result score! sites]} (planning/materialize plan)
+          joint (:log-density (c/compile-density recurrence ys))
+          reference (b/run-infer 91 #(infer/infer app {:method :rmh :execution :trace
+                                                       :iterations 8 :chains 1 :seed [7 4]}))]
+      (is (= :compiled (:backend plan)))
+      (is (= [:x :z] addresses))
+      (is (= (into addresses (map #(vector :y %) (range (count ys)))) (mapv :address sites)))
+      (doseq [particle (m/get-contexts reference)]
+        (let [trace (m/get-trace particle)
+              x (double-array (map #(m/site-value particle %) addresses))
+              scores (mapv #(get-in trace [(:address %) :log-prob]) sites)]
+          (is (= (m/get-value particle) (result x)))
+          (is (= scores (subvec (vec (score! x (double-array size))) 2)))
+          (is (= (reduce + 0.0 scores) (joint x))))))))

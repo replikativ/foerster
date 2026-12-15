@@ -28,7 +28,8 @@
   latents step in their own coordinates, a proposal outside the support
   being rejected, where the general path's block moves adapt scales in
   unconstrained coordinates. The chains are tasks of the run's executor."
-  (:require [org.replikativ.foerster.analysis.dag :as dag]
+  (:require [clojure.set :as set]
+            [org.replikativ.foerster.analysis.dag :as dag]
             [org.replikativ.foerster.runtime.choice :as choice]
             [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.foerster.runtime.execution :as execution]
@@ -117,19 +118,18 @@
   "Project onto selected outputs (joint, observations, or prior). Place
   each needed instruction before the first selected site following its
   definition. Schedule before chunking so a late use cannot delay a throw."
-  [sites terms]
-  (let [instructions (into (sorted-map)
-                           (for [[_ s] sites step (::analysis/steps s)] [(:id step) step]))]
-    (if (empty? instructions)
-      terms
-      (loop [pending (vals instructions) i 0 out terms]
+  [instructions sites terms]
+  (if (seq instructions)
+    (let [needed (reduce set/union #{} (keep (comp ::analysis/required val) sites))]
+      (loop [pending (filter #(needed (:id %)) instructions) i 0 out terms]
         (if-let [step (first pending)]
           (let [n (key (sites i))]
             (if (> (:at step) n)
               (recur pending (inc i) out)
               (let [[now later] (split-with #(<= (:at %) n) pending)]
                 (recur later (inc i) (update out i #(dag/ordered (vec now) %))))))
-          out)))))
+          out)))
+    terms))
 
 (defn- score-form [x sites terms index pointwise? runtime]
   ;; Split unrolled plates into methods to leave room under the JVM's 64 KiB
@@ -139,7 +139,6 @@
         x (with-meta x {:tag 'doubles})
         out (with-meta (gensym "scores") {:tag 'doubles})
         acc (if pointwise? out (gensym "joint"))
-        terms (ordered-terms sites terms)
         step (fn [indices]
                (if pointwise?
                  (pointwise-step out sites terms indices)
@@ -211,8 +210,8 @@
         addresses (mapv #(:address ((:sites g) %)) latents)
         index (zipmap latents (range))
         x (gensym "x")
-          ;; Capture a single table. One closed-over local per observation
-          ;; exceeds the JVM method parameter limit on modest plates.
+        ;; Capture a single table. One closed-over local per observation
+        ;; exceeds the JVM method parameter limit on modest plates.
         prepared (with-meta (gensym "prepared") {:tag 'objects})
         scorers (object-array (map (comp prepare-site val) sites))
         term (fn [slot [n s]]
@@ -229,8 +228,9 @@
         runtime (when (= mode :conditional) (take 1 params))
         bind (vec (mapcat (fn [p i] [p `(nth ~inputs ~i)]) (drop (count runtime) params) (range)))
         terms (mapv term (range) sites)
+        schedule (partial ordered-terms (::analysis/steps g))
         scorer (fn [sites terms pointwise?]
-                 (let [score (score-form x (vec sites) terms index pointwise? runtime)]
+                 (let [score (score-form x sites (schedule sites terms) index pointwise? runtime)]
                    `(fn [~inputs ~prepared] (let ~bind ~score))))
         slots (fn [kind] (keep-indexed (fn [i [_ s]] (when (= kind (:kind s)) i)) sites))
         observed (when (#{:deferred :conditional} mode) (slots :observed))
@@ -238,7 +238,7 @@
                (let [rows (mapv sites (slots :latent))
                      draws (mapv (fn [[n s]]
                                    `(aset ~x ~(index n) (double (dist/draw ~(dist-expr s))))) rows)
-                     body (cons 'do (conj (ordered-terms rows draws) x))]
+                     body (cons 'do (conj (schedule rows draws) x))]
                  `(fn [~inputs]
                     (let ~bind
                       (fn [~@runtime]
@@ -254,7 +254,7 @@
       (assoc :pointwise
              (let [rows (mapv sites observed)
                    names (mapv (comp :address val) rows)
-                     ;; Terms keep their slots in the same prepared table.
+                   ;; Terms keep their slots in the same prepared table.
                    score! (compile (scorer rows (mapv terms observed) true) scorers)]
                (if (= mode :conditional)
                  (fn [theta input]
