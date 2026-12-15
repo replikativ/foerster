@@ -29,6 +29,7 @@
   being rejected, where the general path's block moves adapt scales in
   unconstrained coordinates. The chains are tasks of the run's executor."
   (:require [clojure.walk :as walk]
+            [org.replikativ.foerster.analysis.dag :as dag]
             [org.replikativ.foerster.runtime.choice :as choice]
             [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.foerster.runtime.execution :as execution]
@@ -52,6 +53,11 @@
           (cons (symbol "org.replikativ.foerster.dist" (name ctor)) (map :expr args))))
       (:expr (first args)))))
 
+;; The existing scorer emits expression trees. Bound duplicated work per
+;; output before postwalk expands shared subexpressions. This does not
+;; cap the number of sites or the size of an unshared source expression.
+(def ^:private expansion-budget 512)
+
 (defn refusals
   "Why the instance graph `g` cannot be compiled: a vector of reasons, empty
   when it can."
@@ -60,6 +66,8 @@
    (concat
     (map (fn [u] {:reason :unknown :what (:reason u)}) unknown)
     (when (nil? result) [{:reason :unknown-result}])
+    (when (dag/excessive-expansion? (:expr result) expansion-budget)
+      [{:reason :expression-budget :output :result}])
     ;; A symbolic loop body describes dependencies, never a single execution.
     (for [[id loop-info] loops :when (not (:unrolled loop-info))]
       {:reason :unresolved-loop :loop id})
@@ -67,10 +75,12 @@
           :when (> n 1)]
       {:reason :duplicate-address :address address})
     (for [[n s] (sort-by key sites)
+          :let [expr (dist-expr s)]
           reason [(when (symbolic-address? (:address s)) :symbolic-address)
                   (when (seq (:control s)) :value-dependent-structure)
                   (when (seq (:path s)) :unknown-test)
-                  (when (nil? (dist-expr s))
+                  (when (dag/excessive-expansion? expr expansion-budget) :expression-budget)
+                  (when (nil? expr)
                     (if (= :factor (:kind s)) :unknown-factor :unknown-distribution))
                   (when (and (= :observed (:kind s)) (not (contains? (:observed s) :value))) :unknown-observation)
                   (when (and (= :latent (:kind s))
