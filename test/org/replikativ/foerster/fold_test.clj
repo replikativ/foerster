@@ -53,3 +53,21 @@
   (is (fold/math-call? 'java.lang.Math/exp 1))
   (is (not (fold/math-call? 'Math/exp 2)))
   (is (not (fold/math-call? 'Math/random 0))))
+
+(deftest preserve-host-overload
+  (let [model (a/model [] (let [z (Math/abs (int -2147483648))
+                                x (sample (d/normal z 1) :id :x)] z))
+        {:keys [result log-density]} (c/compile-model model)
+        theta (double-array [-2147483648.0])]
+    (is (= -2147483648 (result theta)))
+    (is (= (d/logpdf (d/normal -2147483648 1) -2147483648.0) (log-density theta)))))
+
+(deftest representation-sensitive-folds
+  (doseq [m [(a/model [] (let [z (Math/atan2 (max 0.0 -0.0) -1.0)]
+                           (sample (d/normal z 1) :id :x)))
+             (a/model [] (let [z (Math/atan2 (- -0.0 0) -1.0)]
+                           (sample (d/normal z 1) :id :x)))
+             (a/model [] (let [n (double ##NaN) z (if (= n n) 2.0 3.0)]
+                           (sample (d/normal z 1) :id :x)))]]
+    (is (= :ambiguous-constant (-> (planning/explain (a/application m) {:method :rmh}) :reasons first :reason)))
+    (is (thrown? clojure.lang.ExceptionInfo (c/compile-model m)))))

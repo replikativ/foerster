@@ -126,11 +126,15 @@
   (or (number? v) (keyword? v) (boolean? v) (string? v) (nil? v) (char? v)))
 
 (defn- known
-  "The value of a constant `v`, written `expr` in expressions (`v` itself if
-  it is a scalar)."
+  "Reify narrow primitive constants with their casts. The host reader
+  otherwise widens them and can change Java overload selection."
   [v expr]
-  (cond-> {:reads #{} :exact nil :expr (if (scalar? v) v expr) :known? true :value v}
-    (region/inert? v) (assoc ::inert true)))
+  {:reads #{} :exact nil :expr (cond
+                                 (instance? Integer v) (list 'clojure.core/int (long v))
+                                 (instance? Float v) (list 'clojure.core/float (double v))
+                                 (scalar? v) v
+                                 :else expr) :known? true :value v
+   ::inert (region/inert? v)})
 
 (defn- resolve-sym
   "The fully qualified symbol `sym` names in `ns`, or nil for a local, a
@@ -417,12 +421,17 @@
                                               (cons q (map :expr vs))))]
         (require-evaluation st v :constructor))
 
-      (or (contains? pure-fns q) (and (nil? q) (fold/math-call? f (count args))))
+      (or (contains? pure-fns q) (and (nil? q) (fold/math-call? f (count args))
+                                      (not (contains? locals f))
+                                      (nil? (get (ns-aliases ns) (symbol (namespace f))))
+                                      (identical? java.lang.Math (ns-resolve ns (symbol (namespace f))))))
       (let [vs (mapv #(walk st %) args)
             exprs (map :expr vs)
-            expr (when (every? some? exprs) (cons (or q f) exprs))
+            expr (when (every? some? exprs) (cons (or q (symbol "java.lang.Math" (name f))) exprs))
             folded (when (and q (every? ::inert vs))
                      (fold/evaluate q (mapv :value vs)))]
+        (when (and (:site-ref st) (= ::fold/ambiguous folded))
+          (decline! :ambiguous-constant))
         (when (:automatic? st)
           (when (= ::fold/failed folded) (decline! :failed-constant))
           (when (and (= q 'org.replikativ.foerster.dist/lgamma) (not (dist/standard-lgamma?)))
