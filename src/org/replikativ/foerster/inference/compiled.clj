@@ -59,13 +59,15 @@
 (defn refusals
   "Why the instance graph `g` cannot be compiled: a vector of reasons, empty
   when it can."
-  [{:keys [sites loops unknown result]}]
+  [{:keys [sites loops unknown result] ::analysis/keys [steps]}]
   (let [rows (mapv (fn [[n s]] [n s (dist-expr s)]) (sort-by key sites))
         overflow (dag/first-overflow (cons [:result (:expr result)]
                                            (map (fn [[n _ expr]] [n expr]) rows))
                                      expression-budget)]
     (vec
      (concat
+      ;; Strict instructions need a scoring term to anchor their order.
+      (when (and (empty? sites) (seq steps)) [{:reason :no-scoring-site}])
       (when (nil? result) [{:reason :unknown-result}])
       (when (= overflow :result)
         [{:reason :expression-budget :output :result}])
@@ -118,21 +120,50 @@
        ~out)))
 
 (defn- ordered-terms
-  "Project onto selected outputs (joint, observations, or prior). Place
-  each needed instruction before the first selected site following its
-  definition. Schedule before chunking so a late use cannot delay a throw."
-  [instructions sites terms]
-  (if (seq instructions)
-    (let [needed (reduce set/union #{} (keep (comp ::analysis/required val) sites))]
-      (loop [pending (filter #(needed (:id %)) instructions) i 0 out terms]
-        (if-let [step (first pending)]
-          (let [n (key (sites i))]
-            (if (> (:at step) n)
-              (recur pending (inc i) out)
-              (let [[now later] (split-with #(<= (:at %) n) pending)]
-                (recur later (inc i) (update out i #(dag/ordered (vec now) %))))))
-          out)))
+  "The full score must execute every strict instruction, even those only
+  used in the returned value. Prior and diagnostic projections select
+  only their dependencies. Schedule in source order before chunking."
+  [instructions sites terms complete?]
+  (if (and (seq instructions) (seq sites))
+    (let [needed (when-not complete? (reduce set/union #{} (keep (comp ::analysis/required val) sites)))]
+      (loop [pending (if complete? instructions (filter #(needed (:id %)) instructions))
+             i 0 out terms]
+        (cond
+          (empty? pending) out
+          (= i (count sites))
+          ;; Save the last score before the strict tail and return it once.
+          ;; DAG lowering gives the two uses of this term one local.
+          (let [last-term (peek out)]
+            (conj (pop out) (dag/ordered (into [{:expr last-term}] pending) last-term)))
+          :else
+          (let [[now later] (split-with #(<= (:at %) (key (sites i))) pending)]
+            (recur later (inc i) (if (seq now) (update out i #(dag/ordered (vec now) %)) out))))))
     terms))
+
+(defn- method-chunks
+  "Bound both site count and scheduled work. Split only between sites.
+  A single expression has already passed the per-root eligibility check."
+  [terms]
+  (letfn [(split [indices]
+            (if (and (next indices)
+                     (dag/first-overflow [[:chunk (mapv terms indices)]] 640))
+              (let [[l r] (split-at (quot (count indices) 2) indices)]
+                (concat (split l) (split r)))
+              [indices]))]
+    (mapcat split (partition-all 128 (range (count terms))))))
+
+(defn- draw-form [x index runtime draws]
+  (let [x (with-meta x {:tag 'doubles})
+        chunks (method-chunks draws)
+        names (mapv (fn [_] (gensym "draw")) chunks)
+        body (fn [indices] (code (cons 'do (conj (mapv draws indices) x)) index x))
+        bindings (vec (mapcat (fn [name indices] [name `(fn [~x ~@runtime] ~(body indices))])
+                              names chunks))]
+    `(let ~bindings
+       (fn [~@runtime]
+         (let [~x (double-array ~(count index))]
+           ~@(map (fn [name] `(~name ~x ~@runtime)) names)
+           ~x)))))
 
 (defn- score-form [x sites terms index pointwise? runtime]
   ;; Split unrolled plates into methods to leave room under the JVM's 64 KiB
@@ -146,7 +177,7 @@
                (if pointwise?
                  (pointwise-step out sites terms indices)
                  `(+ ~acc ~@(map terms indices))))
-        chunks (partition-all 128 (range (count terms)))
+        chunks (method-chunks terms)
         names (mapv (fn [_] (gensym "part")) chunks)
         bindings (vec (mapcat (fn [name indices] [name `(fn [~x ~acc ~@runtime] ~(code (step indices) index x))])
                               names chunks))
@@ -232,8 +263,8 @@
         bind (vec (mapcat (fn [p i] [p `(nth ~inputs ~i)]) (drop (count runtime) params) (range)))
         terms (mapv term (range) sites)
         schedule (partial ordered-terms (::analysis/steps g))
-        scorer (fn [sites terms pointwise?]
-                 (let [score (score-form x sites (schedule sites terms) index pointwise? runtime)]
+        scorer (fn [rows terms pointwise? complete?]
+                 (let [score (score-form x rows (schedule rows terms complete?) index pointwise? runtime)]
                    `(fn [~inputs ~prepared] (let ~bind ~score))))
         slots (fn [kind] (keep-indexed (fn [i [_ s]] (when (= kind (:kind s)) i)) sites))
         observed (when (#{:deferred :conditional} mode) (slots :observed))
@@ -241,12 +272,8 @@
                (let [rows (mapv sites (slots :latent))
                      draws (mapv (fn [[n s]]
                                    `(aset ~x ~(index n) (double (dist/draw ~(dist-expr s))))) rows)
-                     body (cons 'do (conj (schedule rows draws) x))]
-                 `(fn [~inputs]
-                    (let ~bind
-                      (fn [~@runtime]
-                        (let [~x (double-array ~(count latents))]
-                          ~(code body index x)))))))
+                     body (draw-form x index runtime (schedule rows draws false))]
+                 `(fn [~inputs] (let ~bind ~body))))
         result (delay (let [{:keys [value expr]} (:result g)]
                         (if expr
                           `(fn [~inputs] (let ~bind (fn [~(with-meta x {:tag 'doubles})] ~(code expr index x))))
@@ -258,7 +285,7 @@
              (let [rows (mapv sites observed)
                    names (mapv (comp :address val) rows)
                    ;; Terms keep their slots in the same prepared table.
-                   score! (compile (scorer rows (mapv terms observed) true) scorers)]
+                   score! (compile (scorer rows (mapv terms observed) true false) scorers)]
                (if (= mode :conditional)
                  (fn [theta input]
                    (let [out (double-array (+ 2 (count names)))]
@@ -269,14 +296,14 @@
       (= mode :conditional)
       (assoc :sample (compile @draw)
              :sample-log-density (let [indices (slots :latent)]
-                                   (compile (scorer (mapv sites indices) (mapv terms indices) false) scorers)))
+                                   (compile (scorer (mapv sites indices) (mapv terms indices) false false) scorers)))
       (= mode :pointwise)
-      (assoc :score! (compile (scorer sites terms true) scorers)
+      (assoc :score! (compile (scorer sites terms true true) scorers)
              :size (+ 2 (count sites))
              :sites (mapv (fn [[_ s]]
                             (assoc (select-keys s [:address :kind :observed])
                                    :ctor (get-in s [:dist :ctor]))) sites))
-      (not= mode :pointwise) (assoc :log-density (compile (scorer sites terms false) scorers))
+      (not= mode :pointwise) (assoc :log-density (compile (scorer sites terms false true) scorers))
       (not (#{:density :conditional} mode)) (assoc :draw (compile @draw) :result (compile @result)))))
 
 (defn ^:no-doc prepare-graph

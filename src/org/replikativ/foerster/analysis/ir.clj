@@ -22,6 +22,18 @@
   '#{clojure.core/let clojure.core/loop clojure.core/when
      clojure.core/when-not clojure.core/if-not})
 
+(def ^:private graph-macros
+  ;; These framework wrappers expand without the caller's lexical
+  ;; environment. Inspect their bodies for dependencies only. They remain
+  ;; boundaries for static execution, including the effects they introduce.
+  '#{org.replikativ.spindel.core/with-path
+     org.replikativ.spindel.impl.engine/with-path
+     org.replikativ.foerster.runtime.async/await-op
+     org.replikativ.foerster.tracked/tracked
+     org.replikativ.foerster.tracked/tracked-with
+     org.replikativ.foerster.tracked/frame-body
+     org.replikativ.foerster.tracked/keyed})
+
 (defn- target [ns env f]
   (when (and (symbol? f) (not (contains? env f)))
     (let [v (try (ns-resolve ns f) (catch Exception _ nil))]
@@ -58,7 +70,7 @@
 
 (defn resolve-form
   "Resolve a definition once. Caller-supplied macros remain explicit
-  boundaries for automatic execution even after graph analysis expands them."
+  boundaries. Only Spindel can supply their actual expansion environment."
   [ns locals form]
   (let [next-id (volatile! -1)]
     (letfn [(block [env forms] [:do nil (mapv #(node env %) forms)])
@@ -72,9 +84,19 @@
                   [op ids (block env body)])))
             (closure [env form]
               ;; Conservative escape summary. Do not enter a function body.
-              (let [xs (tree-seq coll? seq form)
+              (let [xs (tree-seq #(and (coll? %) (not (and (seq? %) (= 'quote (first %))))) seq form)
                     sites? (some #(and (seq? %) (site-fns (qualified (target ns env (first %))))) xs)]
                 [:closure (when sites? form) (vec (keep env (filter symbol? xs)))]))
+            (function [env [_ & tail :as form]]
+              (let [named? (symbol? (first tail))
+                    env (if named? (assoc env (first tail) nil) env)
+                    tail (if named? (rest tail) tail)
+                    clauses (if (vector? (first tail)) [tail] tail)
+                    summaries (mapv (fn [[params & body]]
+                                      (closure (into env (zipmap params (repeat nil))) (vec body)))
+                                    clauses)]
+                [:closure (when (some second summaries) form)
+                 (into [] (mapcat peek) summaries)]))
             (call [env form]
               (let [[f & args] form
                     v (target ns env f)
@@ -82,6 +104,8 @@
                 (cond
                   (site-fns q) (site ns (site-fns q) form #(node env %))
                   (spin-macros q) [:task nil (block env args)]
+                  (and (:macro (meta v)) (not= "clojure.core" (namespace q)) (not (graph-macros q)))
+                  [:opaque-macro q (closure env form)]
                   (:macro (meta v))
                   (let [body (node env (binding [*ns* ns] (macroexpand-1 form)))]
                     (if (trusted-macros q) body [:macro q body]))
@@ -105,9 +129,12 @@
                          [:if (nil? else) (mapv #(node env %) [test then else])])
                     case* (let [[test _ _ default arms] args]
                             [:case (node env test) (mapv #(node env %) (cons default (map second (vals arms))))])
-                    fn* (closure env x)
-                    letfn* (let [names (take-nth 2 (first args))]
-                             [:letfn (closure env x) (block (into env (zipmap names names)) (rest args))])
+                    fn* (function env x)
+                    letfn* (let [[pairs & body] args
+                                 names (take-nth 2 pairs)
+                                 scoped (into env (zipmap names (repeatedly #(vswap! next-id inc))))]
+                             [:letfn (mapv #(node scoped %) (take-nth 2 (rest pairs)))
+                              (block scoped body)])
                     (try catch finally throw new set! . monitor-enter monitor-exit)
                     [:host (when (and (= op 'try) (some #(and (seq? %) (= 'catch (first %))) args)) x)
                      (mapv #(node env %) args)]

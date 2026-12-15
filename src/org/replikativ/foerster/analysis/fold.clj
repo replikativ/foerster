@@ -14,7 +14,7 @@
          2 (#{"atan2" "copySign" "hypot" "max" "min" "pow"} (name f))
          false)))
 
-(defn evaluate
+(defn- intrinsic
   "Return [value] (including nil or false), nil for a residual call, or
   ::failed for an invalid constant expression. Match arity before applying
   an intrinsic. Calls outside this small language stay symbolic."
@@ -66,3 +66,18 @@
               nil)
           nil)
         (catch Exception _ ::failed)))))
+
+(defn- representation-sensitive? [x]
+  (and (or (instance? Double x) (instance? Float x))
+       (let [d (double x)]
+         (or (Double/isNaN d)
+             (= Long/MIN_VALUE (Double/doubleToRawLongBits d))))))
+
+(defn evaluate
+  "Boxed equality and arithmetic may disagree with primitive operations
+  on NaN and negative zero. Without operand type evidence leave these
+  calls unresolved and tell static backends to decline."
+  [op args]
+  (if (some representation-sensitive? args)
+    ::ambiguous
+    (intrinsic op args)))

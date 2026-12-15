@@ -27,6 +27,9 @@ does bounded work.
   trace execution. Ordinary Clojure core semantics are assumed. This
   does not sandbox macro expansion or freeze Vars after planning.
   A residual call in a position requiring a constant can reduce coverage.
+  Narrow integer and float constants retain casts in emitted expressions.
+  Closed calls with a NaN or negative zero operand decline static execution
+  because boxed operations can disagree with primitive host operations.
 * **Expression sharing.** [dag](../src/org/replikativ/foerster/analysis/dag.clj)
   preserves identity when embedding graph data, memoizes affine analysis
   and lowers shared computations to lexical bindings. Two independent
@@ -36,8 +39,11 @@ does bounded work.
   addition per binding. Tests execute the joint, pointwise and result
   functions. The graph still exposes nested forms, so external tree
   walkers and printers can revisit the same node exponentially often.
-* **Limits.** Scoring shares within each chunk of up to 128 sites.
-  Separate chunks, draws and result functions can recompute expressions.
+* **Limits.** Scoring and drawing split methods at site boundaries.
+  Each chunk starts with at most 128 sites. A chunk whose scheduled
+  expressions exceed 640 nodes splits in half until it fits or contains
+  one site. Draw chunks fill one latent buffer in order. Separate chunks,
+  draws and result functions can recompute expressions.
   The 512-node expansion budget per site expression or result limits
   duplication across branches. It is a conservative planning heuristic,
   with no guarantee on JVM bytecode size. It does not limit the number
@@ -64,6 +70,11 @@ The ordinary task remains available to tracing and continues to own effects.
    separate blocks. A call through a local cannot accidentally resolve to
    an effect or distribution with the same spelling. The model retains
    this immutable program and the original source for existing consumers.
+   The resolver leaves user macros opaque, including in dead branches.
+   Reaching one during specialization prevents static execution. Public
+   graphs mark it unknown and may omit sites created by expansion. Selected
+   framework macros such as `with-path` expand for graph inspection only.
+   Automatic inspection declines legacy definitions without a program.
 2. **Interpret a particular input.** [analysis/walk](../src/org/replikativ/foerster/analysis.clj)
    propagates constants, dependencies and residual expressions. A concrete
    loop can carry symbolic samples if its control is known. It records
@@ -86,10 +97,13 @@ The ordinary task remains available to tracing and continues to own effects.
    compilation checks its own input. Independent calls to explanation
    and planning still specialize separately.
 5. **Emit the requested outputs.** [compiled](../src/org/replikativ/foerster/inference/compiled.clj)
-   selects the instructions needed for a draw, a joint score, observation
-   scores or a result. Within an output the scheduler restores definition
-   order before splitting methods. Branch-local steps stay inside their
-   own arm. A density-only request skips generating draw and result code.
+   schedules all top-level strict instructions for joint and full
+   pointwise scores, including checks used only by the result. A check
+   after the last site runs after computing its score. Draws, isolated
+   priors and observation diagnostics select their own dependencies.
+   The scheduler restores definition order before splitting methods.
+   Branch-local steps stay inside their own arm. A density-only request
+   skips generating draw and result functions.
    The expression budget reports the first oversized root. Small roots
    share a traversal while their union fits. When the union exceeds the
    limit the current root gets its own check.

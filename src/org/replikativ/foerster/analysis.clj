@@ -2,8 +2,9 @@
   "The structure of a model, read from its source: which sites it has, what
   each one reads, and the facts an inference plan can be derived from.
 
-  `analyze` walks the macro-expanded body of a model (a `task` or `spin` form, or the
-  forms inside one) and returns its site graph:
+  `analyze` resolves a model body (a `task` or `spin` form, or the forms
+  inside one) and returns its site graph. User macros are opaque and can
+  hide sites. Check `:unknown` before assuming complete coverage.
 
     {:sites   {n {:kind :latent | :observed | :factor
                   :address [:y i]        ; the :id form, symbols are loop variables;
@@ -113,10 +114,14 @@
   (or (number? v) (keyword? v) (boolean? v) (string? v) (nil? v) (char? v)))
 
 (defn- known
-  "The value of a constant `v`, written `expr` in expressions (`v` itself if
-  it is a scalar)."
+  "Reify narrow primitive constants with their casts. The host reader
+  otherwise widens them and can change Java overload selection."
   [v expr]
-  {:reads #{} :exact nil :expr (if (scalar? v) v expr) :known? true :value v
+  {:reads #{} :exact nil :expr (cond
+                                 (instance? Integer v) (list 'clojure.core/int (long v))
+                                 (instance? Float v) (list 'clojure.core/float (double v))
+                                 (scalar? v) v
+                                 :else expr) :known? true :value v
    ::inert (region/inert? v)})
 
 (declare walk)
@@ -375,6 +380,8 @@
           expr (when (every? some? exprs) (cons (or q f) exprs))
           folded (when (and q (every? ::inert vs))
                    (fold/evaluate q (mapv :value vs)))]
+      (when (and (:site-ref st) (= ::fold/ambiguous folded))
+        (decline! :ambiguous-constant))
       (when (:automatic? st)
         (when (= ::fold/failed folded) (decline! :failed-constant))
         (when (and (= q 'org.replikativ.foerster.dist/lgamma) (not (dist/standard-lgamma?)))
@@ -406,7 +413,7 @@
   (when (or (:site-ref st) (:automatic? st))
     (case op
       :task (opaque! st :nested-task)
-      :macro (opaque! st :unknown-macro)
+      (:macro :opaque-macro) (opaque! st :unknown-macro)
       :quote (when (:automatic? st) (decline! :unsupported-form))
       (:literal :ref :do :let :loop :recur :if :call :constructor :site :map :vector :set) nil
       (opaque! st :unsupported-form)))
@@ -419,6 +426,9 @@
     :var const
     :do (reduce (fn [_ a] (walk st a)) const args)
     (:task :macro) (walk st args)
+    :opaque-macro (do (when (:record? st)
+                        (swap! state update :unknown conj {:reason :unknown-macro :form data}))
+                      (walk st args))
     :site (record-site! st data args)
     :call (walk-call st data args)
     :constructor
@@ -447,7 +457,7 @@
                (when data (swap! state update :unknown conj {:reason :closure :form data}))
                (doseq [v captured] (escape! st v :closure))
                (apply reads captured))
-    :letfn (do (walk st data) (walk st args))
+    :letfn (do (doseq [init data] (walk st init)) (walk st args))
     :host (do (when (and (:record? st) data)
                 (swap! state update :unknown conj {:reason :try-catch :form data}))
               (walk-args st args :host))
@@ -675,6 +685,9 @@
   ([model args site-ref runtime-count]
    (let [{:keys [ns params body program closed?]} (model-source model)]
      (when-not closed? (decline! :lexical-environment))
+     ;; An older model may only carry raw source. Inspection cannot safely
+     ;; replay a macro expansion in a different lexical environment.
+     (when-not program (decline! :unresolved-definition))
      (when-not (and (every? simple-symbol? params) (not-any? #{'&} params)
                     (= (count params) (count (set params))))
        (decline! :unsupported-parameters))

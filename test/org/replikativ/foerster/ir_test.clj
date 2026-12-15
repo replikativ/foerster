@@ -5,6 +5,7 @@
             [org.replikativ.foerster.benchmark-test :as b]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.measure :as m]
+            [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.dist :as d]
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.inference.compiled :as c]
@@ -198,3 +199,90 @@
     (is (= (mapv (comp :loc definition) (range 3)) (mapv (comp :loc instance) (range 3))))
     (is (= [(d/logpdf (d/flip 0.25) false) (d/logpdf (d/normal 0 1) 0.5)]
            (subvec (vec (score! (double-array [0.0]) (double-array size))) 3)))))
+
+(defmacro needs-x []
+  (if (contains? &env 'x) 'x (throw (ex-info "missing lexical x" {}))))
+
+(deftest resolver-respects-expansion-boundaries
+  (is (fn? (a/model [x] (if false (needs-x) x))))
+  (let [graph (a/analyze-form '(org.replikativ.foerster.ir-test/needs-x))]
+    (is (= :unknown-macro (-> graph :unknown first :reason))))
+  (let [graph (a/analyze-form
+               `(org.replikativ.spindel.core/with-path [:inner]
+                  (sample (d/normal 0 1) :id :x)))]
+    (is (= :latent (get-in graph [:sites 0 :kind]))))
+  (let [owner (promise)
+        m (with-meta (fn []) {::a/owner owner ::a/source {:closed? true :ns 'org.replikativ.foerster.ir-test
+                                                          :params [] :body '((needs-x))}})]
+    (deliver owner m)
+    (with-redefs [ir/resolve-form (fn [& _] (throw (AssertionError. "resolved legacy source")))]
+      (is (= :unresolved-definition (-> (planning/explain (a/application m) {:method :rmh}) :reasons first :reason))))))
+
+(deftest local-function-escapes
+  (let [escapes (fn [body]
+                  (get-in (a/analyze-form
+                           `(let [~'x (sample (d/beta 1 1) :id :x)]
+                              (observe (d/bernoulli ~'x) 1 :id :y)
+                              ~body))
+                          [:sites 0 :escapes]))]
+    (is (empty? (escapes '(letfn [(f [u] u)] x))))
+    (is (empty? (escapes '(letfn [(f [x] x)] 1))))
+    (is (empty? (escapes '(letfn [(f [] 'x)] 1))))
+    (is (seq (escapes '(letfn [(f [u] x)] 1))))))
+
+(deftest strictness-across-outputs
+  (let [model (a/model [] (Math/abs (long (d/lgamma 2.0))))]
+    (is (= :no-scoring-site (-> (c/automatic-graph model []) c/refusals first :reason))))
+  (let [model (a/model []
+                       (let [x (sample (d/normal 0.0 1.0) :id :x)]
+                         (loop [i 0 v x]
+                           (if (< i 1) (recur (inc i) (+ v 0.0))
+                               (let [z (nth [0.1] (int v))]
+                                 (observe (d/normal (if (pos? x) z 0.0) 1.0) 0.0 :id :y)
+                                 z)))))
+        theta (double-array [-3.0])
+        {:keys [log-density result]} (planning/materialize (planning/plan (a/application model) :rmh {}))
+        {:keys [score! size]} (c/compile-pointwise model)]
+    (is (thrown? IndexOutOfBoundsException (log-density theta)))
+    (is (thrown? IndexOutOfBoundsException (result theta)))
+    (is (thrown? IndexOutOfBoundsException (score! theta (double-array size)))))
+  (let [model (a/model [] (let [x (sample (d/normal 0 1) :id :x)] (nth [1] (int x))))
+        score (:log-density (c/compile-density model))]
+    (is (thrown? IndexOutOfBoundsException (score (double-array [3.0]))))
+    (is (= (d/logpdf (d/normal 0 1) 0.0) (score (double-array [0.0]))))))
+
+(deftest chunked-dependent-draws
+  (let [model (a/model [n]
+                       (let [v (sample (d/normal 0 1) :id :v)]
+                         (loop [i 0]
+                           (when (< i n)
+                             (sample (d/normal (+ v i) 1.0) :id [:x i])
+                             (recur (inc i))))
+                         v))
+        n 1000
+        draw (:draw (c/compile-model model n))
+        seeded #(random/with-stream* [2 3] :regression %)]
+    (is (= (seeded (fn []
+                     (let [v (d/draw (d/normal 0 1))]
+                       (into [v] (map #(d/draw (d/normal (+ v %) 1.0)) (range n))))))
+           (seeded #(vec (draw)))))))
+
+(deftest wide-scoring-methods
+  ;; A full 128-site chunk of this regression exceeded JVM method size.
+  (let [names (mapv #(symbol (str "x" %)) (range 15))
+        bindings (vec (mapcat (fn [x] [x `(sample (d/normal 0.0 1.0) :id ~(keyword x))]) names))
+        mean (reduce (fn [v j] `(+ ~v (* ~(names j) (+ ~'i ~j)))) (first names) (range 1 15))
+        model (binding [*ns* (the-ns 'org.replikativ.foerster.ir-test)]
+                (eval `(a/model [] (let ~bindings
+                                     (loop [~'i 0]
+                                       (when (< ~'i 128)
+                                         (observe (d/normal ~mean 1.0) 0.5 :id [:y ~'i])
+                                         (recur (inc ~'i))))
+                                     ~(first names)))))
+        theta (double-array 15)
+        {:keys [score! size]} (c/compile-pointwise model)
+        scores (vec (score! theta (double-array size)))
+        expected (concat (repeat 15 (d/logpdf (d/normal 0 1) 0.0))
+                         (repeat 128 (d/logpdf (d/normal 0 1) 0.5)))]
+    (is (= expected (drop 2 scores)))
+    (is (= (reduce + 0.0 expected) ((:log-density (c/compile-density model)) theta)))))
