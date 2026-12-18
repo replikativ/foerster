@@ -159,12 +159,14 @@
     (spindel/swap-world! to merge (select-keys state [:inference :savepoint/trace :savepoint/handlers]))
     child))
 
-(defn- original-policy?
+(defn- original-function?
   "A wrapper may copy metadata while adding checks or callbacks. Only
   the original function can authorize a shortcut around its invocation."
-  [p]
-  (let [owner (::policy-owner (meta p))]
+  [p owner-key]
+  (let [owner (owner-key (meta p))]
     (and (volatile? owner) (identical? p @owner))))
+
+(defn- original-policy? [p] (original-function? p ::policy-owner))
 
 (defn policy-options
   "The options a `policy` was made from, or nil for another function."
@@ -285,10 +287,12 @@
   decide nothing a cheap move does not re-run."
   [targets draw]
   (let [targets (set targets)
-        d (as-draw draw)]
-    (with-meta (fn [sp old-entry]
-                 (when (contains? targets (:savepoint/address sp)) (d sp old-entry)))
-      {::targets targets})))
+        d (as-draw draw)
+        owner (volatile! nil)
+        f (with-meta (fn [sp old-entry]
+                       (when (contains? targets (:savepoint/address sp)) (d sp old-entry)))
+            {::targets targets ::draw-owner owner})]
+    (vreset! owner f)))
 
 (defn- decide-choose
   "A choose site's decision; the note keeps the site's own `:proposal`, the
@@ -997,8 +1001,10 @@
   (when-let [opts (when (original-policy? move) (policy-options move))]
     (and (:keep? opts)
          (every? cheap-move-options (keys opts))
-         (or (nil? (:draw opts))
-             (when-let [drawn (::targets (meta (:draw opts)))] (every? targets drawn)))
+         (let [draw (:draw opts)]
+           (or (nil? draw)
+               (and (original-function? draw ::draw-owner)
+                    (every? targets (::targets (meta draw))))))
          (let [beta (:temperature opts)] (or (nil? beta) (== 1.0 beta)))
          (every? (fn [[a v]]
                    (or (contains? targets a)

@@ -576,7 +576,7 @@
         close-waiters (atom [])
         closed! (fn []
                   (doseq [then (first (reset-vals! close-waiters nil))]
-                    (binding [pcps/*in-trampoline* false] (then))))
+                    (pcps/invoke-continuation then)))
         ;; The last controller closes the shared session and gives back its
         ;; owned root. Concurrent closes of this controller join the same work.
         close! (fn close!

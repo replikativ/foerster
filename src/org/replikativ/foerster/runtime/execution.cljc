@@ -1,7 +1,8 @@
 (ns org.replikativ.foerster.runtime.execution
   "Shared execution of independent CPS operations. Fail-fast rejection does
   not cancel/join children; their owning inference scope supplies that lifetime."
-  (:require [is.simm.partial-cps.runtime :as cps-runtime]
+  (:require [is.simm.partial-cps.async :as pcps]
+            [is.simm.partial-cps.runtime :as cps-runtime]
             [org.replikativ.spindel.host :as hs]))
 
 (def ^:private inline-executor
@@ -50,6 +51,12 @@
       (let [out (object-array n)
             remaining (atom n)
             failed? (atom false)
+            ;; The branch loop below owns only branch work. Hand the
+            ;; parent's next bounce to partial-cps and keep it out of
+            ;; that loop, even if start returns the callback's result.
+            deliver! (fn [callback value]
+                       (pcps/invoke-continuation callback value)
+                       nil)
             launch (fn [i]
                      (when-not @failed?
                        (let [settled? (atom false)
@@ -57,11 +64,11 @@
                                       (when (compare-and-set! settled? false true)
                                         (aset out i v)
                                         (when (and (zero? (swap! remaining dec)) (not @failed?))
-                                          (resolve (vec out)))))
+                                          (deliver! resolve (vec out)))))
                              fail (fn [e]
                                     (when (and (compare-and-set! settled? false true)
                                                (compare-and-set! failed? false true))
-                                      (reject e)))]
+                                      (deliver! reject e)))]
                          (try
                            ;; A branch may return a Thunk under an enclosing
                            ;; trampoline; drive it to its first real suspension.

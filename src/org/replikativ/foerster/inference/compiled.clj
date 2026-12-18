@@ -64,7 +64,6 @@
   [{:keys [sites loops unknown result]}]
   (vec
    (concat
-    (map (fn [u] {:reason :unknown :what (:reason u)}) unknown)
     (when (nil? result) [{:reason :unknown-result}])
     (when (dag/excessive-expansion? (:expr result) expansion-budget)
       [{:reason :expression-budget :output :result}])
@@ -89,7 +88,8 @@
                                    (get analysis/support (get-in s [:dist :ctor])))))
                     :not-continuous)]
           :when reason]
-      {:reason reason :site n :address (:address s)}))))
+      {:reason reason :site n :address (:address s)})
+    (map (fn [u] {:reason :unknown :what (:reason u)}) unknown))))
 
 (defrecord ^:private LatentRead [site])
 

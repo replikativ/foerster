@@ -825,3 +825,46 @@
     (doseq [opts [{:method :rmh} {:method :tempered :proposal :independent}]]
       (is (= :discarded-expression (-> (infer/explain-inference (a/application model) opts)
                                        :reasons first :reason))))))
+
+(deftest explicit-compilation-cannot-discard-opaque-work
+  (let [calls (atom 0)
+        callback (fn [] (swap! calls inc))
+        opaque (a/model [f] (f) (sample (dist/normal 0 1) :id :x))
+        protected (a/model [f]
+                           (try (sample (dist/normal 0 1) :id :x)
+                                (finally (f))))
+        initialized (a/model [x] (sample (dist/normal 0 1) :id :x :init x))]
+    (doseq [[model arg] [[opaque callback] [protected callback] [initialized 2.0]]]
+      (is (= :trace (:backend (infer/explain-inference (a/application model arg) {:method :rmh}))))
+      (doseq [compile-fn [c/compile-model c/compile-density c/compile-pointwise]]
+        (is (= ::c/not-static
+               (try (compile-fn model arg) nil
+                    (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))))
+    (is (zero? @calls))))
+
+(deftest preserve-law-validation-before-nested-sites
+  (doseq [model [(a/model []
+                          (observe (dist/normal 0 -1) (do (sample (dist/normal 0 -2) :id :aux) 0.0) :id :y)
+                          1)
+                 (a/model []
+                          (let [x (sample (dist/normal 0 1) :id :x)
+                                law (dist/normal 0 -1)]
+                            (observe law (do (sample (dist/normal 0 -2) :id :aux) 0.0) :id :y)
+                            x))]]
+    (let [plan (infer/explain-inference (a/application model) {:method :rmh})]
+      (is (= :trace (:backend plan)))
+      (is (= :nested-site-after-law (-> plan :reasons first :reason))))
+    (check-explicit-refusal model :nested-site-after-law)
+    (is (= -1 (try (b/run-infer 12 model)
+                   (catch clojure.lang.ExceptionInfo e (-> e ex-data :parameters :sigma)))))))
+
+(deftest unsupported-math-cannot-disappear-from-a-compiled-model
+  (let [model (a/model []
+                       (let [x (sample (dist/normal 0 1) :id :x)]
+                         (Math/floorDiv (long 1) (long 0))
+                         x))]
+    (is (= :trace (:backend (infer/explain-inference (a/application model) {:method :rmh}))))
+    (doseq [compile-fn [c/compile-model c/compile-density c/compile-pointwise]]
+      (is (= ::c/not-static
+             (try (compile-fn model) nil
+                  (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))))))
