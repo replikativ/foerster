@@ -605,10 +605,12 @@
                          (fn [_] (closed!))
                          (fn [e] (log/warn :smc/close-failed {:error e}) (closed!)))
                         ;; Keep the shared session open for the other controllers.
-                        (do (lt/cancel! particles)
-                            ((lt/finish-op particles)
-                             (fn [_] (closed!))
-                             (fn [e] (log/warn :smc/close-failed {:error e}) (closed!)))))))))
+                        (if particles
+                          (do (lt/cancel! particles)
+                              ((lt/finish-op particles)
+                               (fn [_] (closed!))
+                               (fn [e] (log/warn :smc/close-failed {:error e}) (closed!))))
+                          (closed!)))))))
         ;; the outcome is delivered after the session closed, so a caller
         ;; that stops its executor on it stops no cleanup half-way — unless
         ;; the session lives in the caller's scope, which quiesces only when
