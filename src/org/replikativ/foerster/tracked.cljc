@@ -144,8 +144,13 @@
 (defn- record-in
   [state f r a entry]
   (let [trace (or (:savepoint/trace state) (empty-trace))
-        old (get-in trace [:trace/entries a])
-        l (get-in state ledger-path)]
+        entries (:trace/entries trace)
+        old (get entries a)
+        inference (:inference state)
+        l (::keyed inference)
+        frames (:frames l)
+        frame (get frames f)
+        owned (:owned frame)]
     (when old
       (when-not (contains? old ::frame)
         (throw (ex-info "Duplicate site address: a tracked site and a published site share it"
@@ -154,18 +159,17 @@
         (throw (ex-info "Duplicate site address in one computation"
                         {:type ::duplicate-address :address a}))))
     (let [g (::frame old)
-          contested? (and old (not= f g) (contains? (get-in l [:frames g :owned]) a))
-          l (cond-> (-> l
-                        (update :changed (fnil conj #{}) a)
-                        (update-in [:frames f :owned] (fnil conj #{}) a))
+          contested? (and old (not= f g) (contains? (:owned (get frames g)) a))
+          l (cond-> (update l :changed (fnil conj #{}) a)
+              (not (contains? owned a))
+              (assoc :frames (assoc frames f (assoc frame :owned (conj (or owned #{}) a))))
               contested? (update-in [:contested a] (fnil conj #{}) f g)
               (not (contains? (:pending l) a)) (assoc-in [:pending a] (if old (::contrib old) ::absent)))
-          trace (cond-> (assoc-in trace [:trace/entries a] entry)
+          trace (cond-> (assoc trace :trace/entries (assoc entries a entry))
                   (nil? old) (update :trace/order conj a))]
-      (-> state
-          (assoc :savepoint/trace trace)
-          (assoc-in ledger-path l)
-          (update :inference dissoc legacy-cache-key)))))
+      (assoc state
+             :savepoint/trace trace
+             :inference (assoc (dissoc inference legacy-cache-key) ::keyed l)))))
 
 (defn- site-map [w site address payload]
   {:savepoint/world w :savepoint/site site :savepoint/address address
@@ -240,10 +244,22 @@
 ;; Delivery: the weight batch
 ;; =============================================================================
 
-(defn- add-term [acc c sign]
-  (cond (or (nil? c) (= ::absent c)) acc
-        (neg-inf? c) (update acc :ninf + sign)
-        :else (update acc :fin + (* sign c))))
+(defn- contribution-delta
+  "Sum each changed site's new contribution and subtract its previous one."
+  [changed entries pending]
+  (loop [addresses (seq changed) fin 0.0 ninf 0]
+    (if addresses
+      (let [a (first addresses)
+            now (::contrib (get entries a))
+            before (get pending a)
+            added-inf? (neg-inf? now)
+            removed-inf? (neg-inf? before)
+            fin (if (and (some? now) (not added-inf?)) (+ fin (double now)) fin)
+            fin (if (and (some? before) (not= ::absent before) (not removed-inf?))
+                  (- fin (double before))
+                  fin)]
+        (recur (next addresses) fin (+ ninf (if added-inf? 1 0) (if removed-inf? -1 0))))
+      {:fin fin :ninf ninf})))
 
 (defn- frames-owning [l a fs]
   (filter #(contains? (get-in l [:frames % :owned]) a) fs))
@@ -266,12 +282,7 @@
            (when (< 1 (count (frames-owning l a fs)))
              (throw (ex-info "Duplicate site address in two computations of a tracked region"
                              {:type ::duplicate-address :address a}))))
-         (let [{:keys [fin ninf]}
-               (reduce (fn [acc a]
-                         (-> acc
-                             (add-term (::contrib (get entries a)) 1)
-                             (add-term (get-in l [:pending a]) -1)))
-                       {:fin 0.0 :ninf 0} (:changed l))
+         (let [{:keys [fin ninf]} (contribution-delta (:changed l) entries (:pending l))
                lw (get-in st [:inference :log-weight] 0.0)
                {written :written sf :fin sn :ninf} (:weight l)
                [base-fin base-ninf stuck?] (cond
