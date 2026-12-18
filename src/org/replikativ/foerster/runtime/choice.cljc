@@ -2,6 +2,36 @@
   "Pointwise scoring and latent decisions for inference executors."
   (:require [org.replikativ.foerster.dist :as dist]))
 
+(def ^:private library-logpdf dist/logpdf)
+
+(defn standard-scoring? []
+  ;; A replaced scorer may have effects. Only ordinary publication may call it.
+  (identical? library-logpdf dist/logpdf))
+
+#?(:clj
+   (defn prepare-observation
+     "One fixed observation. Publish an immutable scorer on first use,
+     or false for ordinary scoring. A changed law class or a replaced
+     logpdf always takes the ordinary path."
+     [value]
+     (let [cache (java.util.concurrent.atomic.AtomicReference.)]
+       (fn [law]
+         (let [cached (.get cache)]
+           (cond
+             (false? cached) (dist/logpdf law value)
+             (not (standard-scoring?)) (dist/logpdf law value)
+             cached (cached law)
+             :else
+             (let [prepared (when law (dist/-prepare-observation law value))
+                   cls (class law)
+                   score (if prepared
+                           (fn [d] (if (identical? cls (class d))
+                                     (prepared d)
+                                     (dist/logpdf d value)))
+                           false)]
+               (.compareAndSet cache nil score)
+               (if score (score law) (dist/logpdf law value)))))))))
+
 (defn observed [law value temperature]
   (let [score (dist/logpdf law value)
         target (cond (nil? temperature) score
@@ -55,3 +85,23 @@
                  :note (cond-> {:dist law :log-prob score :log-proposal proposal-score}
                          (and keep? old) (assoc :redrawn? true))}
           (not= score proposal-score) (assoc :weight (- score proposal-score)))))))
+
+(defn forced [options address]
+  (when-let [entry (find (::forced options) address)]
+    {:value (val entry) :symmetric? true}))
+
+(defn plain
+  "The pointwise decision for an ordinary observation or sample. A driver
+  supplies any proposal decision and the source of a fresh draw."
+  [law address observed? value site-options options old drawn draw!]
+  (cond
+    observed?
+    (let [decision (observed law value (:temperature options))]
+      (assoc decision :weight (get-in decision [:note :log-prob])))
+
+    (contains? (:constraints options) address)
+    (let [value (get (:constraints options) address)
+          score (dist/logpdf law value)]
+      {:value value :note {:dist law :log-prob score :constrained? true} :weight score})
+
+    :else (latent law address site-options options old drawn draw!)))

@@ -250,11 +250,7 @@
 ;; Pointwise log-likelihood
 ;; =============================================================================
 
-(defn pointwise-log-likelihood
-  "Each draw's log density of each observation: a vector, one map
-  {address log-p} per particle of `measure`, in particle order — the input of
-  PSIS-LOO and WAIC (with every draw equally weighted, as Markov chains give;
-  resample a weighted measure first)."
+(defn- trace-log-likelihood
   [measure]
   (mapv (fn [[particle _]]
           (into {} (mapcat (fn [[address {:keys [observed? log-prob distribution value]}]]
@@ -267,6 +263,16 @@
                                       (pointwise (double-array value) (:inputs distribution)))))))
                 (m/get-trace particle)))
         (m/get-particles measure)))
+
+(defn pointwise-log-likelihood
+  "Each draw's log density of each observation: a vector, one map
+  {address log-p} per particle of `measure`, in particle order — the input of
+  PSIS-LOO and WAIC (with every draw equally weighted, as Markov chains give;
+  resample a weighted measure first)."
+  [measure]
+  (or (when-let [score (:score (m/pointwise-capability measure))]
+        (score (m/get-particles measure)))
+      (trace-log-likelihood measure)))
 
 ;; =============================================================================
 ;; PSIS-LOO and WAIC (Vehtari, Gelman & Gabry 2017; Vehtari et al. 2024),
@@ -341,6 +347,15 @@
   [measure]
   (let [ll (pointwise-log-likelihood measure)
         addresses (vec (sort-by str (keys (first ll))))]
+    (when (every? empty? ll)
+      (throw (ex-info (str "LOO and WAIC require pointwise observation scores. "
+                           "For compiled RMH, rerun with :pointwise? true.")
+                      {:type ::missing-pointwise-scores})))
+    (doseq [[i draw] (map-indexed vector ll)]
+      (when-not (and (= (count addresses) (count draw))
+                     (every? #(number? (get draw %)) addresses))
+        (throw (ex-info "LOO and WAIC require scores for the same observations in every draw."
+                        {:type ::inconsistent-pointwise-scores :draw i}))))
     [addresses (mapv (fn [a] (mapv #(get % a) ll)) addresses)]))
 
 (defn- loo-rows [addresses rows {:keys [reff] :or {reff 1.0}}]

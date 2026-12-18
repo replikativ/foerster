@@ -13,10 +13,15 @@
   that density: each move evaluates the density once, as Gen's dynamic MH
   re-runs its program once, but as compiled code.
 
+  Each observation can prepare a scorer from its first actual law via
+  dist/PreparedObservation. The scorer belongs to this instance. Each
+  evaluation still constructs and validates the law and scores the full
+  density, including normalization constants.
+
   A model that does not qualify is refused with the reasons, so a caller
   can fall back to the general path.
 
-  Scope: an opt-in (`infer … {:method :rmh :compiled? true}`), on the JVM
+  Scope: inspectable applications or explicit compilation, on the JVM
   only, for models whose latents are all continuous, and single-site
   random-walk MH only, with a fixed `:step-size` and the whole density
   evaluated per move (no incremental density). Positive and interval
@@ -24,9 +29,11 @@
   being rejected, where the general path's block moves adapt scales in
   unconstrained coordinates. The chains are tasks of the run's executor."
   (:require [clojure.walk :as walk]
+            [org.replikativ.foerster.runtime.choice :as choice]
             [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.foerster.runtime.execution :as execution]
             [org.replikativ.foerster.analysis :as analysis]
+            [org.replikativ.foerster.moves.kernel :as kernel]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.random :as random]
@@ -36,8 +43,7 @@
   (some symbol? (tree-seq coll? seq a)))
 
 (defn- dist-expr
-  "The expression of site `s`'s distribution: its constructor applied to its
-  arguments' expressions, or the expression it was given."
+  "Reconstruct a site's distribution or the analyzed weight of a factor."
   [s]
   (let [{:keys [ctor args]} (:dist s)]
     (if ctor
@@ -49,62 +55,165 @@
 (defn refusals
   "Why the instance graph `g` cannot be compiled: a vector of reasons, empty
   when it can."
-  [{:keys [sites unknown result]}]
+  [{:keys [sites loops unknown result]}]
   (vec
    (concat
     (map (fn [u] {:reason :unknown :what (:reason u)}) unknown)
     (when (nil? result) [{:reason :unknown-result}])
+    ;; A symbolic loop body describes dependencies, never a single execution.
+    (for [[id loop-info] loops :when (not (:unrolled loop-info))]
+      {:reason :unresolved-loop :loop id})
+    (for [[address n] (frequencies (keep (fn [[_ s]] (when-not (:structural? s) (:address s))) sites))
+          :when (> n 1)]
+      {:reason :duplicate-address :address address})
     (for [[n s] (sort-by key sites)
           reason [(when (symbolic-address? (:address s)) :symbolic-address)
                   (when (seq (:control s)) :value-dependent-structure)
                   (when (seq (:path s)) :unknown-test)
-                  (when (and (not= :factor (:kind s)) (nil? (dist-expr s))) :unknown-distribution)
+                  (when (nil? (dist-expr s))
+                    (if (= :factor (:kind s)) :unknown-factor :unknown-distribution))
                   (when (and (= :observed (:kind s)) (not (contains? (:observed s) :value))) :unknown-observation)
                   (when (and (= :latent (:kind s))
+                             (not (get-in s [:dist :continuous?]))
                              (not (#{:real :interval :positive :unit-interval}
                                    (get analysis/support (get-in s [:dist :ctor])))))
                     :not-continuous)]
           :when reason]
       {:reason reason :site n :address (:address s)}))))
 
+(defrecord ^:private LatentRead [site])
+
 (defn- code
   "`e` as code reading latent site n from `x` at its index in `index`."
   [e index x]
-  (walk/postwalk (fn [f] (if (and (map? f) (contains? f :site) (= 1 (count f)))
+  (walk/postwalk (fn [f] (if (instance? LatentRead f)
                            (list 'clojure.core/aget x (index (:site f)))
                            f))
                  e))
 
-(defn compile-model
-  "The model applied to `args` compiled: {:addresses [a …] :log-density
-  (fn [^doubles x]) :draw (fn [] ^doubles x)}, latent values in the order of
-  :addresses. Throws ::not-static with the `refusals` when it cannot be."
-  [model & args]
-  (let [g (apply analysis/instance model args)
-        why (refusals g)]
+(defn- prepare-site [{:keys [kind observed]}]
+  (when (= kind :observed)
+    (choice/prepare-observation (:value observed))))
+
+(defn- pointwise-step [out sites terms indices]
+  (let [total (fn [slot kinds]
+                `(aset ~out ~slot
+                       (double (+ (aget ~out ~slot)
+                                  ~@(for [i indices :when (kinds (:kind (val (sites i))))]
+                                      `(aget ~out ~(+ i 2)))))))]
+    `(do
+       ~@(for [i indices] `(aset ~out ~(+ 2 i) (double ~(terms i))))
+       ~(total 0 #{:latent})
+       ~(total 1 #{:observed :factor})
+       ~out)))
+
+(defn- score-form [x sites terms dimension pointwise? runtime]
+  ;; Split unrolled plates into methods to leave room under the JVM's 64 KiB
+  ;; bytecode limit. Carry the running sum across boundaries, never a sum of
+  ;; partial sums. A single large expression can still exceed the limit.
+  (let [x (with-meta x {:tag 'doubles})
+        out (with-meta (gensym "scores") {:tag 'doubles})
+        acc (if pointwise? out (gensym "joint"))
+        step (fn [indices]
+               (if pointwise?
+                 (pointwise-step out sites terms indices)
+                 `(+ ~acc ~@(map terms indices))))
+        chunks (partition-all 128 (range (count terms)))
+        names (mapv (fn [_] (gensym "part")) chunks)
+        bindings (vec (mapcat (fn [name indices] [name `(fn [~x ~acc ~@runtime] ~(step indices))])
+                              names chunks))
+        body (if pointwise?
+               `(fn [~x ~out ~@runtime]
+                  (when (or (identical? ~x ~out)
+                            (not= (alength ~x) ~dimension)
+                            (not= (alength ~out) ~(+ 2 (count sites))))
+                    (throw (ex-info "Expected distinct latent and score buffers of the compiled sizes"
+                                    {:dimension ~dimension :size ~(+ 2 (count sites))})))
+                  (aset ~out 0 0.0)
+                  (aset ~out 1 0.0)
+                  ~@(map (fn [name] `(~name ~x ~out ~@runtime)) names)
+                  ~out)
+               `(fn [~x ~@runtime] ~(reduce (fn [sum name] `(~name ~x ~sum ~@runtime)) 0.0 names)))]
+    `(let ~bindings ~body)))
+
+(defn ^:no-doc automatic-graph
+  ([model args] (automatic-graph model args 0))
+  ([model args runtime-count]
+   (analysis/automatic-instance model args ->LatentRead runtime-count)))
+
+(defn ^:no-doc real-line? [sites]
+  (every? #(= :real (analysis/support (get-in % [:dist :ctor] (:ctor %))))
+          (filter #(= :latent (:kind %)) sites)))
+
+(defn ^:no-doc describe
+  "Capabilities available after static eligibility checks. Materialize
+  only the scoring functions requested by the algorithm."
+  [g]
+  (let [sites (vals (:sites g))
+        dimension (count (filter #(= :latent (:kind %)) sites))]
+    (if (zero? dimension)
+      {:reasons [{:reason :no-latents}]}
+      {:dimension dimension
+       :observations (count (filter #(= :observed (:kind %)) sites))
+       :provides (cond-> #{:draw :result :log-density :score! :diagnostics}
+                   (real-line? sites) (conj :real-line))})))
+
+(defn- score-row [observations ^doubles out]
+  (reduce-kv (fn [row j address] (assoc row address (aget out (+ 2 j))))
+             {} observations))
+
+(defn- observation-reader [addresses observations score!]
+  ;; Allocate scratch per request. The posterior retains the scorer and
+  ;; addresses, never a chain, a task, or a draws-by-observations cache.
+  (fn [particles]
+    (let [x (double-array (count addresses))
+          out (double-array (+ 2 (count observations)))]
+      (mapv (fn [[particle _]]
+              (dotimes [j (count addresses)]
+                (aset x j (double (m/site-value particle (addresses j)))))
+              (score! x out)
+              (score-row observations out))
+            particles))))
+
+(defn- not-static [why cause]
+  (ex-info "The model's structure is not static given its data"
+           {:type ::not-static :refusals why} cause))
+
+(defn ^:no-doc compile-graph [model args mode g]
+  (let [why (refusals g)]
     (when (seq why)
-      (throw (ex-info "The model's structure is not static given its data"
-                      {:type ::not-static :refusals why})))
-    (let [sites (sort-by key (:sites g))
+      (throw (not-static why nil)))
+    (let [sites (vec (sort-by key (:sites g)))
           latents (vec (keep (fn [[n s]] (when (= :latent (:kind s)) n)) sites))
+          addresses (mapv #(:address ((:sites g) %)) latents)
           index (zipmap latents (range))
           x (gensym "x")
-          term (fn [[n s]]
+          ;; Capture a single table. One closed-over local per observation
+          ;; exceeds the JVM method parameter limit on modest plates.
+          prepared (with-meta (gensym "prepared") {:tag 'objects})
+          scorers (object-array (map (comp prepare-site val) sites))
+          term (fn [slot [n s]]
                  (case (:kind s)
-                   :factor (code (:expr (first (get-in s [:dist :args]))) index x)
+                   :factor (code (dist-expr s) index x)
                    :latent `(dist/logpdf ~(code (dist-expr s) index x) (aget ~x ~(index n)))
-                   :observed `(dist/logpdf ~(code (dist-expr s) index x) '~(:value (:observed s)))))
+                   :observed (let [law (code (dist-expr s) index x)]
+                               (if (aget scorers slot)
+                                 `((aget ~prepared ~slot) ~law)
+                                 `(dist/logpdf ~law '~(:value (:observed s)))))))
           ns (the-ns (:ns (::analysis/source (meta model))))
           {:keys [params]} (::analysis/source (meta model))
           inputs (gensym "inputs")
-          bind (vec (mapcat (fn [p i] [p `(nth ~inputs ~i)]) params (range)))
-          density `(fn [~inputs]
-                     (let ~bind
-                       (fn [~(with-meta x {:tag 'doubles})]
-                         (+ 0.0 ~@(map term sites)))))
+          runtime (when (= mode :conditional) (take 1 params))
+          bind (vec (mapcat (fn [p i] [p `(nth ~inputs ~i)]) (drop (count runtime) params) (range)))
+          terms (mapv term (range) sites)
+          scorer (fn [sites terms pointwise?]
+                   (let [score (score-form x (vec sites) terms (count latents) pointwise? runtime)]
+                     `(fn [~inputs ~prepared] (let ~bind ~score))))
+          slots (fn [kind] (keep-indexed (fn [i [_ s]] (when (= kind (:kind s)) i)) sites))
+          observed (when (#{:deferred :conditional} mode) (slots :observed))
           draw `(fn [~inputs]
                   (let ~bind
-                    (fn []
+                    (fn [~@runtime]
                       (let [~x (double-array ~(count latents))]
                         ~@(for [n latents]
                             `(aset ~x ~(index n) (double (dist/draw ~(code (dist-expr ((:sites g) n)) index x)))))
@@ -113,11 +222,90 @@
                    (if expr
                      `(fn [~inputs] (let ~bind (fn [~(with-meta x {:tag 'doubles})] ~(code expr index x))))
                      `(fn [~'_] (fn [~'_] '~value))))
-          compile (fn [form] ((binding [*ns* ns] (eval form)) (vec args)))]
-      {:addresses (mapv #(:address ((:sites g) %)) latents)
-       :log-density (compile density)
-       :draw (compile draw)
-       :result (compile result)})))
+          compile (fn [form & extra] (apply (binding [*ns* ns] (eval form)) (vec args) extra))]
+      (cond-> {:addresses addresses}
+        (seq observed)
+        (assoc :pointwise
+               (let [rows (mapv sites observed)
+                     names (mapv (comp :address val) rows)
+                     ;; Terms keep their slots in the same prepared table.
+                     score! (compile (scorer rows (mapv terms observed) true) scorers)]
+                 (if (= mode :conditional)
+                   (fn [theta input]
+                     (let [out (double-array (+ 2 (count names)))]
+                       (score! theta out input)
+                       (score-row names out)))
+                   {:score (observation-reader addresses names score!)
+                    :observed (into {} (map (fn [[_ s]] [(:address s) (get-in s [:observed :value])])) rows)})))
+        (= mode :conditional)
+        (assoc :sample (compile draw)
+               :sample-log-density (let [indices (slots :latent)]
+                                     (compile (scorer (mapv sites indices) (mapv terms indices) false) scorers)))
+        (= mode :pointwise)
+        (assoc :score! (compile (scorer sites terms true) scorers)
+               :size (+ 2 (count sites))
+               :sites (mapv (fn [[_ s]]
+                              (assoc (select-keys s [:address :kind :observed])
+                                     :ctor (get-in s [:dist :ctor]))) sites))
+        (not= mode :pointwise) (assoc :log-density (compile (scorer sites terms false) scorers))
+        (not (#{:density :conditional} mode)) (assoc :draw (compile draw) :result (compile result))))))
+
+(defn- compile-instance [model args mode]
+  (let [graph (try
+                (analysis/instance-with-site-ref model args ->LatentRead)
+                (catch clojure.lang.ExceptionInfo e
+                  (let [{:keys [type reason]} (ex-data e)]
+                    (if (= ::analysis/trace-required type)
+                      (throw (not-static [{:reason reason}] e))
+                      (throw e)))))]
+    (compile-graph model args mode graph)))
+
+(defn compile-pointwise
+  "Compile the same static instance as compile-model with :score! in place
+  of :log-density. Call (score! x out) with distinct double arrays, x in
+  :addresses order and out of length :size. It returns out with log prior,
+  log likelihood (including factors), then the full log score for each
+  entry in :sites in execution order. Grouping may change rounding compared
+  with the joint. Use private scratch per evaluation and discard its contents
+  if scoring throws. The compiled functions never retain the buffers."
+  [model & args]
+  (compile-instance model args :pointwise))
+
+(defn compile-density
+  "Compile the static log joint alone. The score takes a double array in
+  :addresses order. It neither samples nor reconstructs the model result.
+  The same static eligibility checks apply as for compile-model."
+  [model & args]
+  (compile-instance model args :density))
+
+(defn compile-model
+  "The model applied to `args` compiled: {:addresses [a …] :log-density
+  (fn [^doubles x]) :draw (fn [] ^doubles x)}, latent values in the order of
+  :addresses. Throws ::not-static with the `refusals` when it cannot be."
+  [model & args]
+  (compile-instance model args :model))
+
+(defn- pointwise-joint ^double [^doubles scores]
+  ;; Sum in model order, as the scalar compiler does. Adding the two
+  ;; grouped totals can change a borderline Metropolis decision.
+  (loop [i 2 total 0.0]
+    (if (= i (alength scores))
+      total
+      (recur (inc i) (+ total (aget scores i))))))
+
+(defn ^:no-doc trace-writer [addresses sites]
+  (let [observations (into [] (keep-indexed (fn [i {:keys [kind address observed]}]
+                                              (when (= :observed kind)
+                                                [(+ i 2) address (:value observed)]))) sites)
+        ids (into addresses (map second) observations)]
+    (when (and sites (not= (count ids) (count (set ids))))
+      (throw (ex-info "Pointwise traces require distinct latent and observation addresses"
+                      {:type ::duplicate-address})))
+    (fn [x ^doubles scores]
+      (reduce (fn [trace [i address value]]
+                (assoc trace address {:value value :observed? true :log-prob (aget scores i)}))
+              (zipmap addresses (map (fn [v] {:value v}) x))
+              observations))))
 
 (defn rmh
   "Random-walk MH on a compiled model (`compile-model`), as `foerster.core`'s
@@ -129,18 +317,34 @@
   chains are tasks of `:executor` (spread over its threads, as the other
   chain drivers'), or of a two-thread pool of the run's own. Resolves, as a
   CPS operation, an EmpiricalMeasure of the model's results with
-  `:chain-lengths`; a sample's trace holds its latent values only."
-  [{:keys [addresses log-density draw result]}
+  `:chain-lengths`; compile-model retains latent values only. With
+  compile-pointwise, traces also contain observed values and log probabilities
+  for diagnostics/loo and diagnostics/waic. Factors affect acceptance but
+  are not observations. Retention costs one entry per observation per draw."
+  [{:keys [addresses log-density draw result score! size sites pointwise]}
    {:keys [iterations burn step-size chains seed executor] :or {burn 0 chains 4 step-size 0.1} :as opts}]
   (fn [resolve reject]
     (try
+      (kernel/validate-rmh-chain! iterations chains burn step-size)
       (let [k (count addresses)
+            _ (when (zero? k)
+                (throw (ex-info "Compiled RMH needs at least one latent" {:type ::no-latents})))
+            trace (trace-writer addresses sites)
+            evaluate (if score!
+                       (fn [x out] (pointwise-joint (score! x out)))
+                       (fn [x _] (log-density x)))
             seeds (if seed
                     (mapv #(sp/derive-seed seed ::chain %) (range chains))
                     (vec (repeatedly chains random/fresh-seed)))
             chain (fn []
-                    (let [^doubles x (draw)]
-                      (loop [i 0 lp (double (log-density x)) out (transient [])]
+                    (let [^doubles x (draw)
+                          initial (when score! (double-array size))
+                          lp0 (double (evaluate x initial))]
+                      (when (= ##-Inf lp0)
+                        (throw (ex-info "The initial state of the chain has zero density"
+                                        {:type :org.replikativ.foerster.core/impossible-initial-state})))
+                      (loop [i 0 lp lp0 out (transient [])
+                             current initial scratch (when score! (double-array size))]
                         (if (= i iterations)
                           (persistent! out)
                           ;; no worlds to release: a cancelled inference
@@ -149,15 +353,14 @@
                                 j (int (* k (random/uniform01)))
                                 old (aget x j)
                                 _ (aset x j (+ old (* step-size (dist/draw (dist/normal 0.0 1.0)))))
-                                lp' (double (log-density x))
+                                lp' (double (evaluate x scratch))
                                 accept? (and (== lp' lp') (< (Math/log (random/uniform01)) (- lp' lp)))
                                 lp (if accept? lp' (do (aset x j old) lp))
+                                kept (if accept? scratch current)
                                 out (if (>= i burn)
-                                      (conj! out [(m/sample-particle (result x)
-                                                                     (zipmap addresses (map (fn [v] {:value v}) x)))
-                                                  0.0])
+                                      (conj! out [(m/sample-particle (result x) (trace x kept)) 0.0])
                                       out)]
-                            (recur (inc i) lp out))))))
+                            (recur (inc i) lp out kept (if accept? current scratch)))))))
             own-executor (when-not executor (java.util.concurrent.Executors/newFixedThreadPool 2))
             executor (or executor own-executor)
             results (object-array chains)
@@ -169,9 +372,10 @@
                     (when (zero? (swap! pending dec))
                       (when own-executor (.shutdown ^java.util.concurrent.ExecutorService own-executor))
                       (when-not @failed
-                        (let [chains (vec results)]
-                          (resolve (assoc (m/markov-measure (into [] cat chains))
-                                          :chain-lengths (mapv count chains)))))))
+                        (let [chains (vec results)
+                              posterior (assoc (m/markov-measure (into [] cat chains))
+                                               :chain-lengths (mapv count chains))]
+                          (resolve (cond-> posterior pointwise (m/with-pointwise pointwise)))))))
             fail! (fn [t]
                     ;; the first failure is the run's error; the chains not
                     ;; yet started are skipped

@@ -1,6 +1,7 @@
 (ns org.replikativ.foerster.smc-test
   "SMC's resampling schemes and its per-barrier history."
   (:require [clojure.test :refer [deftest is testing]]
+            [is.simm.partial-cps.runtime :as runtime]
             [org.replikativ.foerster.benchmark-test :as b]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [observe sample]]
@@ -63,3 +64,10 @@
         measure (b/run-infer 23 #(smc/smc (fn [] (model)) 4 {:executor (ex/synchronous-executor)}))]
     (is (= 4 (count (m/get-particles measure))))
     (is (number? (m/log-marginal measure)))))
+
+(deftest a-close-waiter-drives-the-result-continuation
+  (let [finished (promise)]
+    ((smc/smc #(task :ok) 1 {:seed [13 37]})
+     (fn [_] (runtime/->thunk #(deliver finished :resumed)))
+     #(deliver finished %))
+    (is (= :resumed (deref finished 5000 ::timeout)))))
