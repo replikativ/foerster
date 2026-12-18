@@ -97,6 +97,10 @@
           t (+ x 7.5)]
       (+ log-sqrt-2pi (* (+ x 0.5) (Math/log t)) (- t) (Math/log a)))))
 
+#?(:clj
+   (let [original lgamma]
+     (defn ^:no-doc standard-lgamma? [] (identical? original lgamma))))
+
 (defn lbeta [a b] (- (+ (lgamma a) (lgamma b)) (lgamma (+ a b))))
 
 (defn- poly

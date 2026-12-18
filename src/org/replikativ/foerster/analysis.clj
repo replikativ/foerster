@@ -40,6 +40,7 @@
   prints both."
   (:require [clojure.set :as set]
             [clojure.string :as str]
+            [org.replikativ.foerster.analysis.fold :as fold]
             [org.replikativ.foerster.dist :as dist]
             ;; `model` expands to a task
             [org.replikativ.spindel.core]
@@ -121,28 +122,19 @@
         (map #(symbol "org.replikativ.foerster.dist" (name %)))
         (keys support)))
 
-(defn- static-math? [f]
-  (and (symbol? f) (#{"Math" "java.lang.Math"} (namespace f))
-       (not= "random" (name f))))
-
 (defn- scalar? [v]
   (or (number? v) (keyword? v) (boolean? v) (string? v) (nil? v) (char? v)))
 
 (defn- known
-  "The value of a constant `v`, written `expr` in expressions (`v` itself if
-  it is a scalar)."
+  "Reify narrow primitive constants with their casts. The host reader
+  otherwise widens them and can change Java overload selection."
   [v expr]
-  {:reads #{} :exact nil :expr (if (scalar? v) v expr) :known? true :value v})
-
-(defn- invoke
-  "The result of the pure function `q` (or static `Math` method `f`) on
-  `args`, or ::fail."
-  [q f args]
-  (try
-    (if q
-      (apply @(find-var q) args)
-      (clojure.lang.Reflector/invokeStaticMethod "java.lang.Math" (name f) (object-array args)))
-    (catch Exception _ ::fail)))
+  {:reads #{} :exact nil :expr (cond
+                                 (instance? Integer v) (list 'clojure.core/int (long v))
+                                 (instance? Float v) (list 'clojure.core/float (double v))
+                                 (scalar? v) v
+                                 :else expr) :known? true :value v
+   ::inert (region/inert? v)})
 
 (defn- resolve-sym
   "The fully qualified symbol `sym` names in `ns`, or nil for a local, a
@@ -189,6 +181,14 @@
 (defn- law-constructor? [q]
   (and q (= dist-ns (namespace q)) (::dist/constructor (meta (find-var q)))))
 
+(defn- opaque!
+  "Stop automatic inspection immediately. Explicit compilation retains
+  site diagnostics too. Plain dependency analysis keeps walking."
+  [{:keys [automatic? site-ref record? state]} reason]
+  (cond
+    automatic? (decline! reason)
+    (and site-ref record?) (swap! state update :unknown conj {:reason reason})))
+
 (defn- record-site!
   "Record the site of `(f args…)` and return its value."
   [{:keys [state] :as st} kind form args]
@@ -196,10 +196,11 @@
         [value-form opts] (case kind
                             :observed [(first more) (rest more)]
                             [nil more])
-        _ (when (and (:automatic? st)
-                     (not (and (even? (count opts))
+        _ (when (and (:site-ref st)
+                     (not (and (seq args) (or (not= kind :observed) (seq more))
+                               (even? (count opts))
                                (= (count opts) (* 2 (count (options opts))))
-                               (every? (case kind :choose #{:id :observe} :factor #{} #{:id})
+                               (every? (case kind :choose #{:id :observe} :factor (if (:automatic? st) #{} #{:id}) #{:id})
                                        (take-nth 2 opts)))))
             (decline! :site-options))
         opts (options opts)
@@ -214,9 +215,19 @@
         arg-values (if ctor
                      (mapv (fn [a] (assoc (walk st a) :form a)) dist-args)
                      [(assoc (escape! st (walk st dist-form) :distribution) :form dist-form)])
+        before-args (count (:sites @state))
         value (when (= :observed kind) (escape! st (walk st value-form) :observed-value))
         id-form (when-not (= kind :factor) (:id opts))
         id-value (when id-form (walk st id-form))
+        ;; Factor IDs are discarded by the compiled scorer. Only a literal
+        ;; is safe to ignore without inspecting its evaluation.
+        _ (when (and (:site-ref st) (= kind :factor) (contains? opts :id)
+                     (not (keyword? (:id opts))))
+            (decline! :site-options))
+        ;; Laws, including let-bound ones, are emitted at the scoring site.
+        ;; A nested site in a later operand could run before validation.
+        _ (when (and (:site-ref st) (< before-args (count (:sites @state))))
+            (decline! :nested-site-after-law))
         _ (when (and (:automatic? st) (:record? st) (not= kind :factor)
                      (not (and (:known? id-value) (:value id-value))))
             (decline! :implicit-or-dynamic-address))
@@ -413,11 +424,11 @@
     (cond
       (contains? site-fns q) (record-site! st (site-fns q) form args)
 
-      (contains? spin-macros q) (if (:automatic? st) (decline! :nested-task) (walk st (cons 'do args)))
+      (contains? spin-macros q) (do (opaque! st :nested-task) (walk st (cons 'do args)))
 
       (macro? ns locals f)
-      (if (and (:automatic? st) (not ('#{clojure.core/let clojure.core/loop clojure.core/when
-                                         clojure.core/when-not clojure.core/if-not} q)))
+      (if (and (:site-ref st) (not ('#{clojure.core/let clojure.core/loop clojure.core/when
+                                       clojure.core/when-not clojure.core/if-not} q)))
         (decline! :unknown-macro)
         (walk st (binding [*ns* ns] (macroexpand-1 form))))
 
@@ -429,22 +440,30 @@
                                               (cons q (map :expr vs))))]
         (require-evaluation st v :constructor))
 
-      (or (contains? pure-fns q) (static-math? f))
+      (or (contains? pure-fns q) (and (nil? q) (fold/math-call? f (count args))
+                                      (not (contains? locals f))
+                                      (nil? (get (ns-aliases ns) (symbol (namespace f))))
+                                      (identical? java.lang.Math (ns-resolve ns (symbol (namespace f))))))
       (let [vs (mapv #(walk st %) args)
             exprs (map :expr vs)
-            expr (when (every? some? exprs) (cons (or q f) exprs))
-            r (if (every? :known? vs) (invoke q f (map :value vs)) ::fail)]
-        (when (and (:automatic? st) (= ::fail r) (every? :known? vs))
-          (decline! :failed-constant))
+            expr (when (every? some? exprs) (cons (or q (symbol "java.lang.Math" (name f))) exprs))
+            folded (when (and q (every? ::inert vs))
+                     (fold/evaluate q (mapv :value vs)))]
+        (when (and (:site-ref st) (= ::fold/ambiguous folded))
+          (decline! :ambiguous-constant))
+        (when (:automatic? st)
+          (when (= ::fold/failed folded) (decline! :failed-constant))
+          (when (and (= q 'org.replikativ.foerster.dist/lgamma) (not (dist/standard-lgamma?)))
+            (decline! :replaced-function)))
         (require-evaluation st
-                            (specialize-call st q vs (if (= ::fail r)
-                                                       (assoc (apply reads vs) :expr expr)
-                                                       (known r expr)))))
+                            (specialize-call st q vs (if (vector? folded)
+                                                       (known (first folded) expr)
+                                                       (assoc (apply reads vs) :expr expr)))))
 
-      (:automatic? st) (decline! :unknown-call)
       :else
-      (reads (if (symbol? f) (get env f const) (walk st f))
-             (walk-args st args {:call f})))))
+      (do (opaque! st :unknown-call)
+          (reads (if (symbol? f) (get env f const) (walk st f))
+                 (walk-args st args {:call f}))))))
 
 (defn- contains-site? [{:keys [ns locals]} form]
   (some (fn [x] (and (seq? x) (symbol? (first x))
@@ -467,15 +486,16 @@
   [{:keys [env state] :as st} form]
   (cond
     ;; a name not bound in the model: an input or a global
-    (symbol? form) (if (and (:automatic? st) (not (contains? env form)))
-                     (decline! :free-variable)
-                     (get env form {:reads #{} :exact nil :expr form}))
+    (symbol? form) (or (get env form)
+                       (do (opaque! st :free-variable)
+                           {:reads #{} :exact nil :expr form}))
 
     (and (seq? form) (seq form))
     (let [[op & args] form]
-      (when (and (:automatic? st) (special-symbol? op)
+      (when (and (special-symbol? op)
+                 (or (:automatic? st) (not= op 'quote))
                  (not (contains? '#{do let* loop* recur if} op)))
-        (decline! :unsupported-form))
+        (opaque! st :unsupported-form))
       (case op
         quote (known (second form) form)
         var const
@@ -545,7 +565,8 @@
                        value (cond-> (assoc (apply reads vs) :expr (when (every? (comp some? :expr) vs)
                                                                      (rebuild (map :expr vs))))
                                (and (every? :known? vs) (or (vector? form) (set? form)))
-                               (assoc :known? true :value (rebuild (map :value vs))))]
+                               (assoc :known? true :value (rebuild (map :value vs)))
+                               (and (vector? form) (every? ::inert vs)) (assoc ::inert true))]
                    (cond
                      (vector? form) (vector-slots value st [] vs)
                      (set? form) (do (check-literal-keys! st vs) (require-evaluation st value))
@@ -590,7 +611,7 @@
                                (update :address-reads strip)
                                  ;; a known argument keeps its value if it is a scalar
                                (update-in [:dist :args]
-                                          (fn [as] (mapv #(cond-> (update (dissoc % ::slots ::required) :reads strip)
+                                          (fn [as] (mapv #(cond-> (update (dissoc % ::slots ::required ::inert) :reads strip)
                                                             (not (scalar? (:value %))) (dissoc :value))
                                                          as)))
                                (cond-> (escapes n) (assoc :escapes (escapes n))))]))
@@ -730,7 +751,7 @@
 
 (defn specialize
   "The site graph of the `model` applied to `args`: its inputs are known, so
-  calls of `pure-fns` on known values are evaluated, an `if` with a known test
+  supported intrinsics on inert constants are folded, an `if` with a known test
   walks only the branch taken, and a sequential loop whose control becomes
   known is unrolled (up to `unroll-budget` iterations) — its sites get
   concrete addresses, edges between iterations and `:iterations`. Plates stay
