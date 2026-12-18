@@ -38,6 +38,18 @@
   #?(:clj Object :cljs default)
   (-draw-logpdf [_ _] nil))
 
+#?(:clj (def ^:private initial-draw-density-implementations (:impls DrawDensity)))
+
+(defn ^:no-doc standard-draw-density?
+  "Whether scoring a draw uses the library default, with no custom method."
+  [law]
+  #?(:clj (let [implementations (:impls DrawDensity)]
+            (and (not (instance? org.replikativ.foerster.dist.DrawDensity law))
+                 (or (identical? implementations initial-draw-density-implementations)
+                     (identical? (get initial-draw-density-implementations Object)
+                                 (find-protocol-impl DrawDensity law)))))
+     :cljs false))
+
 (defn distribution? [x] (satisfies? Distribution x))
 (defn draw "A sample of `d`." [d] (-draw d))
 (defn logpdf "The log density (log mass) of `d` at `x`." [d x] (-logpdf d x))
@@ -331,12 +343,15 @@
   (-mean [_] (/ alpha (+ alpha beta)))
   (-variance [_] (/ (* alpha beta) (* (+ alpha beta) (+ alpha beta) (+ alpha beta 1.0)))))
 
+(defn- poisson-log-mass [lambda k log-factorial]
+  (- (* k (Math/log lambda)) lambda log-factorial))
+
 (defrecord Poisson [lambda]
   Distribution
   (-draw [_] (poisson-draw lambda))
   (-logpdf [_ k]
     (if (and (whole? k) (not (neg? k)))
-      (- (* k (Math/log lambda)) lambda (lgamma (+ k 1.0)))
+      (poisson-log-mass lambda k (lgamma (+ k 1.0)))
       ##-Inf))
   Univariate
   (-cdf [_ x]
@@ -442,14 +457,19 @@
     (let [acc (+ acc (Math/exp (-logpdf d k)))]
       (if (or (>= acc p) (>= k n)) k (recur (inc k) acc)))))
 
+(defn- log-choose [n k]
+  (- (lgamma (+ n 1.0)) (lgamma (+ k 1.0)) (lgamma (+ (- n k) 1.0))))
+
+(defn- binomial-log-mass [p n k coefficient]
+  (+ coefficient (xlogy k p) (xlogy (- n k) (- 1.0 p))))
+
 (defrecord Binomial [n p]
   ;; successes in n trials of success probability p
   Distribution
   (-draw [_] (loop [i 0 k 0] (if (= i n) k (recur (inc i) (if (< (u01) p) (inc k) k)))))
   (-logpdf [_ k]
     (if (and (whole? k) (<= 0 k n))
-      (+ (- (lgamma (+ n 1.0)) (lgamma (+ k 1.0)) (lgamma (+ (- n k) 1.0)))
-         (xlogy k p) (xlogy (- n k) (- 1.0 p)))
+      (binomial-log-mass p n k (log-choose n k))
       ##-Inf))
   Univariate
   (-cdf [d x] (lattice-cdf d n x))
@@ -545,53 +565,55 @@
 (defn- weights? [ws]
   (and (seq ws) (every? #(and (finite? %) (>= % 0.0)) ws) (pos? (reduce + ws))))
 
-(defn normal "Normal(μ, σ), σ > 0 the standard deviation." [mu sigma]
+;; The analyzer reconstructs calls marked ::constructor as laws. A function
+;; in this namespace can also consume randomness (draw) or score a law.
+(defn ^::constructor normal "Normal(μ, σ), σ > 0 the standard deviation." [mu sigma]
   (check! (and (finite? mu) (positive? sigma)) :normal {:mu mu :sigma sigma})
   (->Normal (double mu) (double sigma)))
 
-(defn uniform "Uniform on [a, b], a < b." [a b]
+(defn ^::constructor uniform "Uniform on [a, b], a < b." [a b]
   (check! (and (finite? a) (finite? b) (< a b)) :uniform {:a a :b b})
   (->Uniform (double a) (double b)))
 
-(defn exponential "Exponential with rate λ > 0." [lambda]
+(defn ^::constructor exponential "Exponential with rate λ > 0." [lambda]
   (check! (positive? lambda) :exponential {:lambda lambda})
   (->Exponential (double lambda)))
 
-(defn gamma "Gamma with shape α > 0 and SCALE β > 0 (mean αβ)." [alpha beta]
+(defn ^::constructor gamma "Gamma with shape α > 0 and SCALE β > 0 (mean αβ)." [alpha beta]
   (check! (and (positive? alpha) (positive? beta)) :gamma {:alpha alpha :beta beta})
   (->Gamma (double alpha) (double beta)))
 
-(defn beta "Beta(α, β), α, β > 0." [alpha beta]
+(defn ^::constructor beta "Beta(α, β), α, β > 0." [alpha beta]
   (check! (and (positive? alpha) (positive? beta)) :beta {:alpha alpha :beta beta})
   (->Beta (double alpha) (double beta)))
 
-(defn negative-binomial
+(defn ^::constructor negative-binomial
   "Failures before the r-th success, success probability p ∈ (0, 1]; r > 0
   need not be whole."
   [r p]
   (check! (and (positive? r) (finite? p) (< 0.0 p) (<= p 1.0)) :negative-binomial {:r r :p p})
   (->NegativeBinomial (double r) (double p)))
 
-(defn poisson "Poisson with mean λ > 0." [lambda]
+(defn ^::constructor poisson "Poisson with mean λ > 0." [lambda]
   (check! (positive? lambda) :poisson {:lambda lambda})
   (->Poisson (double lambda)))
 
-(defn bernoulli "1 with probability p, else 0." [p]
+(defn ^::constructor bernoulli "1 with probability p, else 0." [p]
   (check! (and (finite? p) (<= 0.0 p 1.0)) :bernoulli {:p p})
   (->Bernoulli (double p)))
 
-(defn flip "true with probability p." [p]
+(defn ^::constructor flip "true with probability p." [p]
   (check! (and (finite? p) (<= 0.0 p 1.0)) :flip {:p p})
   (->Flip (double p)))
 
-(defn discrete "An index i with probability weights[i] / Σ weights; weights ≥ 0." [weights]
+(defn ^::constructor discrete "An index i with probability weights[i] / Σ weights; weights ≥ 0." [weights]
   (check! (weights? weights) :discrete {:weights weights})
   ;; scaled by the largest, so finite weights cannot overflow their total
   (let [top (double (reduce max weights))
         ws (mapv #(/ (double %) top) weights)]
     (->Discrete ws (reduce + ws))))
 
-(defn dirichlet "Dirichlet(α) over the simplex, every αᵢ > 0." [alpha]
+(defn ^::constructor dirichlet "Dirichlet(α) over the simplex, every αᵢ > 0." [alpha]
   (check! (and (seq alpha) (every? positive? alpha)) :dirichlet {:alpha alpha})
   (->Dirichlet (mapv double alpha)))
 
@@ -691,7 +713,7 @@
   (-mean [_] mean)
   (-variance [_] (mapv #(get-in cov [% %]) (range (count mean)))))
 
-(defn categorical
+(defn ^::constructor categorical
   "A value with probability ∝ its weight: `outcomes` a map {value weight}
   or a sequence of [value weight] pairs."
   [outcomes]
@@ -705,7 +727,7 @@
         ws (mapv by-value values)]
     (->Categorical values ws (reduce + ws))))
 
-(defn student-t
+(defn ^::constructor student-t
   "Student's t with ν degrees of freedom, location μ and scale σ."
   ([nu] (student-t nu 0.0 1.0))
   ([nu mu sigma]
@@ -713,35 +735,35 @@
            {:nu nu :mu mu :sigma sigma})
    (->StudentT (double nu) (double mu) (double sigma))))
 
-(defn chi-squared "χ² with k > 0 degrees of freedom." [k]
+(defn ^::constructor chi-squared "χ² with k > 0 degrees of freedom." [k]
   (check! (positive? k) :chi-squared {:k k})
   (->ChiSquared (double k)))
 
-(defn binomial "Successes in n ≥ 0 trials of success probability p ∈ [0, 1]." [n p]
+(defn ^::constructor binomial "Successes in n ≥ 0 trials of success probability p ∈ [0, 1]." [n p]
   (check! (and (whole? n) (>= n 0) (finite? p) (<= 0.0 p 1.0)) :binomial {:n n :p p})
   (->Binomial (long n) (double p)))
 
-(defn log-normal "exp of Normal(μ, σ), σ > 0." [mu sigma]
+(defn ^::constructor log-normal "exp of Normal(μ, σ), σ > 0." [mu sigma]
   (check! (and (finite? mu) (positive? sigma)) :log-normal {:mu mu :sigma sigma})
   (->LogNormal (double mu) (double sigma)))
 
-(defn half-normal "|Normal(0, σ)|, σ > 0: a prior for a scale." [sigma]
+(defn ^::constructor half-normal "|Normal(0, σ)|, σ > 0: a prior for a scale." [sigma]
   (check! (positive? sigma) :half-normal {:sigma sigma})
   (->HalfNormal (double sigma)))
 
-(defn cauchy "Cauchy with location x₀ and scale γ > 0." [location scale]
+(defn ^::constructor cauchy "Cauchy with location x₀ and scale γ > 0." [location scale]
   (check! (and (finite? location) (positive? scale)) :cauchy {:location location :scale scale})
   (->Cauchy (double location) (double scale)))
 
-(defn half-cauchy "|Cauchy(0, γ)|, γ > 0: a heavy-tailed prior for a scale." [scale]
+(defn ^::constructor half-cauchy "|Cauchy(0, γ)|, γ > 0: a heavy-tailed prior for a scale." [scale]
   (check! (positive? scale) :half-cauchy {:scale scale})
   (->HalfCauchy (double scale)))
 
-(defn uniform-discrete "The integers a, a+1, …, b−1, equally likely (a < b)." [a b]
+(defn ^::constructor uniform-discrete "The integers a, a+1, …, b−1, equally likely (a < b)." [a b]
   (check! (and (whole? a) (whole? b) (< a b)) :uniform-discrete {:a a :b b})
   (->UniformDiscrete (long a) (long b)))
 
-(defn mvn
+(defn ^::constructor mvn
   "Multivariate normal with `mean` (a vector) and covariance `cov` (vectors of
   rows, symmetric positive definite)."
   [mean cov]
@@ -901,7 +923,7 @@
       (loop [i 0 k 0] (if (= i n) k (recur (inc i) (if (< (u01) p) (inc k) k))))))
   (-logpdf [_ k]
     (if (and (whole? k) (<= 0 k n))
-      (+ (- (lgamma (+ n 1.0)) (lgamma (+ k 1.0)) (lgamma (+ (- n k) 1.0)))
+      (+ (log-choose n k)
          (- (lbeta (+ k alpha) (+ (- n k) beta)) (lbeta alpha beta)))
       ##-Inf))
   Univariate
@@ -939,6 +961,9 @@
   (-mean [_] (sigmoid logit-p))
   (-variance [_] (* (sigmoid logit-p) (sigmoid (- logit-p)))))
 
+(defn- binomial-logit-mass [logit-p n k coefficient]
+  (+ coefficient (* k (log-sigmoid logit-p)) (* (- n k) (log-sigmoid (- logit-p)))))
+
 (defrecord BinomialLogit [n logit-p]
   ;; Binomial(n, σ(logit-p))
   Distribution
@@ -946,8 +971,7 @@
                (loop [i 0 k 0] (if (= i n) k (recur (inc i) (if (< (u01) p) (inc k) k))))))
   (-logpdf [_ k]
     (if (and (whole? k) (<= 0 k n))
-      (+ (- (lgamma (+ n 1.0)) (lgamma (+ k 1.0)) (lgamma (+ (- n k) 1.0)))
-         (* k (log-sigmoid logit-p)) (* (- n k) (log-sigmoid (- logit-p))))
+      (binomial-logit-mass logit-p n k (log-choose n k))
       ##-Inf))
   Univariate
   (-cdf [d x] (lattice-cdf d n x))
@@ -955,6 +979,43 @@
   Moments
   (-mean [_] (* n (sigmoid logit-p)))
   (-variance [_] (* n (sigmoid logit-p) (sigmoid (- logit-p)))))
+
+#?(:clj
+   (do
+     (defprotocol PreparedObservation
+       (-prepare-observation [law value]
+         "Optionally return a pure, thread-safe function of a subsequent
+         law of the same class, equivalent to (logpdf law value). Return nil
+         to decline. Only value is fixed. Check any assumptions about law
+         parameters on every call and fall back to logpdf if they change.
+         Retain only immutable data. Concurrent first calls may prepare twice."))
+
+     (defn- count-value? [x]
+       (and (or (instance? Long x) (instance? Integer x) (double? x))
+            (finite? x) (whole? x) (not (neg? x))))
+
+     (defn- prepare-trials [n k score]
+       (when (and (instance? Long n) (count-value? k) (<= k n))
+         (let [constant (log-choose n k)]
+           (fn [law]
+             (if (= n (:n law))
+               (score law n k constant)
+               (logpdf law k))))))
+
+     (extend-protocol PreparedObservation
+       Object
+       (-prepare-observation [_ _] nil)
+       Poisson
+       (-prepare-observation [_ k]
+         (when (count-value? k)
+           (let [constant (lgamma (+ k 1.0))]
+             (fn [law] (poisson-log-mass (:lambda law) k constant)))))
+       Binomial
+       (-prepare-observation [{:keys [n]} k]
+         (prepare-trials n k (fn [law n k c] (binomial-log-mass (:p law) n k c))))
+       BinomialLogit
+       (-prepare-observation [{:keys [n]} k]
+         (prepare-trials n k (fn [law n k c] (binomial-logit-mass (:logit-p law) n k c)))))))
 
 ;; =============================================================================
 ;; Truncated and censored laws, zero inflation and hurdles
@@ -1040,52 +1101,52 @@
          (* (dec n) (+ log-sqrt-2pi (Math/log sigma))))
       ##-Inf)))
 
-(defn weibull "Weibull with shape k > 0 and scale λ > 0." [k lambda]
+(defn ^::constructor weibull "Weibull with shape k > 0 and scale λ > 0." [k lambda]
   (check! (and (positive? k) (positive? lambda)) :weibull {:k k :lambda lambda})
   (->Weibull (double k) (double lambda)))
 
-(defn laplace "Laplace (double exponential) with location μ and scale b > 0." [mu b]
+(defn ^::constructor laplace "Laplace (double exponential) with location μ and scale b > 0." [mu b]
   (check! (and (finite? mu) (positive? b)) :laplace {:mu mu :b b})
   (->Laplace (double mu) (double b)))
 
-(defn inverse-gamma "1/X for X ~ Gamma: shape α > 0 and scale β > 0 (mean β/(α − 1) for α > 1, infinite otherwise)." [alpha beta]
+(defn ^::constructor inverse-gamma "1/X for X ~ Gamma: shape α > 0 and scale β > 0 (mean β/(α − 1) for α > 1, infinite otherwise)." [alpha beta]
   (check! (and (positive? alpha) (positive? beta)) :inverse-gamma {:alpha alpha :beta beta})
   (->InverseGamma (double alpha) (double beta)))
 
-(defn gumbel "Gumbel (extreme value) with location μ and scale β > 0." [mu beta]
+(defn ^::constructor gumbel "Gumbel (extreme value) with location μ and scale β > 0." [mu beta]
   (check! (and (finite? mu) (positive? beta)) :gumbel {:mu mu :beta beta})
   (->Gumbel (double mu) (double beta)))
 
-(defn half-student-t "|Student-t(ν, 0, σ)|: a prior for a scale, between half-normal and half-Cauchy." [nu sigma]
+(defn ^::constructor half-student-t "|Student-t(ν, 0, σ)|: a prior for a scale, between half-normal and half-Cauchy." [nu sigma]
   (check! (and (positive? nu) (positive? sigma)) :half-student-t {:nu nu :sigma sigma})
   (->HalfStudentT (double nu) (double sigma)))
 
-(defn beta-binomial "Successes in n ≥ 0 trials of a Beta(α, β) probability: an overdispersed binomial." [n alpha beta]
+(defn ^::constructor beta-binomial "Successes in n ≥ 0 trials of a Beta(α, β) probability: an overdispersed binomial." [n alpha beta]
   (check! (and (whole? n) (>= n 0) (positive? alpha) (positive? beta)) :beta-binomial {:n n :alpha alpha :beta beta})
   (->BetaBinomial (long n) (double alpha) (double beta)))
 
-(defn bernoulli-logit
+(defn ^::constructor bernoulli-logit
   "1 with probability σ(logit-p), else 0: a Bernoulli on the log-odds, whose
   density stays finite where σ would round p to 0 or 1 (logistic regression)."
   [logit-p]
   (check! (finite? logit-p) :bernoulli-logit {:logit-p logit-p})
   (->BernoulliLogit (double logit-p)))
 
-(defn binomial-logit
+(defn ^::constructor binomial-logit
   "Successes in n ≥ 0 trials of success probability σ(logit-p): a binomial on
   the log-odds, whose density stays finite where σ would round p to 0 or 1."
   [n logit-p]
   (check! (and (whole? n) (>= n 0) (finite? logit-p)) :binomial-logit {:n n :logit-p logit-p})
   (->BinomialLogit (long n) (double logit-p)))
 
-(defn gamma-mean-sd
+(defn ^::constructor gamma-mean-sd
   "The gamma with mean m > 0 and standard deviation sd > 0 (shape (m/sd)²,
   scale sd²/m)."
   [m sd]
   (check! (and (positive? m) (positive? sd)) :gamma-mean-sd {:mean m :sd sd})
   (gamma (/ (* m m) (* sd sd)) (/ (* sd sd) m)))
 
-(defn truncated
+(defn ^::constructor truncated
   "`d` (a univariate law with a `cdf`) restricted to [lo, hi] and
   renormalized; lo or hi may be ##-Inf / ##Inf. A discrete `d` lives on the
   integers."
@@ -1096,7 +1157,7 @@
     (check! (> log-mass ##-Inf) :truncated {:d d :lo lo :hi hi :mass 0.0})
     (->Truncated d (double lo) (double hi) below-lo log-mass)))
 
-(defn censored
+(defn ^::constructor censored
   "`d` (a univariate law with a `cdf`) observed through a clamp to [lo, hi]:
   an observation at a bound has the probability of lying beyond it — the
   likelihood of data that saturate a detection limit."
@@ -1104,14 +1165,14 @@
   (check! (and (satisfies? Univariate d) (< lo hi)) :censored {:d d :lo lo :hi hi})
   (->Censored d (double lo) (double hi)))
 
-(defn zero-inflated
+(defn ^::constructor zero-inflated
   "0 with probability `p-zero`, otherwise a draw of `d`: extra zeros on top
   of d's own (a zero-inflated Poisson or negative binomial)."
   [p-zero d]
   (check! (and (finite? p-zero) (<= 0.0 p-zero 1.0) (distribution? d)) :zero-inflated {:p-zero p-zero})
   (->ZeroInflated (double p-zero) d))
 
-(defn hurdle
+(defn ^::constructor hurdle
   "0 with probability `p-zero`, otherwise `d` conditioned to be nonzero:
   whether anything happens, and how much if it does, as separate parts."
   [p-zero d]
@@ -1120,7 +1181,7 @@
     (check! (< p0 1.0) :hurdle {:p-zero p-zero :d d})
     (->Hurdle (double p-zero) d (if (zero? p0) 0.0 (Math/log1p (- p0))))))
 
-(defn zero-sum-normal
+(defn ^::constructor zero-sum-normal
   "n ≥ 2 normals of scale σ constrained to sum to zero (as PyMC's
   ZeroSumNormal): identifiable group offsets next to an intercept."
   [sigma n]

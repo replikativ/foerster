@@ -57,7 +57,7 @@
   `infer/predictive` see the block's observations, at [site-address key]."
   (:require [org.replikativ.foerster.dist :as dist]))
 
-(def ^:private required-capabilities #{:log-density :value+grad})
+(def ^:private required-capabilities #{:log-density})
 
 (defn- size [shape] (reduce * 1 shape))
 
@@ -280,11 +280,11 @@
                               (into [] (mapcat (fn [{:keys [unconstrain xi n-x]}] (unconstrain (subvec x xi (+ xi n-x)))))
                                     transforms)))]
     (cond-> (assoc caps
-                   :log-density (fn [th inputs] (+ (double (log-density (xs th) inputs)) (log-j th)))
-                   :value+grad (fn [^doubles th inputs]
-                                 (let [[lp g] (value+grad (xs th) inputs)]
+                   :log-density (fn [th inputs] (+ (double (log-density (xs th) inputs)) (log-j th))))
+      value+grad (assoc :value+grad (fn [^doubles th inputs]
+                                      (let [[lp g] (value+grad (xs th) inputs)]
                                    ;; a capability may return its gradient as any sequence
-                                   [(+ (double lp) (log-j th)) (pullback transforms n-theta th (double-array g))])))
+                                        [(+ (double lp) (log-j th)) (pullback transforms n-theta th (double-array g))])))
       sample (assoc :sample (fn [inputs] (unconstrain (sample inputs))))
       pointwise (assoc :pointwise (fn [th inputs] (pointwise (xs th) inputs)))
       simulate (assoc :simulate (fn [th inputs] (simulate (xs th) inputs)))
@@ -323,7 +323,8 @@
   ":real, :positive, [:lower a], [:upper b], [:interval a b], :ordered, :simplex")
 
 (defn block
-  "A block from its `description` and `capabilities` (see the namespace)."
+  "A block from its `description` and `capabilities`. Density is required.
+  Gradient-based algorithms additionally require :value+grad."
   [description capabilities]
   (let [latents (:block/latents description)
         missing (remove (set (keys capabilities)) required-capabilities)]
@@ -395,18 +396,24 @@
 
 (defn block-dist? [d] (instance? BlockDist d))
 
+(defn- gradient [b]
+  (or (capability b :value+grad)
+      (throw (ex-info "This move requires a block with :value+grad"
+                      {:type ::missing-capabilities :missing [:value+grad]
+                       :block (:block/id (:description b))}))))
+
 (defn value+grad
   "[log target, gradient] of `dist` (a `block-dist`) at θ, both from the
   block's `:value+grad`; the gradient as a vector."
   [dist theta]
-  (let [[lp g] ((capability (:block dist) :value+grad) (theta-array theta) (:inputs dist))]
+  (let [[lp g] ((gradient (:block dist)) (theta-array theta) (:inputs dist))]
     [(double lp) (vec g)]))
 
 (defn value+grad!
   "As `value+grad` on a double array θ, the gradient a double array: for
   samplers that keep their state in arrays. θ is not modified."
   [dist ^doubles theta]
-  (let [[lp g] ((capability (:block dist) :value+grad) theta (:inputs dist))]
+  (let [[lp g] ((gradient (:block dist)) theta (:inputs dist))]
     [(double lp) (double-array g)]))
 
 (defn with-numeric-gradient

@@ -39,8 +39,9 @@
             [org.replikativ.foerster.inference.tempering :as tempering]
             [org.replikativ.foerster.runtime.canonical :as canonical :refer [frozen-source with-frozen-caller]]
             [org.replikativ.foerster.runtime.lifetime :as lt]
-            #?(:clj [org.replikativ.foerster.analysis :as analysis])
             #?(:clj [org.replikativ.foerster.inference.compiled :as compiled])
+            #?(:clj [org.replikativ.foerster.inference.planning :as planning])
+            #?(:clj [org.replikativ.foerster.inference.compiled-tempering :as numeric])
             [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :as effects]))
@@ -135,6 +136,13 @@
   (check-options! opts (conj (into particle-options smc-options) :batch))
   (particles model-task num-particles opts))
 
+(defn- execution-plan [factory method opts]
+  #?(:clj (planning/plan factory method opts)
+     :cljs {:backend (if (:compiled? opts) :compiled :trace)}))
+
+(defn- execution-options [opts]
+  (dissoc opts :compiled? #?@(:clj [:execution])))
+
 (defn tempered-infer-op
   "Tempered SMC (`foerster.inference.tempering`): `num-particles` complete runs of
   `model-task`, moved from the prior to the posterior through the targets
@@ -149,13 +157,33 @@
   particle in a fork of one frozen fork of the caller's world, without
   incremental reuse).
 
+  On the JVM, :proposal :independent or :random-walk requests a numeric
+  population move for an eligible application with real-line latents.
+  With no proposal, automatic execution preserves trace moves. Explicit
+  :execution :compiled (legacy :compiled? true) defaults to :independent.
+  Use the trace backend for :kernel or :world-policy :fork.
+
   Returns a CPS operation resolving the EmpiricalMeasure; `:temperatures` holds the
   schedule."
   [model-task num-particles & [opts]]
   (refuse-authority! opts "Tempered SMC")
-  (check-options! opts #{:ess-target :moves :kernel :scale :waste-free :max-steps :executor :seed :world-policy :world-opts})
-  (with-frozen-caller opts
-    #(on-savepoints (tempering/tempered model-task num-particles (canonical/run-options %)))))
+  (let [common #{:ess-target :moves :scale :waste-free :max-steps :executor :seed :world-policy}
+        plan (execution-plan model-task :tempered opts)
+        options (execution-options opts)]
+    (if (= :compiled (:backend plan))
+      #?(:clj
+         (do
+           (check-options! options (conj common :proposal))
+           (when-not (= :fresh (:world-policy options :fresh))
+             (throw (ex-info "Compiled tempering runs without worlds" {:type ::invalid-world-policy})))
+           (with-frozen-caller options
+             #(on-savepoints (numeric/tempered (planning/materialize plan)
+                                               num-particles (dissoc % :world-policy)))))
+         :cljs (throw (ex-info ":compiled? runs on the JVM" {:type ::compiled-on-cljs})))
+      (do
+        (check-options! options (conj common :kernel :world-opts))
+        (with-frozen-caller options
+          #(on-savepoints (tempering/tempered model-task num-particles (canonical/run-options %))))))))
 
 (defn parallel-tempering-infer-op
   "Non-reversible parallel tempering (`foerster.inference.parallel-tempering`) of a
@@ -244,7 +272,7 @@
   (let [particles #{:particles}
         sweeps #{:particles :iterations}
         chains #{:iterations :chains :burn}]
-    {:enumerate #{} :importance particles :smc particles :tempered particles
+    {:enumerate #{} :importance particles :smc particles :tempered (conj particles :kernel)
      :parallel-tempering #{:chains}
      :pimh sweeps :pgibbs sweeps :pgas sweeps :ipmcmc sweeps :bbvi sweeps
      :mh chains :rmh (conj chains :step-size) :nuts (conj chains :step-size)
@@ -275,10 +303,10 @@
 (defn- compiled-rmh
   "`:rmh` on the model compiled (`foerster.inference.compiled`): the thunk must apply
   an `analysis/model` whose structure is static given its arguments.
-  Opt-in and JVM-only; continuous latents, single-site random-walk MH with
+  JVM-only; continuous latents, single-site random-walk MH with
   a fixed step; the chains run on `:executor` (see `foerster.inference.compiled`)."
-  #?(:clj [model iterations burn step-size chains opts]
-     :cljs [_model _iterations _burn _step-size _chains _opts])
+  #?(:clj [iterations burn step-size chains opts plan]
+     :cljs [_iterations _burn _step-size _chains _opts _plan])
   #?(:clj
      (let [_ (when-let [misplaced (seq (filter #{:world-policy :world-opts :authority :grant} (keys opts)))]
                ;; Compiled code has no worlds: it cannot fork the caller's
@@ -290,17 +318,22 @@
                                       "pass it to the model as data. Refused: " (vec misplaced))
                                  {:type ::invalid-world-policy :options (vec misplaced)
                                   :world-policy (:world-policy opts) :supported #{:fresh}}))))
-           [m args] (or (analysis/applied model)
-                        (throw (ex-info ":compiled? needs a model made by foerster.analysis/model"
-                                        {:type ::not-an-analysis-model})))]
+           _ (check-options! opts #{:pointwise? :executor :seed :world-policy})]
        (with-frozen-caller (dissoc opts :world-policy)
          (fn [o]
-           (on-savepoints (compiled/rmh (apply compiled/compile-model m args)
+           (on-savepoints (compiled/rmh (planning/materialize plan)
                                         (cond-> (lt/carry {:iterations iterations :burn (or burn 0) :chains (or chains 4)
                                                            :seed (:seed opts) :executor (:executor opts)}
                                                           o)
                                           step-size (assoc :step-size step-size)))))))
      :cljs (throw (ex-info ":compiled? runs on the JVM" {:type ::compiled-on-cljs}))))
+
+#?(:clj
+   (defn explain-inference
+     "Explain JVM RMH or tempered SMC selection without running the model or emitting code.
+     A forced backend is a request and is validated at execution."
+     [model opts]
+     (planning/explain model opts)))
 
 (defn infer-op
   "Run `model` under the inference method `(:method opts)` — one call shape
@@ -327,13 +360,17 @@
                                         each chain jittered around :init
                                         unless :jitter false
                                         (`k/nuts-kernel`). :rmh with
+                                        :execution :auto (JVM default) selects
+                                        numeric execution for eligible applications.
+                                        :trace requires worlds. :compiled or
                                         :compiled? true (JVM) runs on the
                                         model compiled to plain functions
                                         (`foerster.inference.compiled`): a model from
                                         `analysis/model` whose structure is
                                         static, else refused with the
-                                        reasons; its traces hold the latent
-                                        values only
+                                        reasons. Traces hold latent values.
+                                        :pointwise? true also retains
+                                        observation scores for LOO and WAIC
     :kernel                             :kernel (a `foerster.moves.kernel` Markov
                                         kernel) and :chains
     :pmmh                               :particles per SMC, :iterations,
@@ -356,7 +393,7 @@
       :enumerate (enumeration model rest-opts)
       :importance (importance-sampling-op model particles rest-opts)
       :smc (smc-infer-op model particles rest-opts)
-      :tempered (tempered-infer-op model particles rest-opts)
+      :tempered (tempered-infer-op model particles (cond-> rest-opts kernel (assoc :kernel kernel)))
       :parallel-tempering (parallel-tempering-infer-op model (or chains 10) rest-opts)
       :pimh (pimh-infer-op model particles iterations rest-opts)
       :pgibbs (pgibbs-infer-op model particles iterations rest-opts)
@@ -364,10 +401,13 @@
       :ipmcmc (ipmcmc-infer-op model particles iterations rest-opts)
       :bbvi (bbvi-infer-op model particles iterations rest-opts)
       :mh (kernel-infer-op model (k/single-site-mh-kernel iterations chain-output) (or chains 4) rest-opts)
-      :rmh (if (:compiled? rest-opts)
-             (compiled-rmh model iterations burn step-size chains (dissoc rest-opts :compiled?))
-             (kernel-infer-op model (k/random-walk-mh-kernel iterations (merge chain-output (when step-size {:step-size step-size})))
-                              (or chains 4) rest-opts))
+      :rmh (let [_ (k/validate-rmh-chain! iterations (or chains 4) (or burn 0) (or step-size 0.1))
+                 plan (execution-plan model :rmh rest-opts)
+                 opts (execution-options rest-opts)]
+             (if (= :compiled (:backend plan))
+               (compiled-rmh iterations burn step-size chains opts plan)
+               (kernel-infer-op model (k/random-walk-mh-kernel iterations (merge chain-output (when step-size {:step-size step-size})))
+                                (or chains 4) (dissoc opts :pointwise?))))
       :nuts (let [nuts-opts [:target-accept :max-depth :metric :inverse-metric :jitter]]
               (kernel-infer-op model (k/within-gibbs
                                       (k/nuts-kernel iterations (cond-> (merge chain-output (select-keys rest-opts nuts-opts))

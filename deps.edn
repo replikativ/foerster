@@ -39,7 +39,12 @@
         ;; feat/sp-facade: the `sp` facade (with-world, current-world).
         ;; The 0.2 API cut: condition constructors and `select` leave the
         ;; facade (selectors are foerster's `select`), commands return a status.
-        org.replikativ/spindel {:mvn/version "0.2.203"}
+        ;; 0.2.214 prepares resolved effect sites and accepts inline replay
+        ;; decisions with world-neutral application updates (#488).
+        ;; 0.2.229 shares the active trampoline across savepoint callbacks (#513).
+        org.replikativ/spindel {:mvn/version "0.2.229"}
+        ;; Dropped callback results, including caught rejections, drain on exit.
+        org.replikativ/partial-cps {:mvn/version "0.1.82"}
         ;; seeds: generator states from content hashes (`foerster.random`)
         org.replikativ/hasch {:mvn/version "0.4.104"}
         org.replikativ/logging {:mvn/version "0.1.3"}}
@@ -100,6 +105,13 @@
   ;; incremental densities. `clojure -M:incremental [sizes…]`.
   :incremental {:extra-paths ["experiments"]
                 :main-opts ["-m" "org.replikativ.foerster.incremental-baseline"]}
+
+  ;; Experimental JVM model compiler. Spindel comes from the base dependencies.
+  :effect-compiler {:extra-paths ["experiments"]
+                    :extra-deps {org.replikativ/beichte {:mvn/version "0.2.12"}}}
+
+  ;; Shared fixtures and receipts for the matched Gen changepoint benchmark.
+  :changepoint-bench {:extra-deps {org.clojure/data.json {:mvn/version "2.5.1"}}}
 
   ;; Experiment E1 of the SCMC review: per-update cost and quadrature error
   ;; of SCMC, full-history resample-move and a reservoir on a long

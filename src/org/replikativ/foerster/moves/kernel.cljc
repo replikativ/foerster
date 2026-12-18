@@ -75,6 +75,16 @@
   PMarkovKernel
   (transition-id [_] :random-walk-mh))
 
+(defn ^:no-doc validate-rmh-chain! [iterations chains burn step-size]
+  (when-not (and (pos-int? iterations) (pos-int? chains) (nat-int? burn)
+                 (number? step-size) (pos? step-size) (< step-size ##Inf))
+    (throw (ex-info "Invalid RMH iterations, chains, burn or step size"
+                    {:type :org.replikativ.foerster.core/invalid-rmh-options})))
+  (when (>= burn iterations)
+    (throw (ex-info ":burn must be below :iterations"
+                    {:type :org.replikativ.foerster.core/burn-exceeds-iterations
+                     :burn burn :iterations iterations}))))
+
 (defn random-walk-mh-kernel
   "Create RandomWalkMHKernel for continuous variables.
 

@@ -28,8 +28,11 @@
   (:require [is.simm.partial-cps.async :as pcps]
             [replikativ.logging :as log]
             [org.replikativ.foerster.runtime.trace-owner :as owner]
+            [org.replikativ.foerster.runtime.choice :as choice]
+            [org.replikativ.foerster.runtime.region :as region]
             [org.replikativ.foerster.runtime.lifetime :as lt]
             [org.replikativ.foerster.tracked :as tracked]
+            [org.replikativ.foerster.effects]
             [org.replikativ.spindel.core :as spindel]
             [org.replikativ.spindel.trace :as trace]
             [org.replikativ.spindel.savepoint :as sp]
@@ -156,6 +159,15 @@
     (spindel/swap-world! to merge (select-keys state [:inference :savepoint/trace :savepoint/handlers]))
     child))
 
+(defn- original-function?
+  "A wrapper may copy metadata while adding checks or callbacks. Only
+  the original function can authorize a shortcut around its invocation."
+  [p owner-key]
+  (let [owner (owner-key (meta p))]
+    (and (volatile? owner) (identical? p @owner))))
+
+(defn- original-policy? [p] (original-function? p ::policy-owner))
+
 (defn policy-options
   "The options a `policy` was made from, or nil for another function."
   [policy]
@@ -266,13 +278,7 @@
     d
     (fn [sp old-entry]
       (let [site (site-of sp old-entry)]
-        (when-let [{:keys [value symmetric? log-q]} (proposal/propose d site)]
-          (if symmetric?
-            {:value value :symmetric? true}
-            (let [reverse (when (and old-entry (not (proposal/prior? d)))
-                            (proposal/log-q d (assoc site :old value) (:value old-entry)))]
-              (cond-> {:value value :log-proposal log-q}
-                (some? reverse) (assoc :reverse-log-proposal reverse)))))))))
+        (proposal/decision d site)))))
 
 (defn targeted
   "`draw` (a policy `:draw`: a function or a `foerster.proposal`) deciding
@@ -281,10 +287,12 @@
   decide nothing a cheap move does not re-run."
   [targets draw]
   (let [targets (set targets)
-        d (as-draw draw)]
-    (with-meta (fn [sp old-entry]
-                 (when (contains? targets (:savepoint/address sp)) (d sp old-entry)))
-      {::targets targets})))
+        d (as-draw draw)
+        owner (volatile! nil)
+        f (with-meta (fn [sp old-entry]
+                       (when (contains? targets (:savepoint/address sp)) (d sp old-entry)))
+            {::targets targets ::draw-owner owner})]
+    (vreset! owner f)))
 
 (defn- decide-choose
   "A choose site's decision; the note keeps the site's own `:proposal`, the
@@ -297,11 +305,12 @@
       decision)))
 
 (defn- decide-choose*
-  [{:keys [constraints keep? draw init?] :as opts} sp old-entry]
+  [{:keys [constraints draw] :as opts} sp old-entry]
   (let [{:keys [dist observed? value]} (:savepoint/payload sp)
         world (:savepoint/world sp)
         address (:savepoint/address sp)
-        intervention (when-not (::no-interventions opts) (intervention-for opts sp))]
+        intervention (when-not (::no-interventions opts)
+                       (intervention-for opts sp))]
     (cond
       ;; Pearl's do-operator and its soft/shift/policy variants
       intervention
@@ -332,82 +341,14 @@
       (let [v (dist/draw dist)]
         {:value v :note {:dist dist :log-prob (dist/logpdf dist v) :simulated? true}})
 
-      observed?
-      (let [lp (dist/logpdf dist value)
-            tp (tempered opts lp)]
-        (add-weight! world tp)
-        {:value value :note {:dist dist :log-prob tp :log-lik lp :observed? true}})
-
-      (contains? constraints address)
-      (let [v (get constraints address)
-            lp (dist/logpdf dist v)]
-        (add-weight! world lp)
-        {:value v :note {:dist dist :log-prob lp :constrained? true}})
-
       :else
-      (let [drawn (when draw ((as-draw draw) sp old-entry))
-            old-note (:note old-entry)
-            kept-lp (when (and (not drawn) keep? old-entry
-                               (not (:observed? old-note)))
-                      (dist/logpdf dist (:value old-entry)))
-            ;; a site a constraint fixed stays fixed across replays: a move
-            ;; never turns conditioning into a latent choice
-            was-constrained? (and (:constrained? old-note) (not (:intervened? old-note)))]
-        (cond
-          (and (some? kept-lp) was-constrained?)
-          (do (add-weight! world kept-lp)
-              {:value (:value old-entry)
-               :note {:dist dist :log-prob kept-lp :constrained? true}})
-
-          ;; Gen's update: a kept value stays even outside the new support,
-          ;; and the trace has density zero
-          (and (some? kept-lp) (= :keep (:out-of-support opts)) (not (finite? kept-lp)))
-          {:value (:value old-entry)
-           :note {:dist dist :log-prob kept-lp :kept? true :out-of-support? true}}
-
-          drawn
-          (let [_ (when-not (or (:symmetric? drawn) (number? (:log-proposal drawn)))
-                    (throw (ex-info "A proposal returns :log-proposal or :symmetric? true"
-                                    {:type ::malformed-proposal
-                                     :address address
-                                     :proposal (dissoc drawn :value)})))
-                lp (dist/logpdf dist (:value drawn))]
-            (when-not (:symmetric? drawn)
-              (add-weight! world (- lp (:log-proposal drawn))))
-            {:value (:value drawn)
-             :note (cond-> {:dist dist :log-prob lp
-                            :log-proposal (:log-proposal drawn)
-                            :moved? true}
-                     (:symmetric? drawn) (assoc :symmetric? true)
-                     (:reverse-log-proposal drawn) (assoc :reverse-log-proposal (:reverse-log-proposal drawn)))})
-
-          ;; A kept value outside the new distribution's support is drawn
-          ;; again instead (the site's parents moved it out from under it).
-          (finite? kept-lp)
-          {:value (:value old-entry)
-           :note {:dist dist :log-prob kept-lp :kept? true}}
-
-          :else
-          (let [{:keys [init proposal]} (:options (:savepoint/payload sp))
-                init (when init? init)
-                v (cond (some? init) init
-                        proposal (dist/draw proposal)
-                        :else (dist/draw dist))
-                lp (dist/logpdf dist v)
-                ;; a draw from something other than the site's law (the
-                ;; site's `:proposal`, a block's :sample) is weighed by the
-                ;; difference
-                lq (cond (some? init) lp
-                         proposal (dist/logpdf proposal v)
-                         :else (or (dist/-draw-logpdf dist v) lp))]
-            (when (not= lp lq)
-              (add-weight! world (- lp lq)))
-            {:value v
-             :note (cond-> {:dist dist :log-prob lp :log-proposal lq}
-                     ;; The old value was there and could not be kept. The
-                     ;; reverse move must be able to do the same; see
-                     ;; `mh-log-ratio`.
-                     (and keep? old-entry) (assoc :redrawn? true))}))))))
+      (let [drawn (when-not (or observed? (contains? constraints address))
+                    (or (choice/forced opts address)
+                        (when draw ((as-draw draw) sp old-entry))))
+            {:keys [weight] :as decision}
+            (choice/plain dist address observed? value (:options (:savepoint/payload sp)) opts old-entry drawn dist/draw)]
+        (when (some? weight) (add-weight! world weight))
+        (dissoc decision :weight)))))
 
 (defn policy
   "The scoring policy.
@@ -462,7 +403,10 @@
          prepared (if (seq (:interventions opts))
                     (assoc opts ::intervention-pairs (vec (intervention-pairs (:interventions opts))))
                     opts)]
-     (let [f (with-meta
+     ;; Bind identity once before publication. Keep the reference local to
+     ;; this policy so neither worlds nor policies need a global registry.
+     (let [owner (volatile! nil)
+           f (with-meta
                (fn [sp old-entry]
                  (let [site (:savepoint/site sp)]
                    (cond
@@ -500,8 +444,8 @@
                      {:value nil}
 
                      :else (fallback sp old-entry))))
-               {::options opts})]
-       f))))
+               {::options opts ::policy-owner owner})]
+       (vreset! owner f)))))
 
 (defn site-law
   "How `policy` (made by `policy`) decides the latent sample site `sp`, for a
@@ -566,7 +510,7 @@
   and trace/replay."
   [sp]
   (let [site (:savepoint/site sp)]
-    (or (= tracked/tracked-site site)
+    (or (= tracked/tracked-site site) (= region/entry-site site)
         (and (= choose-site site)
              (not (:observed? (:savepoint/payload sp)))))))
 
@@ -612,20 +556,32 @@
   `trace`'s entries (or none) as the ones its `:keep?` reads. The controller
   is the policy a driver runs with, not one a wrapper delegates to, so a
   wrapper's own checks apply to the region's sites as to the others."
-  [policy trace]
-  (let [entries (:trace/entries trace)]
-    (with-meta
-      (fn [sp old-entry]
-        (let [decision (policy sp old-entry)]
-          (when (= tracked/tracked-site (:savepoint/site sp))
-            (tracked/install-controller! (:savepoint/world sp) {:policy policy :old-entries entries}))
-          decision))
-      (meta policy))))
+  ([policy trace] (controlling policy trace false))
+  ([policy trace region?] (controlling policy trace region? (policy-options policy)))
+  ([policy trace region? region-options]
+   (let [entries (:trace/entries trace)
+         first-site? (when (region/authorized? trace) (volatile! true))]
+     (with-meta
+       (fn [sp old-entry]
+         (when (and first-site? @first-site?)
+           (vreset! first-site? false)
+           (region/configure! (:savepoint/world sp) trace region?))
+         (let [decision (policy sp old-entry)]
+           (when (= tracked/tracked-site (:savepoint/site sp))
+             (tracked/install-controller! (:savepoint/world sp) {:policy policy :old-entries entries}))
+           (if (and region? (= region/entry-site (:savepoint/site sp)))
+             (region/entry-decision sp region-options trace decision)
+             decision)))
+       (meta policy)))))
 
 (defn- replay-opts
   "The options of `opts` `trace/replay` reads (it refuses any other key)."
   [opts]
-  (select-keys opts [:anchor? :until :seed]))
+  (cond-> (select-keys opts [:anchor? :until :seed])
+    (:until opts) (update :until (fn [until]
+                                   (fn [sp]
+                                     (and (not= region/entry-site (:savepoint/site sp))
+                                          (until sp)))))))
 
 (defn replay-sound
   "`trace/replay` of `trace` from `address`. On spindel a replay is an
@@ -645,8 +601,13 @@
   trace carries its latent index."
   ([session f policy] (run session f policy nil))
   ([session f policy opts]
-   (let [op (trace/run session f (controlling policy nil) (select-keys opts [:anchor? :until]))]
-     (fn [resolve reject] (op (comp resolve with-latent) reject)))))
+   (let [region? (and (::regions? opts) (nil? (:until opts))
+                      (identical? anchor? (:anchor? opts))
+                      (original-policy? policy) (region/policy-supported? (policy-options policy)))
+         op (trace/run session (if region? #(region/authorized-task f) f)
+                       (controlling policy nil region?) (select-keys opts [:anchor? :until]))]
+     (fn [resolve reject]
+       (op (if region? (comp resolve with-latent region/attach) (comp resolve with-latent)) reject)))))
 
 (defn latent?
   "Whether a trace entry is a sample site inference may move: not observed,
@@ -658,8 +619,8 @@
 
 (defn latent-addresses
   "Addresses of the sample sites of `trace` that inference may move."
-  [trace]
-  (into [] (comp (filter latent?) (map :address)) (entries trace)))
+  [{order :trace/order entries :trace/entries}]
+  (into [] (filter #(latent? (get entries %))) order))
 
 (defn latent-index
   "{:addresses [address …] :position {address i}} of the latent sites of
@@ -668,6 +629,11 @@
   [trace]
   (or (::latent trace)
       (let [v (latent-addresses trace)] {:addresses v :position (zipmap v (range))})))
+
+(defn ^:no-doc ordered-latent-addresses [trace]
+  ;; A tracked edit can patch the index out of program order.
+  (or (when-not (::keyed-from trace) (get-in trace [::latent :addresses]))
+      (latent-addresses trace)))
 
 (defn- with-latent
   "`t` carrying its latent index, so the moves made from it do not rebuild
@@ -703,24 +669,67 @@
   [trace]
   (count (:addresses (latent-index trace))))
 
+(defn- proposal-summary [{order :trace/order entries :trace/entries summary ::proposal-summary}]
+  (when (and (identical? entries (:entries summary)) (identical? order (:order summary)))
+    summary))
+
+(defn- store-proposal-summary [trace latents choices joint]
+  (cond-> (assoc trace ::proposal-summary {:entries (:trace/entries trace) :order (:trace/order trace)
+                                           :choices choices :joint joint})
+    (nil? (::latent trace))
+    (assoc ::latent {:addresses latents :position (zipmap latents (range))})))
+
+(defn ^:no-doc with-proposal-summary
+  "Collect the score, choices and latent index an MH proposal needs in trace
+  order. Reuse the summary while it still describes the same trace entries."
+  [{order :trace/order entries :trace/entries :as trace}]
+  (if (proposal-summary trace)
+    trace
+    (if-let [{:keys [latents choices joint]} (region/pending-summary trace)]
+      (store-proposal-summary trace latents choices joint)
+      (loop [addresses (seq order), latents (transient []), choices (transient {}), joint 0.0]
+        (if addresses
+          (let [a (first addresses)
+                {:keys [site value note]} (get entries a)
+                sample? (and (= choose-site site) (not (:observed? note)))
+                score (:log-prob note)
+                joint (if (or (= choose-site site) (= factor-site site))
+                        (when (and (some? joint) (number? score)) (+ joint score))
+                        joint)]
+            (recur (next addresses)
+                   (if (and sample? (not (:constrained? note))) (conj! latents a) latents)
+                   (if sample? (assoc! choices a value) choices)
+                   joint))
+          (store-proposal-summary trace (persistent! latents) (persistent! choices) joint))))))
+
 (defn choices
   "{address value} of the sample sites of `trace`."
-  [trace]
-  (into {} (comp (filter #(and (= choose-site (:site %))
-                               (not (:observed? (:note %)))))
-                 (map (juxt :address :value)))
-        (entries trace)))
+  [{order :trace/order entries :trace/entries :as trace}]
+  (or (:choices (proposal-summary trace))
+      (into {} (keep (fn [address]
+                       (let [entry (get entries address)]
+                         (when (and (= choose-site (:site entry))
+                                    (not (:observed? (:note entry))))
+                           [address (:value entry)]))))
+            order)))
 
 (defn log-joint
   "log p(choices, observations) of `trace`: the sum of every entry's
   :log-prob."
-  [trace]
-  (transduce (map (comp :log-prob :note)) + 0.0 (entries trace)))
+  [{order :trace/order entries :trace/entries :as trace}]
+  (or (:joint (proposal-summary trace))
+      (reduce (fn [sum address]
+                (let [{:keys [site note]} (get entries address)]
+                  (if (or (= site choose-site) (= site factor-site))
+                    (+ sum (:log-prob note))
+                    sum)))
+              0.0 order)))
 
 (defn log-weight
   "The importance weight the world of `trace` accumulated."
   [trace]
-  (or (spindel/get-in-world (:trace/world trace) [:inference :log-weight]) 0.0))
+  (or (region/pending-weight trace)
+      (spindel/get-in-world (:trace/world trace) [:inference :log-weight]) 0.0))
 
 ;; =============================================================================
 ;; Metropolis-Hastings: replay plus accept
@@ -748,6 +757,23 @@
                 (when-let [was (get old-by-address (:address entry))]
                   (finite? (dist/logpdf (:dist (:note was)) (:value entry))))))
          new-entries)))
+
+(defn- add-proposal
+  "Accumulate a proposal in trace order. In both directions the NEW
+  decision determines whether the site was kept or moved symmetrically."
+  [total entry opposite forward?]
+  (let [{:keys [note value]} entry
+        decision (if forward? note (:note opposite))]
+    (if (or (not (latent? entry)) (identical? note (:note opposite))
+            (:kept? decision) (:symmetric? decision))
+      total
+      (+ total (cond
+                 forward? (:log-proposal note)
+                 (some? (:reverse-log-proposal decision)) (:reverse-log-proposal decision)
+                 ;; A reverse move proposes its target from the prior by
+                 ;; default. Other deleted sites use their replay proposal.
+                 (:moved? decision) (redraw-log-density (dissoc note :proposal) value)
+                 :else (redraw-log-density note value))))))
 
 (defn mh-log-ratio
   "Log acceptance ratio of moving from `old` to `new`, where `new` is `old`
@@ -805,39 +831,37 @@
          log-joint (fn [es] (transduce (map (or score (comp :log-prob :note))) + 0.0 es))
          old-by-address (into {} (map (juxt :address identity)) old-entries)
          new-by-address (into {} (map (juxt :address identity)) new-entries)
-         same? (fn [a b] (and a b (identical? (:note a) (:note b))))
-         forward (transduce
-                  (comp (filter latent?)
-                        (remove #(same? % (get old-by-address (:address %))))
-                        (remove (comp :kept? :note))
-                        (remove (comp :symmetric? :note))
-                        (map (comp :log-proposal :note)))
-                  + 0.0 new-entries)
-         backward (transduce
-                   (comp (filter latent?)
-                         (remove #(same? % (get new-by-address (:address %))))
-                         (remove #(:kept? (:note (get new-by-address (:address %)))))
-                         (remove #(:symmetric? (:note (get new-by-address (:address %)))))
-                         ;; the reverse move draws its own target as the
-                         ;; move's proposal would (its `:reverse-log-proposal`,
-                         ;; else the prior), and any other site it reaches
-                         ;; afresh as a replay does: from the site's
-                         ;; `:proposal`, if it has one
-                         (map (fn [{:keys [address note value]}]
-                                (let [new-note (:note (get new-by-address address))]
-                                  (cond
-                                    ;; the proposal's own density of
-                                    ;; proposing the old value back
-                                    (some? (:reverse-log-proposal new-note)) (:reverse-log-proposal new-note)
-                                    (:moved? new-note) (redraw-log-density (dissoc note :proposal) value)
-                                    :else (redraw-log-density note value))))))
-                   + 0.0 old-entries)
-         irreversible? (irreversible-redraw? old-by-address new-entries)]
-     (if irreversible?
+         forward (reduce #(add-proposal %1 %2 (get old-by-address (:address %2)) true) 0.0 new-entries)
+         backward (reduce #(add-proposal %1 %2 (get new-by-address (:address %2)) false) 0.0 old-entries)]
+     (if (irreversible-redraw? old-by-address new-entries)
        ##-Inf
        (+ (- (log-joint new-entries) (log-joint old-entries))
           (- backward forward)
           (- (log-selection new) (log-selection old)))))))
+
+(defn- suffix-totals [t other start score forward?]
+  ;; Detached evaluation emits only plain choices and rejects duplicate
+  ;; addresses, so a suffix lookup cannot hit the shared prefix.
+  (let [order (:trace/order t)
+        entries (:trace/entries t)
+        opposite (:trace/entries other)]
+    (loop [i (long start) joint 0.0 proposal 0.0]
+      (if (= i (count order))
+        [joint proposal]
+        (let [id (nth order i)
+              entry (get entries id)]
+          ;; Leave support changes to the generic irreversibility check.
+          (when (and (= choose-site (:site entry)) (not (:redrawn? (:note entry))))
+            (recur (inc i) (+ joint (double (score entry)))
+                   (double (add-proposal proposal entry (get opposite id) forward?)))))))))
+
+(defn- detached-ratio [old new log-selection]
+  (when-let [start (region/suffix-start old new (::restart new))]
+    (let [score (tempered-score 1.0)]
+      (when-let [[before backward] (suffix-totals old new start score false)]
+        (when-let [[after forward] (suffix-totals new old start score true)]
+          (+ (- after before) (- backward forward)
+             (- (log-selection new) (log-selection old))))))))
 
 (defn changed-addresses
   "Addresses rewritten, added or removed. When the new trace lacks
@@ -864,9 +888,10 @@
 
 (defn- replay-origin [t targets]
   (let [first-target (if (= 1 (count targets)) (first targets) (trace/earliest t targets))
+        restart (region/restart t first-target)
         pending? (fn [address] (when-let [anchor (get-in t [:trace/entries address :savepoint])]
                                  (sp/anchor? anchor)))]
-    (if (pending? first-target) first-target
+    (if (pending? restart) restart
         (last (filter pending? (take-while #(not= first-target %) (:trace/order t)))))))
 
 (defn copy-complete
@@ -884,22 +909,68 @@
          w (sp/fork-world! s (:trace/world t))]
      (assoc t :trace/world w ::latent (latent-index t)))))
 
+(defn- inline-observation
+  "An ordinary Normal score can run in the replay's current world turn.
+  Other observations still reach the regular policy through a savepoint."
+  [temperature state site {:keys [dist observed? value options]} _address]
+  (when (and (= choose-site site) observed? (empty? options) (choice/standard-scoring?)
+             (empty? (get-in state [:inference :interventions]))
+             (instance? #?(:clj org.replikativ.foerster.dist.Normal :cljs dist/Normal) dist)
+             #?(:clj (and (double? value) (double? (:mu dist)) (double? (:sigma dist)))
+                :cljs (and (number? value) (number? (:mu dist)) (number? (:sigma dist)))))
+    (let [decision (choice/observed dist value temperature)
+          score (get-in decision [:note :log-prob])
+          inference (:inference state)
+          barrier (inc (or (:barriers inference) 0))
+          updated (-> inference
+                      (assoc :barriers barrier)
+                      (update :log-weight (fnil + 0.0) score))]
+      (-> decision
+          (assoc-in [:note :barrier] barrier)
+          (assoc :updates {:inference updated})))))
+
+(defn- inline-observation-policy [move {:keys [until] :as opts}]
+  (let [{:keys [interventions noise simulate-observed? temperature]} (policy-options move)]
+    (when (and (original-policy? move)
+               (nil? until)
+               (or (identical? (:anchor? opts) anchor?)
+                   (identical? (:anchor? opts) canonical-anchor?))
+               (empty? interventions) (nil? noise) (not simulate-observed?)
+               (or (nil? temperature) #?(:clj (double? temperature) :cljs (number? temperature))))
+      (partial inline-observation temperature))))
+
 (defn- replay-move
   "Rewrite `targets` by replaying from the latest anchor at or before the
   earliest of them. ::restart is the replayed address."
   [t targets move opts]
   (pcps/async
    (let [from (replay-origin t targets)
-         canonical (canonical? t)]
+         anchor (or (:anchor? opts) (if (canonical? t) canonical-anchor? anchor?))
+         run-opts (assoc (replay-opts opts) :anchor? anchor)
+         inline (when (and (::inline-observations? opts) (not (::replay? opts)))
+                  (inline-observation-policy move run-opts))
+         ;; The world policy retains the authoritative proposal, including
+         ;; its delayed trace. A certified scalar walk never reads that trace.
+         local-options (if-let [walk (::walk opts)]
+                         {:keep? true ::choice/walk [(first targets) walk]}
+                         (policy-options move))
+         region? (and (::regions? opts) (region/authorized? t) (nil? (:until opts))
+                      (identical? anchor? anchor)
+                      (not (::replay? opts))
+                      (original-policy? move)
+                      (region/policy-supported? local-options))
+         local (when region? (region/candidate t from local-options (:seed opts)))
+         finish (if (::proposal-summary? opts) with-proposal-summary with-latent)]
      (when-not from
        (throw (ex-info "No replay anchor precedes the requested sites"
                        {:type ::no-replay-origin :targets (vec targets)})))
-     (assoc (with-latent
-              (pcps/await (stopping-replay
-                           (trace/replay t from (controlling move t)
-                                         (assoc (replay-opts opts)
-                                                :anchor? (or (:anchor? opts)
-                                                             (if canonical canonical-anchor? anchor?)))))))
+     (assoc (finish
+             (if local
+               (dissoc local ::proposal-summary ::latent)
+               (cond-> (pcps/await (stopping-replay
+                                    (trace/replay t from (controlling move t region? local-options)
+                                                  (cond-> run-opts inline (assoc :inline inline)))))
+                 region? region/attach)))
             ::restart from))))
 
 ;; -----------------------------------------------------------------------------
@@ -927,11 +998,13 @@
   sites `t` holds constrained at the same value, and its interventions name
   targets and cannot read the trace prefix."
   [move t targets]
-  (when-let [opts (policy-options move)]
+  (when-let [opts (when (original-policy? move) (policy-options move))]
     (and (:keep? opts)
          (every? cheap-move-options (keys opts))
-         (or (nil? (:draw opts))
-             (when-let [drawn (::targets (meta (:draw opts)))] (every? targets drawn)))
+         (let [draw (:draw opts)]
+           (or (nil? draw)
+               (and (original-function? draw ::draw-owner)
+                    (every? targets (::targets (meta draw))))))
          (let [beta (:temperature opts)] (or (nil? beta) (== 1.0 beta)))
          (every? (fn [[a v]]
                    (or (contains? targets a)
@@ -1067,7 +1140,8 @@
   of the trace's world (`keyed-update`): the result carries ::changed, the
   addresses recorded again or retracted. Every other rewrite replays from
   the latest anchor at or before the earliest target; ::restart is the
-  replayed address. `::replay? true` in `opts` forces the replay."
+  replayed address. `::replay? true` forces ordinary world replay, including
+  publication of prepared observations, for comparison with optimized moves."
   [t targets move opts]
   (pcps/async
    (when-let [missing (seq (remove #(contains? (:trace/entries t) %) targets))]
@@ -1089,12 +1163,14 @@
   When one is a cheap move of the other, every anchor of the loser is the
   keeper's, so only its world goes."
   [loser keeper]
-  (if (or (cheap-of? loser keeper) (cheap-of? keeper loser))
+  (cond
+    (region/same-basis? loser keeper) nil
+    (or (cheap-of? loser keeper) (cheap-of? keeper loser))
     (let [s (:trace/session loser) w (:trace/world loser)]
       (when (and s w (not (identical? w (:trace/world keeper))))
         (sp/release-world! s w))
       nil)
-    (trace/release! loser keeper)))
+    :else (trace/release! loser keeper)))
 
 (defn mh-step
   "One MH move: anchored replay from the earliest target. :select / :propose / :constraints / :temperature
@@ -1109,25 +1185,35 @@
             (random/in-world-stream (:trace/world t) [::select iteration] #(select t iteration)))]
       (if-not (seq targets)
         {:trace t :accepted? false :log-ratio 0.0}
-        (let [draw (as-draw propose)
+        (let [seed (when-let [seed (sp/seed (:trace/world t))] (sp/derive-seed seed ::move iteration))
+              local? (and (region/authorized? t) (proposal/scalar-walk? propose)
+                          (not (or until keep-old? shared-anchors? temperature constraints policy-options
+                                   (::replay? opts) (:anchor? opts)))
+                          (identical? select uniform-site))
               move (policy (cond-> (assoc policy-options :keep? true
                                           :constraints (merge (:constraints policy-options) constraints)
-                                          :draw (targeted targets draw))
+                                          :draw (targeted targets propose))
                              (some? temperature) (assoc :temperature temperature)))
               proposed (pcps/await
                         (reexecute t targets move
-                                   (cond-> (select-keys opts [:until :anchor? ::replay? ::rebuild-every])
-                                     (sp/seed (:trace/world t))
-                                     (assoc :seed (sp/derive-seed (sp/seed (:trace/world t)) ::move iteration)))))]
+                                   (cond-> (assoc (select-keys opts [:until :anchor? ::replay? ::rebuild-every])
+                                                  ::inline-observations? true)
+                                     local? (assoc ::walk propose ::regions? true ::proposal-summary? true)
+                                     seed (assoc :seed seed))))]
           (try
             (let [ratio (if (or (:trace/error proposed) (and until (not (:trace/pending proposed))))
                           ##-Inf
-                          (mh-log-ratio t proposed log-selection (::restart proposed)
-                                        (tempered-score (target-temperature opts))
-                                        (::changed proposed)))
+                          (or (when local? (region/walk-ratio t proposed (first targets)))
+                              (when (and local? (nil? (::changed proposed)))
+                                (detached-ratio t proposed log-selection))
+                              (mh-log-ratio t proposed log-selection (::restart proposed)
+                                            (tempered-score (target-temperature opts))
+                                            (::changed proposed))))
                   accept? (and (not (#?(:clj Double/isNaN :cljs js/isNaN) ratio))
                                (or (>= ratio 0.0)
-                                   (random/in-world-stream (:trace/world proposed) ::accept #(random/accept-log? ratio))))]
+                                   (random/with-stream* (or (region/pending-seed proposed) (sp/seed (:trace/world proposed)))
+                                     ::accept #(random/accept-log? ratio))))
+                  proposed (if (and local? accept?) (region/accept! proposed) proposed)]
               (cond
                 (not accept?) (release-against! proposed t)
                 keep-old? nil
@@ -1266,22 +1352,20 @@
   ([trace n] (mh-chain trace n nil))
   ([trace n {:keys [on-step first-iteration iteration-stride] move :step
              :or {move mh-step iteration-stride 1} :as opts}]
-   (fn [resolve reject]
-     (let [span (* n iteration-stride)
-           first-iteration (or first-iteration
-                               (- (get-in (spindel/update-in-world! (:trace/world trace) [:inference ::chain-moves] #(+ (or % 0) span)) [:inference ::chain-moves])
-                                  span))]
-       (letfn [(step [current i moves accepted]
-                 (if (= i n)
-                   (resolve {:trace current :moves moves :accepted accepted})
-                   ((move current (assoc opts :iteration (+ first-iteration (* i iteration-stride))))
-                    (fn [{:keys [accepted?] next-trace :trace :as result}]
-                      (when on-step (on-step result))
-                      (step next-trace (inc i)
-                            (+ moves (:moves result 1))
-                            (+ accepted (:accepted-moves result (if accepted? 1 0)))))
-                    reject)))]
-         (step trace 0 0 0))))))
+   (pcps/async
+    (let [span (* n iteration-stride)
+          first-iteration (or first-iteration
+                              (- (get-in (spindel/update-in-world! (:trace/world trace) [:inference ::chain-moves] #(+ (or % 0) span)) [:inference ::chain-moves])
+                                 span))]
+      (loop [current trace, i 0, moves 0, accepted 0]
+        (if (= i n)
+          {:trace current :moves moves :accepted accepted}
+          (let [{:keys [accepted?] next-trace :trace :as result}
+                (pcps/await (move current (assoc opts :iteration (+ first-iteration (* i iteration-stride)))))]
+            (when on-step (on-step result))
+            (recur next-trace (inc i)
+                   (+ moves (:moves result 1))
+                   (+ accepted (:accepted-moves result (if accepted? 1 0)))))))))))
 
 (defn- legacy-entry
   "A trace entry in the legacy shape, or nil for a site that has none (a

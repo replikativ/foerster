@@ -757,3 +757,192 @@ fixed-address finite-support Gibbs with other Markov descriptors. It requires
 fixed site structure and unchanged auxiliary choices. See the
 [incremental inference guide](incremental-inference.org) for prefix fallback,
 unsupported dynamic structures, resource ownership and complexity limits.
+
+### Observation scores from compiled random walks
+
+For an eligible JVM application, automatic RMH runs a scalar joint density.
+It stores latent draws and one observation scorer bound to the immutable
+model data. Calling `diagnostics/loo`, `diagnostics/waic` or
+`diagnostics.arviz/inference-data` evaluates that scorer on the retained
+draws. No extra inference run or model task is needed.
+
+```clojure
+(infer/infer (analysis/application model data)
+             {:method :rmh :iterations 10000 :burn 1000 :chains 4})
+```
+
+The scorer is compiled alongside the density. Each diagnostic request
+computes its own score matrix, with private scratch space. The measure does
+not cache that matrix. Keep model bindings stable through scoring. This
+capability lives in JVM metadata on the original particle population.
+Serialization, stripping metadata or replacing the particle vector can
+discard it. Request eager scores if you need portable traces. Use
+`:pointwise? false` to omit the scorer on the automatic numeric path.
+
+Use this form to retain scores eagerly when explicitly compiling a thunk.
+
+```clojure
+(infer/infer (fn [] (model data))
+             {:method :rmh :compiled? true :pointwise? true
+              :iterations 10000 :burn 1000 :chains 4})
+```
+
+Pass the resulting measure to `diagnostics/waic` or `diagnostics/loo`.
+Give each observation a distinct address, for example `:id [:y i]` inside
+a loop. Factors affect acceptance and stay outside the observation rows.
+Eager storage grows with retained draws times observations. Explicit
+compilation defaults to latent-only traces. When using `compiled/rmh` directly,
+pass a `compiled/compile-pointwise` plan to request the same output.
+
+### Compiled tempered SMC on the JVM
+
+Use this path for a trusted `analysis/model` with explicit inputs, fixed
+sites, distinct addresses and scalar priors on the real line. The model
+must remain valid under arbitrary real-valued proposals. For example,
+express a positive rate as the exponential of an unconstrained latent.
+Use trace-based tempering for branching models, bounded or unknown latent
+support, world state, or a composable Markov `:kernel`.
+
+```clojure
+(infer/infer (fn [] (model data))
+             {:method :tempered :compiled? true :particles 2000
+              :proposal :independent :ess-target 0.5 :seed [17 19]})
+```
+
+Both paths use the same conditional ESS schedule, weight accounting,
+systematic resampling and waste-free retention. Compiled particles store
+coordinates and site scores. The final measure retains observation scores,
+temperatures, move counts and an evidence estimate with the same
+`:unverified` status as ordinary adaptive tempering.
+
+* `:independent` fits a Gaussian to the selected particles, adding 1e-6
+  to the covariance diagonal. It uses the reverse and forward proposal
+  densities in the acceptance ratio. The fit is fixed for that stage.
+* `:random-walk` proposes a joint Gaussian displacement using marginal
+  standard deviations times `:scale` (default 2.38) divided by the square
+  root of the dimension. Only this proposal takes `:scale`.
+
+A numeric move updates all coordinates. Set `:moves` to a fixed count
+between retained states, including zero for pure resampling. By default
+the backend repeats moves while absolute correlation with the starting
+population decreases by more than 0.01 in over 90% of coordinates. It
+fails after 100 sweeps without convergence. With `:waste-free P`, P must
+divide the particle count and leave at least two parents when moving.
+Each population runs on one executor worker. Supply an explicit seed to
+repeat a run. Use `compiled-tempering/tempered` with a reused
+`compiled/compile-pointwise` plan to amortize compilation.
+
+### Inspectable JVM model applications
+
+`(analysis/application model data)` is a zero-argument task factory. It
+evaluates the arguments once and builds a fresh task per invocation.
+Pass it anywhere inference expects `(fn [] (model data))`. Calling
+`(model data)` directly still constructs a Spindel task.
+
+```clojure
+(def fit (analysis/application regression xs ys))
+(infer/infer fit {:method :rmh :iterations 10000})
+```
+
+`analysis/application-parts` returns the original model and its argument
+vector without running a task. Existing thunks remain supported. Explicit
+compilation of a legacy thunk still invokes it once under a probe.
+
+### Automatic random-walk MH planning
+
+On the JVM, RMH defaults to `:execution :auto`. Use
+`(infer/explain-inference fit {:method :rmh})` to see the selected backend
+and any reasons for trace execution. This inspects eligibility only. It
+does not estimate compilation cost or execute a task. Existing opaque
+factories always use traces in automatic mode.
+
+Automatic compilation is for closed, fixed-arity models over explicit,
+immutable scalar or vector data. Use distinct explicit site IDs and ordinary
+total numerical expressions, with stable namespace bindings. The analyzer
+specializes loops and branches with known control. Unknown calls, unsupported
+syntax, extra site options, world forks and unresolved structure stay on the
+trace path. Selection applies to the whole model. Errors during execution
+propagate without retrying the program.
+
+Use `:execution :trace` for full world traces or `:execution :compiled`
+to request the existing trusted compiler explicitly (legacy `:compiled?`).
+A forced backend in an explanation is a request, validated when run.
+Seeds reproduce draws within a backend. The two backends use different
+random streams and retain different trace details. Numeric tempering requires a
+population proposal or explicit compilation.
+
+### Model capabilities and mixed execution
+
+The JVM planner checks what an algorithm needs before emitting code.
+`infer/explain-inference` accepts `:method :rmh` or `:method :tempered`.
+An inspected numeric candidate reports `:provides`, `:requires`, the
+dimension and observation count. Missing capabilities appear in
+`:reasons`. The internal plan binds the graph to the application so it
+cannot accidentally specialize one dataset and run another.
+
+| Request | Required numeric capabilities | If unavailable |
+|---|---|---|
+| Automatic RMH | prior draw, result, joint density, deferred diagnostics | Trace RMH |
+| RMH with eager scores | prior draw, result, site scores | Trace RMH |
+| Tempering with a population proposal | prior draw, result, prior and likelihood scores, real-line coordinates | Refuse the requested proposal |
+| Default tempering or a trace kernel | Uses the trace driver | Keep the kernel and world policy |
+
+For example, `(infer/infer fit {:method :tempered :particles 2000 :proposal :independent})`
+selects the population backend for an eligible application. Omit the proposal
+to keep the existing trace sweep. Forcing compilation still uses the trusted
+compiler contract. Selection and code emission happen outside particle and
+proposal loops. There is no process-wide model cache.
+
+#### A conditional inside a simulator
+
+Here `a`, `planning`, `block` and `d` refer to Foerster's `analysis`,
+`inference.planning`, `block` and `dist` namespaces. Define the inner
+model at namespace scope. The first argument stays symbolic. The remaining
+arguments fix the observed data and site layout at compilation.
+
+```clojure
+(def residual
+  (a/model [forecast ys]
+    (let [bias (sample (d/normal 0.0 1.0) :id :bias)]
+      (loop [i 0]
+        (when (< i (count ys))
+          (observe (d/normal (+ (nth forecast i) bias) 1.0)
+                   (nth ys i) :id [:y i])
+          (recur (inc i))))
+      bias)))
+
+(defn simulator-model [ys simulate]
+  (let [b (planning/conditional-block :residual residual ys)]
+    (fn []
+      (task
+        (let [branch (sample (d/flip 0.5) :id :branch)
+              forecast (simulate branch)
+              [bias] (sample (block/block-dist b forecast) :id :residual)]
+          [branch bias])))))
+```
+
+Use ordinary RMH on the returned factory. The outer program keeps Spindel
+savepoints. The block uses the current forecast for local proposals and
+the trace driver writes accepted coordinates back. Changing the branch
+recomputes the forecast with the same compiled block. Observation keys for
+diagnostics are nested under the block site, e.g. `[:residual [:y 0]]`.
+
+This boundary is explicit. Grouping sites changes the transition schedule.
+Use immutable numerical inputs of the expected shape. The first parameter
+can affect distribution arguments, but it cannot determine the presence,
+address or observed value of a site. Use real-line scalar latents with a
+well-defined density for every proposal. The block returns its latent
+vector in site order. Include **every** factor affected by those coordinates
+in the conditional, exactly once. Write-back checks for outside score
+changes, but does not prove this property. Use ordinary traces if it is
+uncertain. No gradients are synthesized. A gradient-based move requires
+a block providing `:value+grad`.
+
+The runtime GFI owns simulation, assessment, replay and the lifetime of
+trace sessions. The planner does not acquire those resources during
+inspection. Numeric blocks expose functions for a local target. The
+population path continues to own tempering schedules, selection and
+evidence accounting. The graph-based local enumeration plan in
+`analysis.derive` controls a separate SMC proposal. These contracts let
+different implementations share scores without treating trace operations
+or proposal algorithms as interchangeable.

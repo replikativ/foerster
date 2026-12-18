@@ -103,6 +103,20 @@
   [step-size]
   (->RandomWalk step-size))
 
+(defn ^:no-doc scalar-walk? [p]
+  (and (instance? RandomWalk p) (number? (:step-size p))))
+
+(defn ^:no-doc decision
+  "Convert a proposal to a trace decision, including the reverse density."
+  [p site]
+  (when-let [{:keys [value symmetric?] forward :log-q} (propose p site)]
+    (if symmetric?
+      {:value value :symmetric? true}
+      (let [reverse (when (and (contains? site :old) (not (prior? p)))
+                      (log-q p (assoc site :old value) (:old site)))]
+        (cond-> {:value value :log-proposal forward}
+          (some? reverse) (assoc :reverse-log-proposal reverse))))))
+
 (defrecord Only [selected? p]
   PProposal
   (propose [_ site] (when (selected? (:address site)) (propose p site)))

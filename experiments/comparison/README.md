@@ -1,5 +1,7 @@
 # foerster against PyMC, Gen.jl and raster
 
+See the [multi-model benchmark suite](ladder/README.md) for shared Foerster, Gen and PyMC workloads at three sizes, posterior reference checks and reproducible commands.
+
 Matched models, the same data (`data/`, made by `make_data.py`), and exact
 answers to check against. Machine: 8 cores, 31 GB, JVM 25 (GraalVM), Julia
 1.11.6, PyMC 5.28.4. Run order and commands are at the top of each script.
@@ -63,3 +65,214 @@ W4 tempered SMC golf — time, log evidence (exact −191.932):
 - foerster's NUTS with a hand gradient is 1.5× faster than PyMC warm and 8×
   cold. With the gradient from raster's autodiff it is on par warm (4.4 s vs
   4.1 s, with higher ESS/s) and 3× faster cold.
+
+## Recursive changepoints
+
+[Foerster](clj/changepoint.clj) and [Gen](gen/changepoint.jl) use the same
+[observations and priors](data/changepoint.json). This is a bounded adaptation
+of the [Gen recursive changepoint example](https://www.gen.dev/docs/stable/tutorials/modeling_in_gen/).
+An interval either splits at its midpoint or draws an independent Gaussian
+leaf mean. A split adds random choices and a merge removes them. The report
+standard deviation is fixed. This makes Gaussian integration of every leaf
+possible. A convolution over child changepoint counts gives the exact
+posterior, with a separate tree enumeration check at eight observations.
+
+Both arms run four serial chains of lightweight single-site MH, drawing the
+selected site's value from its conditional prior. The proposal density corrects
+for choices born or removed on the new execution path and for uniform
+selection among a changing number of latent sites. Gen uses its dynamic DSL
+with flat, unique addresses through recursive splices. Foerster uses addressed
+tasks and savepoint replay. Both time their inference driver and draw
+collection after warm-up. The diagnostics are applied to both raw draw arrays
+by the same Clojure code. Bulk and tail ESS and rank-normalized split R-hat
+refer to the **changepoint count**.
+
+From the Foerster root with Java 25 and Julia 1.11.6:
+
+```sh
+mkdir -p target/changepoint
+julia --project=experiments/comparison/gen -e 'using Pkg; Pkg.instantiate()'
+clojure -J-Xmx2g -J-XX:ActiveProcessorCount=1 -M:changepoint-bench \\
+  -i experiments/comparison/clj/changepoint.clj -m comparison.changepoint \\
+  target/changepoint/foerster.json
+JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 julia --project=experiments/comparison/gen \\
+  experiments/comparison/gen/changepoint.jl target/changepoint/gen.json
+clojure -M:changepoint-bench -i experiments/comparison/clj/changepoint.clj \\
+  -e '(comparison.changepoint/compare! "target/changepoint/foerster.json" "target/changepoint/gen.json" "target/changepoint/summary.json")'
+```
+
+Each runner accepts an optional comma-separated size list, then retained
+draws and burn-in moves per chain, then the kernel. The defaults are
+`8,32,128 1500 500 prior`. Pass `split-merge` to both runners for the
+data-guided kernel.
+
+The data-guided kernel spends half its iterations attempting a topology
+change and half refreshing one leaf mean. It selects uniformly among leaf
+nodes that can split and split nodes whose two children are leaves. A split
+installs the two child means and any applicable child flags, initially set
+to false. A merge restores a single parent mean. Each new mean is drawn
+from the conditional Normal for the observations in its interval. The
+reverse proposal scores the discarded means under the corresponding
+conditionals. The acceptance ratio includes the change in eligible move
+counts and the full trace joint. Exchanging the old means with the
+auxiliary draws has unit absolute Jacobian.
+
+Foerster uses its public involutive MCMC kernel. Gen applies the same
+proposal through `update`, with all newly reached choices specified. In
+warmup both drivers check the reversal, and Gen also checks its update
+weight against the change in log joint.
+
+The [pilot results](results/changepoint/README.md) include the fixed-budget
+sweep and a longer run at eight observations.
+
+### Certified replay
+
+Foerster registers choice preparation with Spindel when the JVM loads the
+effects. Ordinary task bodies with literal option keys get precomputed
+argument offsets. The handler still receives all arguments in source order.
+On eligible MH replay, an ordinary double-valued Normal
+observation with only an optional ID can be scored and recorded in the
+current world turn. Spindel must admit the turn and the active policy must
+allow it. A wrapped policy, frontier, custom anchor, intervention, unsupported law or
+replaced scorer keeps ordinary publication. The next observation is assessed
+independently, even after an await. Unhandled and tracked sites retain their
+own semantics. This requires no installation or model annotation.
+
+Detached replay remains a separate JVM experiment available with
+`:effect-compiler`. Call `org.replikativ.foerster.terminal-compiler/install!`
+before compiling an `analysis/model`. Involutive and random-walk MH can
+use detached replay. The compiler checks the terminal region and its
+runtime inputs. Mixed
+models can keep an async prefix in the world and replay an eligible suffix
+locally. Unsupported calls and data use ordinary world replay.
+The detached region also requires an isolated task turn. With
+`:world-policy :fork`, another live run in the caller's world can cause the
+compiler to use ordinary replay.
+
+For ordinary `:rmh`, no per-inference flag is required. The driver still
+selects sites and decides acceptance. A symmetric walk with unchanged
+structure can score the suffix from the proposed site. A discrete proposal,
+redraw or changed structure uses the general MH ratio. Cycles and mixtures
+of built-in random walks also qualify. A custom kernel or another sibling
+that may require individual savepoints keeps the whole composition on the
+ordinary path.
+
+The golf comparison alternates six pairs of runs, checking every seeded
+draw and complete trace. The separate four-chain run includes the explicit
+`:compiled? true` driver, which returns latent-only traces and uses different
+random streams. Compare its posterior estimates and throughput. The static
+compiler also offers `inference.compiled/compile-density` for applications
+that only need a log joint and its coordinate order.
+
+```sh
+clojure -J-XX:ActiveProcessorCount=1 -J-Xmx3g -M:effect-compiler \
+  -i experiments/comparison/clj/walk_regions.clj -e '(comparison.walk-regions/-main "1000")'
+clojure -J-XX:ActiveProcessorCount=1 -J-Xmx5g -M:effect-compiler \
+  -i experiments/comparison/clj/walk_regions.clj -e '(comparison.walk-regions/full-golf)'
+```
+
+The recursive study compares ordinary, world-backed, detached, and selective
+replay, including a model with helpers in another namespace. It verifies
+identical seeded changepoint chains across the compiled arms. The mixed study
+also checks world effects and draws when async work occurs before or inside
+the candidate region.
+
+```sh
+mkdir -p target
+clojure -M:effect-compiler:changepoint-bench \
+  -i experiments/comparison/clj/changepoint_regions.clj \
+  -e '(comparison.changepoint-regions/-main "target/certified-changepoint.edn" "smoke")'
+clojure -M:effect-compiler -i experiments/comparison/clj/mixed_regions.clj \
+  -e '(comparison.mixed-regions/-main "target/certified-mixed.edn")'
+```
+
+## Foerster inference regression panel
+
+Run from the repository root with a Clojure CLI and a JVM.
+
+```sh
+clojure -J-Xmx3g -J-XX:ActiveProcessorCount=4 -Sdeps '{:paths ["src" "test"]}' \
+  -M -i experiments/comparison/clj/generalization.clj \
+  -e '(try (comparison.generalization/-main "target/generalization.edn") (finally (shutdown-agents)))'
+```
+
+This is a within-Foerster check. It uses different workloads from W1–W4.
+
+| Model | Monitored output | Posterior mean and log evidence reference |
+|---|---|---|
+| Balanced Gaussian regression | slope | Gaussian conjugacy |
+| Two-group logistic regression | slope | quadrature in two independent logits |
+| Poisson counts | log rate | one-dimensional quadrature |
+| Hierarchical Gaussian | population mean | marginalize children, then quadrature |
+| Gaussian state space | final state | Kalman filter |
+| Branching simulator with an optional latent | branch probability | analytic mixture |
+
+Quadrature uses a 0.005 grid on [−12, 12]. References reuse Foerster log
+densities, so they check inference and leave distribution validation to unit
+tests. Each trial must have finite statistics and absolute errors below 0.35
+for the mean and 0.75 for SMC log evidence. These loose checks catch large
+regressions. They do not establish calibration.
+
+* For the first five models, run four compiled random-walk MH chains with
+  5,000 steps each, dropping the first 1,000. Check equality of all retained
+  results and latent coordinates across both precompiled modes and two public
+  RMH calls. The public calls include planning and compilation in each timed
+  trial. `:auto-rmh` supports deferred diagnostics. `:explicit-rmh` forces
+  scalar compilation without a diagnostic scorer. The panel checks automatic
+  eligibility for all five models and trace selection for branching.
+  The fixed step size of 0.5 deliberately exposes mixing problems. Read
+  bulk ESS/s alongside R-hat. The raw rows flag R-hat above 1.01 or bulk
+  ESS below 400 for the monitored scalar only.
+* Run compiled tempered SMC with 2,000 particles and each Gaussian proposal.
+  Move counts are adaptive. Distinct output counts describe duplication.
+  Resampled particles can share ancestors, so we omit SMC ESS/s.
+* Check that the compiler refuses value-dependent structure, then explicitly
+  run the branching model through ordinary trace tempering with 256 particles.
+  This checks the general path separately from compiled throughput.
+
+The EDN file contains one map per trial. Methods rotate within a model and
+use matching seeds per repetition. The printed summary drops repetition 0,
+reports medians across the three remaining seeds for time, allocated bytes,
+ESS/s, moves and distinct values, and gives worst absolute errors and maximum
+R-hat. It rejects incomplete runs. The timer includes the inference harness
+and sample construction and excludes diagnostics and equality checks. Static
+runs use a synchronous executor. Allocation covers all JVM threads when
+available and measures cumulative allocation, not retained memory.
+Each low-level plan is compiled once per model. Its timing is repeated on every row
+that uses it. Both SMC proposals reuse the pointwise RMH plan. Compilation
+excludes JVM startup and can include first-use costs.
+
+## Planning and conditional execution
+
+Run from the repository root. For the paired source comparison set
+`BASE` to the commit before shared capability planning (the tree of #146).
+The same benchmark script runs on both classpaths.
+
+```sh
+mkdir -p target/planning/base
+git archive "$BASE" src | tar -x -C target/planning/base
+for mode in base auto auto base; do
+  root=src
+  if [ "$mode" = base ]; then root=target/planning/base/src; fi
+  clojure -J-XX:ActiveProcessorCount=3 -J-Xmx2g \
+    -Sdeps "{:paths [\"$root\" \"test\"]}" -M -i experiments/comparison/clj/planning.clj \
+    -e "(try (comparison.planning/-main \"$mode\") (finally (shutdown-agents)))"
+done
+clojure -J-XX:ActiveProcessorCount=3 -J-Xmx2g -Sdeps '{:paths ["src" "test"]}' \
+  -M -i experiments/comparison/clj/conditional.clj \
+  -e '(try (comparison.conditional/-main) (finally (shutdown-agents)))'
+```
+
+The first script reports public inference latency in milliseconds including
+planning and compilation. Both versions run automatic RMH. For tempered
+SMC the baseline forces the independent Gaussian backend and the new code
+selects it from the proposal. Compare fingerprints by method and seed, then
+drop seeds 0–2 per process and compare medians. Fingerprints are a quick
+check. Unit tests compare complete measures for the two proposal families.
+
+The second script times generation of a conditional block separately,
+then alternates compiled and handwritten implementations within the same
+JVM. Each trial runs 250 outer iterations with a binary branch, a forecast,
+and one local bias coordinate. It checks every returned draw, visits to
+both branches and simulator calls. Drop the first pair for timing. This is
+a check of integration cost and replay boundaries, not a convergence study.
