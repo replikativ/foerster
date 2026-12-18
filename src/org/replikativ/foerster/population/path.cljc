@@ -3,7 +3,6 @@
   Value phases may complete synchronously and contain fused numeric loops;
   trace phases may suspend. Both use the same weighting/selection/retention."
   (:require [is.simm.partial-cps.async :as pcps]
-            [is.simm.partial-cps.runtime :as cps-runtime]
             [org.replikativ.foerster.weights :as weights]
             [org.replikativ.foerster.random :as random])
   #?(:cljs (:require-macros [is.simm.partial-cps.async :as pcps])))
@@ -98,8 +97,10 @@
   [operation]
   (let [pending #?(:clj (Object.) :cljs (js-obj))
         outcome (volatile! pending)]
-    (loop [result (operation #(vreset! outcome [:ok %]) #(vreset! outcome [:error %]))]
-      (when (cps-runtime/thunk? result) (recur (cps-runtime/force-thunk result))))
+    ;; Own the drain here: a synchronous backend must finish before we
+    ;; inspect outcome, including bounces dropped by branch callbacks.
+    (pcps/with-trampoline
+      (operation #(vreset! outcome [:ok %]) #(vreset! outcome [:error %])))
     (when (identical? pending @outcome)
       (throw (ex-info "A synchronous population backend suspended" {:type ::asynchronous-backend})))
     (let [[status result] @outcome]

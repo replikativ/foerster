@@ -81,12 +81,11 @@
         done! (fn []
                 (let [[before _] (swap-vals! l assoc :drained? true :error @error :waiters [])]
                   (doseq [[resolve reject] (:waiters before)]
-                    ;; A W2 listener discards callback return values. Drive every
-                    ;; continuation even when an inline executor nests trampolines.
-                    (binding [pcps/*in-trampoline* false]
-                      (if-let [e @error]
-                        (pcps/invoke-continuation reject e)
-                        (pcps/invoke-continuation resolve nil))))))]
+                    ;; The listener discards return values. partial-cps
+                    ;; registers each bounce with the active trampoline.
+                    (if-let [e @error]
+                      (pcps/invoke-continuation reject e)
+                      (pcps/invoke-continuation resolve nil)))))]
     (if (empty? worlds)
       (done!)
       (doseq [w worlds]
@@ -187,10 +186,7 @@
       (fn [_]
         (try
           (spindel/release-world! w)
-          (spindel/on-complete w
-                               (fn []
-                                 (binding [pcps/*in-trampoline* false]
-                                   (pcps/invoke-continuation resolve nil))))
+          (spindel/on-complete w #(pcps/invoke-continuation resolve nil))
           (catch #?(:clj Throwable :cljs :default) e (reject e)))))
      nil)))
 
