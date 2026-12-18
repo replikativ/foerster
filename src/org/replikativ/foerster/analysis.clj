@@ -39,6 +39,7 @@
   closure, the next iteration — escapes and is not collapsed. `explain`
   prints both."
   (:require [clojure.set :as set]
+            [org.replikativ.foerster.analysis.dag :as dag]
             [clojure.string :as str]
             [org.replikativ.foerster.analysis.fold :as fold]
             [org.replikativ.foerster.dist :as dist]
@@ -646,8 +647,8 @@
   "The site graph of the model `body` (a `task` or `spin` form or the forms inside one),
   analyzed where it is written. Locals in scope are its inputs."
   [& body]
-  `(quote ~(analyze-form (if (next body) (cons 'do body) (first body))
-                         {:ns *ns* :locals (keys &env)})))
+  (dag/literal (analyze-form (if (next body) (cons 'do body) (first body))
+                             {:ns *ns* :locals (keys &env)})))
 
 (def ^:dynamic *probe*
   "Bound by `applied`: a `model` called under it records [model args] here
@@ -707,7 +708,7 @@
                            (if-let [probe# *probe*]
                              (vreset! probe# [@self# (vec xs#)])
                              (apply make# xs#)))
-                (cond-> {::graph '~g ::owner self#
+                (cond-> {::graph ~(dag/literal g) ::owner self#
                          ::source {:ns '~(ns-name *ns*) :closed? ~(empty? &env) :params '~args :body '~body}}
                   ~(boolean definition) (assoc ::definition '~definition)))]
        (deliver self# f#)
@@ -806,57 +807,54 @@
 ;; Link functions
 ;; -----------------------------------------------------------------------------
 
-(defn- mentions? [e n]
-  (boolean (some #(= {:site n} %) (tree-seq coll? seq e))))
-
 (defn- plus [& xs]
-  (let [k (reduce + 0 (filter number? xs))
+  (let [k (reduce +' 0 (filter number? xs))
         xs (cond-> (vec (remove number? xs)) (not (zero? k)) (conj k))]
     (case (count xs) 0 0 1 (first xs) (cons 'clojure.core/+ xs))))
 
 (defn- times [& xs]
-  (let [k (reduce * 1 (filter number? xs))
+  (let [k (reduce *' 1 (filter number? xs))
         xs (remove number? xs)]
     (cond (zero? k) 0
           (empty? xs) k
           :else (let [xs (cond->> xs (not (== 1 k)) (cons k))]
                   (if (next xs) (cons 'clojure.core/* xs) (first xs))))))
 
-(defn linear
-  "{:const a :coefs {n b}} with `e` = a + Σ b·xₙ over the sites `ns` it
-  mentions, xₙ the value of site n and a and every b expressions mentioning
-  none of `ns`; nil if `e` is not linear in them."
-  [e ns]
-  (let [dependent? (fn [x] (some #(mentions? x %) ns))
+(defn- linear-call [op parts]
+  (let [dependent? #(seq (:coefs %))
         scale (fn [k {:keys [const coefs]}]
                 {:const (times k const) :coefs (update-vals coefs #(times k %))})
         sum (fn [parts]
               {:const (apply plus (map :const parts))
                :coefs (or (apply merge-with plus (map :coefs parts)) {})})]
-    (cond
-      (and (map? e) (contains? ns (:site e))) {:const 0 :coefs {(:site e) 1}}
-      (not (dependent? e)) {:const e :coefs {}}
-      (seq? e)
-      (let [[op & xs] e
-            parts (map #(linear % ns) xs)]
-        (when (every? some? parts)
-          (case op
-            clojure.core/+ (sum parts)
-            clojure.core/- (if (next parts)
-                             (sum (cons (first parts) (map #(scale -1 %) (rest parts))))
-                             (scale -1 (first parts)))
-            clojure.core/* (let [dependent (filter dependent? xs)]
-                             (when (= 1 (count dependent))
-                               (scale (apply times (remove dependent? xs))
-                                      (linear (first dependent) ns))))
-            clojure.core// (let [[x & ds] xs]
-                             (when (and (seq ds) (not-any? dependent? ds))
-                               (let [d (apply times ds)
-                                     {:keys [const coefs]} (linear x ns)]
-                                 {:const (list 'clojure.core// const d)
-                                  :coefs (update-vals coefs #(list 'clojure.core// % d))})))
-            nil)))
-      :else nil)))
+    (case op
+      clojure.core/+ (sum parts)
+      clojure.core/- (if (next parts)
+                       (sum (cons (first parts) (map #(scale -1 %) (rest parts))))
+                       (scale -1 (first parts)))
+      clojure.core/* (let [dependent (filter dependent? parts)]
+                       (when (= 1 (count dependent))
+                         (scale (apply times (map :const (remove dependent? parts)))
+                                (first dependent))))
+      clojure.core// (let [[{:keys [const coefs]} & ds] parts]
+                       (when (and (seq ds) (not-any? dependent? ds))
+                         (let [d (apply times (map :const ds))]
+                           {:const (list 'clojure.core// const d)
+                            :coefs (update-vals coefs #(list 'clojure.core// % d))})))
+      nil)))
+
+(defn linear
+  "{:const a :coefs {n b}} with `e` = a + Σ b·xₙ over the sites `ns` it
+  mentions, xₙ the value of site n and a and every b expressions mentioning
+  none of `ns`; nil if `e` is not linear in them."
+  [e ns]
+  (dag/fold (fn [form parts]
+              (cond
+                (and (map? form) (contains? ns (:site form))) {:const 0 :coefs {(:site form) 1}}
+                (some nil? parts) nil
+                (every? (comp empty? :coefs) parts) {:const form :coefs {}}
+                (seq? form) (linear-call (first form) (rest parts))))
+            e))
 
 (defn affine
   "[a b] with `e` = a + b·x, x the value of site `n` and a, b expressions
@@ -913,11 +911,11 @@
             (= :normal-affine family)
             (assoc :links (into {} (for [{:keys [child a b family]} links]
                                      [child (if (= :normal-mean family) {:a 0 :b 1} {:a a :b b})]))
-                   :given (into #{} (for [{:keys [a b]} links
-                                          e [a b]
-                                          x (tree-seq coll? seq e)
-                                          :when (and (map? x) (:site x))]
-                                      (:site x))))))))))
+                   :given (dag/fold (fn [x parts]
+                                      (if (and (map? x) (:site x))
+                                        #{(:site x)}
+                                        (reduce set/union #{} parts)))
+                                    (mapv (juxt :a :b) links)))))))))
 
 (defn- linear-gaussian-blocks
   "Sets of Normal latent sites whose joint posterior is Gaussian given the
