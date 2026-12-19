@@ -3,6 +3,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             [is.simm.partial-cps.runtime :as runtime]
             [org.replikativ.foerster.benchmark-test :as b]
+            [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.measure :as m]
@@ -71,3 +72,35 @@
      (fn [_] (runtime/->thunk #(deliver finished :resumed)))
      #(deliver finished %))
     (is (= :resumed (deref finished 5000 ::timeout)))))
+
+(deftest the-initial-population-starts-together
+  ;; Under either world policy every particle's first site draws at once,
+  ;; as after a barrier: a slow law (a model call, a tool) drawn by one
+  ;; particle at a time held the launch for n draws. Each draw waits until
+  ;; all n draws have started; the first to give up opens the latch for the
+  ;; rest, so a launch one particle at a time fails in one timeout.
+  (doseq [policy [:fresh :fork]]
+    (testing (name policy)
+      (let [n 4
+            started (java.util.concurrent.CountDownLatch. n)
+            timed-out (atom 0)
+            law (dist/generative [:first] (fn []
+                                            (.countDown started)
+                                            (when-not (.await started 5 java.util.concurrent.TimeUnit/SECONDS)
+                                              (swap! timed-out inc)
+                                              (dotimes [_ n] (.countDown started)))
+                                            (rand-nth [:a :b])))
+            model (fn [] (task (let [x (sample law :id :x)]
+                                 (observe (dist/flip (if (= :a x) 0.9 0.2)) true :id :y)
+                                 x)))
+            measure (b/run-infer 24 #(infer/smc-infer model n {:world-policy policy}))]
+        (is (= n (count (m/get-particles measure))))
+        (is (zero? @timed-out) "every first draw ran while the others did")))))
+
+(deftest a-seeded-population-is-fixed-whatever-the-launch-order
+  (let [model (fn [] (task (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+                             (observe (dist/normal x 1.0) 0.5 :id :y)
+                             (sample (dist/normal x 1.0) :id :z))))
+        values #(mapv (comp m/get-value first)
+                      (m/get-particles (b/run-infer % (fn [] (infer/smc-infer model 16 {:seed 7})))))]
+    (is (= (values 1) (values 2) (values 3)))))
