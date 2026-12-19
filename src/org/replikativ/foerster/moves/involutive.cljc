@@ -22,6 +22,7 @@
   it is drawn from its prior, and one it no longer reaches and that is not
   `:removed` is dropped, both scored as in single-site MH."
   (:require [is.simm.partial-cps.async :as pcps]
+            [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.moves.transport :as transport]
             [org.replikativ.foerster.random :as random]
@@ -159,6 +160,10 @@
      (when (seq observed)
        (throw (ex-info "An involution cannot change an observed site"
                        {:type ::observed-site :addresses (vec observed)})))
+     ;; its acceptance ratio needs the density of the value it moves to
+     (when-let [density-free (seq (filter #(dist/law-identity? (:dist (:note (get entries %)))) (keys changed)))]
+       (throw (ex-info "An involution cannot change a site whose law has no density"
+                       {:type ::density-free-site :addresses (vec density-free)})))
      (if (empty? targets)
        {:trace trace :accepted? false :log-ratio 0.0}
        (let [policy (itrace/policy {:keep? true ::choice/forced changed})

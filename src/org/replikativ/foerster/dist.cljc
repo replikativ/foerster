@@ -95,12 +95,14 @@
   (when (law-identity? d) (-law-id d)))
 
 (defn ^:no-doc same-law?
-  "Whether a value drawn from `old` may be kept for `law`: always for a law
-  with a density, which the density ratio rescores; for a law with no
-  density, only when `old` has its identity."
+  "Whether a value drawn from `old` may be kept for `law`: between laws with
+  a density always, as the density ratio rescores it; between laws with no
+  density only when they have the same identity; never between one with a
+  density and one without, whose scores are on different base measures."
   [law old]
-  (or (not (law-identity? law))
-      (and (law-identity? old) (= (-law-id law) (-law-id old)))))
+  (if (law-identity? law)
+    (and (law-identity? old) (= (-law-id law) (-law-id old)))
+    (not (law-identity? old))))
 
 (defrecord Generative [id sampler]
   Distribution
@@ -115,7 +117,9 @@
   distribution; an id must cover what `sampler` reads (its prompt, its
   model, the version of any state it sees), or inference keeps a value
   drawn under a different law. Such a site is sampled, never observed, and
-  takes no `:proposal`."
+  takes no `:proposal`. A seed reproduces its draw only as far as `sampler`
+  draws from `foerster.random` (through `draw`); randomness from outside,
+  such as a model call's, is not reproduced."
   [id sampler]
   (->Generative id sampler))
 

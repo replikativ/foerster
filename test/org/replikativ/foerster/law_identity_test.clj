@@ -9,6 +9,7 @@
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.effects :as effects :refer [sample observe factor]]
+            [org.replikativ.foerster.moves.involutive :as inv]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.async :as async]
             [org.replikativ.foerster.runtime.trace :as itrace]
@@ -55,6 +56,19 @@
      (factor (if (= :y t2) (Math/log 4.0) 0.0))
      [t1 t2])))
 
+(defn- switching-turns
+  "`two-turns`, but after :b the second turn is an ordinary law: a value
+  drawn without a density is never kept for a law with one, nor the reverse."
+  []
+  (task
+   (let [t1 (sample (turn-1) :id :t1)
+         t2 (sample (if (= :a t1)
+                      (dist/generative [:turn-2 :a] (constantly :x))
+                      (dist/categorical {:x 0.5 :y 0.5}))
+                    :id :t2)]
+     (factor (if (= :y t2) (Math/log 4.0) 0.0))
+     [t1 t2])))
+
 (def ^:private exact {[:a :x] (/ 0.5 1.75) [:b :x] (/ 0.25 1.75) [:b :y] (/ 1.0 1.75)})
 
 (def ^:private method-runs
@@ -68,7 +82,8 @@
    [:bbvi 3 #(infer/infer two-turns {:method :bbvi :particles 1000 :iterations 5})]
    [:smc 4 #(infer/infer two-turns {:method :smc :particles 2000})]
    [:pimh 5 #(infer/infer two-turns {:method :pimh :particles 20 :iterations 200})]
-   [:pgibbs 6 #(infer/infer two-turns {:method :pgibbs :particles 20 :iterations 200})]])
+   [:pgibbs 6 #(infer/infer two-turns {:method :pgibbs :particles 20 :iterations 200})]
+   [:mh-switching 7 #(infer/infer switching-turns {:method :mh :iterations 3000 :chains 1 :burn 200})]])
 
 (deftest a-value-is-kept-only-for-its-own-law
   (doseq [[method seed run] method-runs]
@@ -154,6 +169,14 @@
       (with-session [s]
         (is (caused-by? ::effects/density-free-proposal
                         (:trace/error (run s #(task (sample law :proposal law)) (itrace/policy)))))))
+    (testing "an involutive move that changes such a site"
+      (with-session [s]
+        (let [t (run s two-turns (itrace/policy))
+              swap {:propose (fn [_] {:aux nil :log-q 0.0})
+                    :log-q (fn [_ _] 0.0)
+                    :involution (fn [x _] {:choices {:t1 ({:a :b :b :a} (:t1 x))} :aux nil :log-jacobian 0.0})}]
+          (is (caused-by? ::inv/density-free-site
+                          (try (await-cps (inv/step t swap)) nil (catch Throwable e e)))))))
     (testing "exact enumeration"
       (is (thrown? Exception (b/run-infer 1 #(infer/infer (fn [] (task (sample law :id :t))) {:method :enumerate})))))
     (testing "the identity"
@@ -163,5 +186,6 @@
       (is (dist/same-law? (dist/normal 0.0 1.0) (dist/normal 1.0 1.0)))
       (is (dist/same-law? law (dist/generative [:answer] (constantly :y))))
       (is (not (dist/same-law? law (dist/generative [:other] (constantly :x)))))
-      (is (not (dist/same-law? law (dist/normal 0.0 1.0)))))))
+      (is (not (dist/same-law? law (dist/normal 0.0 1.0))))
+      (is (not (dist/same-law? (dist/normal 0.0 1.0) law))))))
 

@@ -152,9 +152,21 @@ and the version of any state it sees (files, a store). A sampler that reads a
 file another site may write, under an identity that omits the file's version,
 keeps an answer drawn from a different law.
 
+A seed reproduces such a site only as far as its sampler draws from
+`foerster.random` (through `dist/draw`); a model call's own randomness is not
+reproduced, so a rerun with the same seed may give a different answer there.
+
+Its log density 0 is not an unnormalized log probability: it is the density
+of the law with respect to itself (dP/dP = 1). It means something only where
+both sides of a ratio take the same law, as when every method that samples
+such a site from its own law cancels it. So a trace's `log-joint` leaves such
+sites out: ratios between traces that share their laws stay exact, an
+absolute log-joint does not include them, and a constraint on such a site
+gives the right posterior but an evidence estimate without its probability.
+
 Such a site is only sampled. Observing it, giving it a `:proposal`, exact
-enumeration (no finite support) and an exact Gibbs move whose candidates
-would draw it again are refused; a judge's verdict enters as a `factor`
+enumeration (no finite support), an exact Gibbs move whose candidates would
+draw it again and an involutive move that changes it are refused; a judge's verdict enters as a `factor`
 instead. NUTS moves it by single-site MH, as any latent outside a block, and
 BBVI draws it from its law. A record of your own implements
 `dist/LawIdentity` inline, as `dist/Generative` does.
