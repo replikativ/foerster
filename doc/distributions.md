@@ -152,6 +152,23 @@ and the version of any state it sees (files, a store). A sampler that reads a
 file another site may write, under an identity that omits the file's version,
 keeps an answer drawn from a different law.
 
+A slow law, such as a model call, is made with `{:external? true}` (JVM):
+`(dist/generative [model prompt] #(llm/complete model prompt) {:external? true})`.
+Outside inference its draw runs as a Spindel external operation on a virtual
+thread of its own, so the world goes on meanwhile, and cancelling the site's
+task interrupts the draw: a best effort, as only a sampler that responds to
+interruption stops (`dist/ExternalDraw` for a record of your own:
+`-draw-external` starts the draw and calls back). The sampler runs with no
+world bound; one that needs a world binds it itself. A world forked while
+the draw runs does not inherit it: the fork's copy of the site fails with
+`::spindel/forked` (Spindel's rule for every external wait), and a caller
+that wants the fork to draw too runs the site again there. Under inference the
+inference draws, as for any law; a
+Markov move or a re-run reuses the value while the law is unchanged, so a
+model is called again only when its law changed. Inside a tracked region the
+draw runs in the slice, as every tracked site does. Such a sampler must not
+draw from `foerster.random`.
+
 A seed reproduces such a site only as far as its sampler draws from
 `foerster.random` (through `dist/draw`); a model call's own randomness is not
 reproduced, so a rerun with the same seed may give a different answer there.

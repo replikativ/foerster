@@ -74,7 +74,8 @@
   "A choose site outside inference: forward simulation. A site is addressed
   as under inference and takes its intervention (`intervene!`); otherwise an
   observed site takes its value and scores it into the world's weight, and a
-  latent site a fresh draw from its distribution."
+  latent site a fresh draw from its distribution: an external operation for
+  a law whose draw is slow (`dist/ExternalDraw`)."
   [source options address]
   (let [w (spindel/current-world)
         {:keys [observe]} options
@@ -88,6 +89,9 @@
       (do (spindel/update-in-world! w [:inference :log-weight]
                                     (fn [lw] (+ (or lw 0.0) (dist/logpdf source observe))))
           [:value observe])
+
+      ;; a slow draw runs outside the slice, cancelled with the site's task
+      (dist/external-draw? source) [:external (fn [complete!] (dist/-draw-external source complete!))]
 
       :else [:value (dist/draw source)])))
 

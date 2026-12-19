@@ -104,12 +104,52 @@
     (and (law-identity? old) (= (-law-id law) (-law-id old)))
     (not (law-identity? old))))
 
+(defprotocol ExternalDraw
+  "A law whose draw is slow (a model call, an agent's turn). A site of it
+  outside inference does not draw inside its world's slice: the draw runs
+  as a Spindel external operation, so the world goes on meanwhile and
+  cancelling the site's task cancels the draw. Under inference the
+  inference decides where it draws (`draw`). Implement it inline, in the
+  record."
+  (-draw-external [d complete!]
+    "Start one draw and return at once. Call `(complete! v)` with its value,
+    or `(complete! e true)` with a failure, from any thread. May return a
+    fn that cancels the draw (best effort: a completion after the cancel is
+    dropped). Must not draw from `foerster.random`: the site's stream is not
+    read outside its slice. A world forked while the draw runs does not
+    inherit it: there the site fails with `::spindel/forked`."))
+
+(defn external-draw?
+  "Whether `d` draws as an external operation outside inference
+  (`ExternalDraw`)."
+  [d]
+  #?(:clj (instance? org.replikativ.foerster.dist.ExternalDraw d)
+     :cljs (implements? ExternalDraw d)))
+
 (defrecord Generative [id sampler]
   Distribution
   (-draw [_] (sampler))
   (-logpdf [_ _] 0.0)
   LawIdentity
   (-law-id [_] id))
+
+#?(:clj
+   (defrecord ExternalGenerative [id sampler]
+     Distribution
+     (-draw [_] (sampler))
+     (-logpdf [_ _] 0.0)
+     LawIdentity
+     (-law-id [_] id)
+     ExternalDraw
+     (-draw-external [_ complete!]
+       ;; a plain fn: no world, stream or other binding of the site's
+       ;; slice reaches the sampler
+       (let [t (Thread/startVirtualThread
+                (fn []
+                  (let [[v failed?] (try [(sampler) false]
+                                         (catch Throwable e [e true]))]
+                    (complete! v failed?))))]
+         (fn [] (.interrupt t))))))
 
 (defn generative
   "A law with no density: `(sampler)` draws a value, and `id` (`-law-id`)
@@ -119,9 +159,22 @@
   drawn under a different law. Such a site is sampled, never observed, and
   takes no `:proposal`. A seed reproduces its draw only as far as `sampler`
   draws from `foerster.random` (through `draw`); randomness from outside,
-  such as a model call's, is not reproduced."
-  [id sampler]
-  (->Generative id sampler))
+  such as a model call's, is not reproduced.
+
+  With `{:external? true}` (JVM) the law is slow (`ExternalDraw`): outside
+  inference `sampler` runs on a virtual thread of its own, with no dynamic
+  binding of the site (no current world, no site stream), while the world
+  goes on. Cancelling the site's task interrupts that thread: a best effort,
+  as only a sampler that responds to interruption stops. Such a sampler must
+  not draw from `foerster.random` nor read or write a world; one that needs
+  a world binds it itself."
+  ([id sampler] (->Generative id sampler))
+  ([id sampler {:keys [external?]}]
+   (if external?
+     #?(:clj (->ExternalGenerative id sampler)
+        :cljs (throw (ex-info "An external generative law needs a thread: JVM only"
+                              {:type ::external-unsupported :id id})))
+     (->Generative id sampler))))
 
 ;; =============================================================================
 ;; Special functions
