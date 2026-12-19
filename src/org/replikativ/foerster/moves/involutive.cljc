@@ -110,6 +110,14 @@
                        :choices wrong
                        :aux {:expected u :actual u''}})))))
 
+(defn- density-free-sites!
+  "Refuses an involution that changes, among `addresses`, a site whose law
+  in `entries` has no density (`dist/LawIdentity`)."
+  [entries addresses]
+  (when-let [density-free (seq (filter #(dist/law-identity? (:dist (:note (get entries %)))) addresses))]
+    (throw (ex-info "An involution cannot change a site whose law has no density"
+                    {:type ::density-free-site :addresses (vec density-free)}))))
+
 (defn ^:no-doc log-acceptance-ratio
   "Common score and proposal accounting for an involutive transition."
   [old-joint new-joint replay-correction backward forward jacobian]
@@ -160,10 +168,10 @@
      (when (seq observed)
        (throw (ex-info "An involution cannot change an observed site"
                        {:type ::observed-site :addresses (vec observed)})))
-     ;; its acceptance ratio needs the density of the value it moves to
-     (when-let [density-free (seq (filter #(dist/law-identity? (:dist (:note (get entries %)))) (keys changed)))]
-       (throw (ex-info "An involution cannot change a site whose law has no density"
-                       {:type ::density-free-site :addresses (vec density-free)})))
+     ;; its acceptance ratio needs the density of the value it moves from
+     ;; and to: neither law may lack one (the new law is checked once the
+     ;; candidate ran)
+     (density-free-sites! entries (keys changed))
      (if (empty? targets)
        {:trace trace :accepted? false :log-ratio 0.0}
        (let [policy (itrace/policy {:keep? true ::choice/forced changed})
@@ -172,7 +180,8 @@
                     region? (assoc :seed (savepoint/derive-seed seed ::candidate move)))
              candidate (pcps/await (itrace/reexecute trace targets policy opts))]
          (try
-           (let [next-choices (when-not (:trace/error candidate) (itrace/choices candidate))
+           (let [_ (density-free-sites! (:trace/entries candidate) (keys changed))
+                 next-choices (when-not (:trace/error candidate) (itrace/choices candidate))
                  _ (when (and check? next-choices)
                      (check-involution! involution x u next-choices u'))
                  ratio (if (:trace/error candidate)

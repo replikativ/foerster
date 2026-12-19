@@ -177,6 +177,17 @@
                     :involution (fn [x _] {:choices {:t1 ({:a :b :b :a} (:t1 x))} :aux nil :log-jacobian 0.0})}]
           (is (caused-by? ::inv/density-free-site
                           (try (await-cps (inv/step t swap)) nil (catch Throwable e e)))))))
+    (testing "an involutive move to a site whose law has no density after the move"
+      (with-session [s]
+        (let [model #(task (let [x (sample (dist/flip 0.5) :id :x)]
+                             (sample (if x (dist/normal 0.0 1.0) law) :id :s)))
+              t (run s model (itrace/policy {:constraints {:x true}}))
+              move {:propose (fn [_] {:aux nil :log-q 0.0})
+                    :log-q (fn [_ _] 0.0)
+                    :involution (fn [x _] {:choices {:x (not (:x x)) :s 0.3} :aux nil :log-jacobian 0.0})}]
+          (is (true? (get-in t [:trace/entries :x :value])))
+          (is (caused-by? ::inv/density-free-site
+                          (try (await-cps (inv/step t move)) nil (catch Throwable e e)))))))
     (testing "exact enumeration"
       (is (thrown? Exception (b/run-infer 1 #(infer/infer (fn [] (task (sample law :id :t))) {:method :enumerate})))))
     (testing "the identity"
