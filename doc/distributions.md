@@ -123,6 +123,42 @@ distribution needs gradients (`foerster.inference.gradient/PDistGradient`): the
 normal, gamma, beta, flip, exponential, Dirichlet, discrete and uniform have
 them.
 
+### A law with no density
+
+Some steps can be sampled but have no density: a language model's answer,
+an agent's turn, a simulator. `dist/generative` makes such a law from an
+identity and a sampler:
+
+```clojure
+(defn turn [model prompt]
+  (dist/generative [model prompt] #(llm/complete model prompt)))
+
+(task
+  (let [plan   (sample (turn :small "Plan the task.") :id :plan)
+        review (sample (turn :large (str "Review this plan: " plan)) :id :review)]
+    (factor (if (approved? review) 0.0 -3.0))
+    plan))
+```
+
+Its `logpdf` is 0 everywhere (the base measure), so the density ratio, which
+rescores a kept value of an ordinary law, cannot tell two such laws apart.
+Instead a Markov move or an incremental re-run keeps a site's value only while
+its law's identity (`dist/LawIdentity`, `-law-id`) is unchanged, and draws it
+again otherwise. Above, a new plan changes the review's law, so the review is
+drawn again; a move elsewhere keeps both answers and calls neither model.
+
+The identity must cover everything the sampler reads: the prompt, the model,
+and the version of any state it sees (files, a store). A sampler that reads a
+file another site may write, under an identity that omits the file's version,
+keeps an answer drawn from a different law.
+
+Such a site is only sampled. Observing it, giving it a `:proposal`, exact
+enumeration (no finite support) and an exact Gibbs move whose candidates
+would draw it again are refused; a judge's verdict enters as a `factor`
+instead. NUTS moves it by single-site MH, as any latent outside a block, and
+BBVI draws it from its law. A record of your own implements
+`dist/LawIdentity` inline, as `dist/Generative` does.
+
 ### Preparing an observation on the JVM
 
 The static compiler in `org.replikativ.foerster.inference.compiled` can
