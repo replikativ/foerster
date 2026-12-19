@@ -35,6 +35,17 @@
   (is (= 200 (count (m/get-particles measure))))
   (is (< (Math/abs (- 0.5 (:mean (infer/query measure identity)))) 0.2)))
 
+(deftest a-law-with-no-density-is-known-in-both-runtimes
+  (let [law (dist/generative [:answer] (constantly :x))]
+    (is (dist/law-identity? law))
+    (is (not (dist/law-identity? (dist/normal 0.0 1.0))))
+    (is (= [:answer] (dist/law-id law)))
+    (is (dist/same-law? law (dist/generative [:answer] (constantly :y))))
+    (is (not (dist/same-law? law (dist/generative [:other] (constantly :x)))))
+    (is (not (dist/same-law? law (dist/normal 0.0 1.0))))
+    (is (not (dist/same-law? (dist/normal 0.0 1.0) law)))
+    (is (dist/same-law? (dist/normal 0.0 1.0) (dist/normal 1.0 2.0)))))
+
 (deftest smc-on-a-conjugate-model
   #?(:clj (let [p (promise)]
             (run-spin #(infer/smc-infer (fn [] (conjugate-model)) 200) #(deliver p %) (fn []))

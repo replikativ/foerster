@@ -747,15 +747,18 @@
 
 (defn irreversible-redraw?
   "Whether `new` redrew a kept value (`:redrawn?`) that the reverse move
-  would keep instead: the new value lies inside the OLD site's support, so
-  the old state cannot be reached back. `old-by-address` maps addresses to
-  `old`'s entries."
+  would keep instead: the new value lies inside the OLD site's support and,
+  for a law with no density, the OLD law is the new one (`dist/same-law?`),
+  so the old state cannot be reached back. `old-by-address` maps addresses
+  to `old`'s entries."
   [old-by-address new-entries]
   (boolean
    (some (fn [entry]
            (and (:redrawn? (:note entry))
                 (when-let [was (get old-by-address (:address entry))]
-                  (finite? (dist/logpdf (:dist (:note was)) (:value entry))))))
+                  (let [law (:dist (:note was))]
+                    (and (dist/same-law? law (:dist (:note entry)))
+                         (finite? (dist/logpdf law (:value entry))))))))
          new-entries)))
 
 (defn- add-proposal

@@ -70,6 +70,60 @@
 (defn variance [d] (-variance d))
 
 ;; =============================================================================
+;; Laws with no density
+;; =============================================================================
+
+(defprotocol LawIdentity
+  "A law that can be sampled but has no density (a language model's answer,
+  an agent's turn, a simulator): `logpdf` is 0 everywhere, the base measure,
+  so the density ratio cannot tell such a law's values apart. Implement it
+  inline, in the record."
+  (-law-id [d]
+    "A value equal for two laws exactly when they draw from the same
+    distribution. It covers everything the draw can read: a prompt, the
+    model, and the version of every state the draw sees (files, a store).
+    A value kept for one law is kept for an equal one (`same-law?`), and
+    drawn again otherwise."))
+
+(defn law-identity?
+  "Whether `d` is a law with no density (`LawIdentity`)."
+  [d]
+  #?(:clj (instance? org.replikativ.foerster.dist.LawIdentity d)
+     :cljs (implements? LawIdentity d)))
+
+(defn law-id "`d`'s identity (`LawIdentity`), or nil for a law with a density." [d]
+  (when (law-identity? d) (-law-id d)))
+
+(defn ^:no-doc same-law?
+  "Whether a value drawn from `old` may be kept for `law`: between laws with
+  a density always, as the density ratio rescores it; between laws with no
+  density only when they have the same identity; never between one with a
+  density and one without, whose scores are on different base measures."
+  [law old]
+  (if (law-identity? law)
+    (and (law-identity? old) (= (-law-id law) (-law-id old)))
+    (not (law-identity? old))))
+
+(defrecord Generative [id sampler]
+  Distribution
+  (-draw [_] (sampler))
+  (-logpdf [_ _] 0.0)
+  LawIdentity
+  (-law-id [_] id))
+
+(defn generative
+  "A law with no density: `(sampler)` draws a value, and `id` (`-law-id`)
+  names the law. Two sites whose laws have equal ids draw from the same
+  distribution; an id must cover what `sampler` reads (its prompt, its
+  model, the version of any state it sees), or inference keeps a value
+  drawn under a different law. Such a site is sampled, never observed, and
+  takes no `:proposal`. A seed reproduces its draw only as far as `sampler`
+  draws from `foerster.random` (through `draw`); randomness from outside,
+  such as a model call's, is not reproduced."
+  [id sampler]
+  (->Generative id sampler))
+
+;; =============================================================================
 ;; Special functions
 ;; =============================================================================
 

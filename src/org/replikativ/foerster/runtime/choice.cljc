@@ -48,7 +48,9 @@
   [law address {:keys [init proposal]} {:keys [keep? init? out-of-support]} old drawn draw!]
   (let [old-note (:note old)
         old-value (:value old)
-        kept-score (when (and (not drawn) keep? old (not (:observed? old-note)))
+        ;; a law with no density keeps a value only when it is the same law
+        kept-score (when (and (not drawn) keep? old (not (:observed? old-note))
+                              (dist/same-law? law (:dist old-note)))
                      (dist/logpdf law old-value))]
     (cond
       (and (some? kept-score) (:constrained? old-note) (not (:intervened? old-note)))
