@@ -793,29 +793,46 @@
             (spawn! [first-sp]
               ;; A particle can fail during activation. Finish claims the
               ;; outcome then, but closing the session must wait until the
-              ;; launch is done borrowing the other children.
+              ;; launch is done borrowing the other children: the launcher
+              ;; and each particle's activation hold the launch, and the
+              ;; last to let go delivers an outcome claimed meanwhile.
               (let [[before _] (swap-vals! state #(if (:finished? %) % (assoc % :launching? true)))]
                 (when-not (:finished? before)
-                  (try
-                    (lt/with-admission
-                      opts
-                      (fn []
-                        (let [sources (vec (repeat n first-sp))]
-                          ((if copy? (all-copied sources) (all-forked fork-particle! sources))
-                           (fn [children]
-                             (when-not copy? (sp/abandon! first-sp))
-                             (doseq [[slot child] (map-indexed vector children)
-                                     :while (not (:finished? @state))]
-                               (lt/check! opts)
-                               (spindel/update-in-world! (:savepoint/world child) [:inference :slot] (constantly slot))
-                               (if (= start-site (:savepoint/site child))
-                                 (sp/resume! child nil)
-                                 (run-site! child))))
-                           fail!))))
-                    (catch #?(:clj Throwable :cljs :default) e (fail! e))
-                    (finally
-                      (let [[before _] (swap-vals! state dissoc :launching? :deliver!)]
-                        (when-let [deliver! (:deliver! before)] (deliver!))))))))
+                  (let [holds (atom 1)
+                        let-go! (fn []
+                                  (when (zero? (swap! holds dec))
+                                    (let [[before _] (swap-vals! state dissoc :launching? :deliver!)]
+                                      (when-let [deliver! (:deliver! before)] (deliver!)))))
+                        activate! (fn [slot child]
+                                    (try
+                                      (when-not (:finished? @state)
+                                        (lt/with-admission
+                                          opts
+                                          (fn []
+                                            (lt/check! opts)
+                                            (spindel/update-in-world! (:savepoint/world child) [:inference :slot] (constantly slot))
+                                            (if (= start-site (:savepoint/site child))
+                                              (sp/resume! child nil)
+                                              (run-site! child)))))
+                                      (catch #?(:clj Throwable :cljs :default) e (fail! e))
+                                      (finally (let-go!))))]
+                    (try
+                      (lt/with-admission
+                        opts
+                        (fn []
+                          (let [sources (vec (repeat n first-sp))]
+                            ((if copy? (all-copied sources) (all-forked fork-particle! sources))
+                             (fn [children]
+                               (when-not copy? (sp/abandon! first-sp))
+                               ;; the particles start together, as after a
+                               ;; barrier (`resume-all!`): a particle's first
+                               ;; site may draw a slow law in its handler
+                               (swap! holds + (count children))
+                               (execution/spread! nil (count children)
+                                                  #(activate! % (nth children %))))
+                             fail!))))
+                      (catch #?(:clj Throwable :cljs :default) e (fail! e))
+                      (finally (let-go!)))))))
 
             (barrier! []
               (let [k (swap! barriers inc)
