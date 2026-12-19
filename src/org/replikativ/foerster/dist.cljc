@@ -114,8 +114,10 @@
   (-draw-external [d complete!]
     "Start one draw and return at once. Call `(complete! v)` with its value,
     or `(complete! e true)` with a failure, from any thread. May return a
-    fn that cancels the draw. Must not draw from `foerster.random`: the
-    site's stream is not read outside its slice."))
+    fn that cancels the draw (best effort: a completion after the cancel is
+    dropped). Must not draw from `foerster.random`: the site's stream is not
+    read outside its slice. A world forked while the draw runs does not
+    inherit it: there the site fails with `::spindel/forked`."))
 
 (defn external-draw?
   "Whether `d` draws as an external operation outside inference
@@ -140,8 +142,10 @@
      (-law-id [_] id)
      ExternalDraw
      (-draw-external [_ complete!]
+       ;; a plain fn: no world, stream or other binding of the site's
+       ;; slice reaches the sampler
        (let [t (Thread/startVirtualThread
-                (bound-fn []
+                (fn []
                   (let [[v failed?] (try [(sampler) false]
                                          (catch Throwable e [e true]))]
                     (complete! v failed?))))]
@@ -158,9 +162,12 @@
   such as a model call's, is not reproduced.
 
   With `{:external? true}` (JVM) the law is slow (`ExternalDraw`): outside
-  inference `sampler` runs on a virtual thread of its own while the world
-  goes on, and cancelling the site's task interrupts it. Such a sampler
-  must not draw from `foerster.random`."
+  inference `sampler` runs on a virtual thread of its own, with no dynamic
+  binding of the site (no current world, no site stream), while the world
+  goes on. Cancelling the site's task interrupts that thread: a best effort,
+  as only a sampler that responds to interruption stops. Such a sampler must
+  not draw from `foerster.random` nor read or write a world; one that needs
+  a world binds it itself."
   ([id sampler] (->Generative id sampler))
   ([id sampler {:keys [external?]}]
    (if external?

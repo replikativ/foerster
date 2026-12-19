@@ -156,8 +156,13 @@ A slow law, such as a model call, is made with `{:external? true}` (JVM):
 `(dist/generative [model prompt] #(llm/complete model prompt) {:external? true})`.
 Outside inference its draw runs as a Spindel external operation on a virtual
 thread of its own, so the world goes on meanwhile, and cancelling the site's
-task interrupts the draw (`dist/ExternalDraw` for a record of your own:
-`-draw-external` starts the draw and calls back). Under inference the
+task interrupts the draw: a best effort, as only a sampler that responds to
+interruption stops (`dist/ExternalDraw` for a record of your own:
+`-draw-external` starts the draw and calls back). The sampler runs with no
+world bound; one that needs a world binds it itself. A world forked while
+the draw runs does not inherit it: the fork's copy of the site fails with
+`::spindel/forked` (Spindel's rule for every external wait), and a caller
+that wants the fork to draw too runs the site again there. Under inference the
 inference draws, as for any law; a
 Markov move or a re-run reuses the value while the law is unchanged, so a
 model is called again only when its law changed. Inside a tracked region the

@@ -71,6 +71,13 @@
                   slow (spindel/with-world w (task (sample (slow-law started release seen) :id :s)))]
               (is (wait-for started 10000))
               (let [child (spindel/fork! w)]
+                (testing "the fork's copy of the site fails with ::forked; the draw stays the parent's"
+                  (is (= ::forked (try (spindel/value (spindel/in-world child slow) 5000 ::timeout)
+                                       (catch Exception e
+                                         (if (some #(= ::spindel/forked (:type (ex-data %)))
+                                                   (take-while some? (iterate ex-cause e)))
+                                           ::forked
+                                           e))))))
                 (spindel/release-world! child)
                 (is (spindel/await-complete child 10000 false) "the fork ends without the draw"))
               (open! release)
