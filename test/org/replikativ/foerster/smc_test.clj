@@ -104,3 +104,22 @@
         values #(mapv (comp m/get-value first)
                       (m/get-particles (b/run-infer % (fn [] (infer/smc-infer model 16 {:seed 7})))))]
     (is (= (values 1) (values 2) (values 3)))))
+
+(deftest an-ancestor-with-one-child-goes-on-in-its-own-world
+  ;; A fork nobody else shares costs a world, and whatever the program holds
+  ;; outside Spindel would have to be copied for it.
+  (let [world #(System/identityHashCode (spindel/current-world))
+        model (fn [likely?]
+                (fn [] (task (let [x (sample (dist/uniform 0.0 1.0) :id :x)
+                                   before (world)]
+                               (observe (dist/flip (if (or likely? (< x 0.1)) 0.5 1e-9)) true :id :y)
+                               [before (world)]))))
+        run (fn [likely?] (mapv (comp m/get-value first)
+                                (m/get-particles (b/run-infer 3 #(infer/smc-infer (model likely?) 40
+                                                                                  {:seed 1 :resample-threshold ##Inf})))))]
+    (testing "equal weights: everyone has one child"
+      (is (every? (fn [[before after]] (= before after)) (run true))))
+    (testing "few survive: their children run in worlds of their own"
+      (let [worlds (run false)]
+        (is (= 40 (count (set (map second worlds)))))
+        (is (every? (fn [[before after]] (not= before after)) worlds))))))
