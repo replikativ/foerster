@@ -1010,9 +1010,12 @@
                                        (weights/resample resampling weights n)))
                         live? #(or (contains? parked %) (contains? streaming %))
                         ;; An ancestor with one child goes on as that child, in
-                        ;; its own world: nobody else needs its state. Not under
-                        ;; anchors, whose ownership is counted per lineage, nor
-                        ;; where every child is to be a copy.
+                        ;; its own world. Only where nobody can return to the
+                        ;; ancestor: not under anchors, whose ownership is
+                        ;; counted per lineage, not in conditional SMC, nor
+                        ;; where every child is to be a copy. A method that
+                        ;; returns to a barrier must keep its savepoints and
+                        ;; be excluded here.
                         offspring (frequencies ancestors)
                         goes-on? #(and (contains? parked %) (= 1 (offspring %))
                                        (not (or copy? anchor? retained)))

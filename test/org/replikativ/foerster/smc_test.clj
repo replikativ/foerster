@@ -114,12 +114,16 @@
                                    before (world)]
                                (observe (dist/flip (if (or likely? (< x 0.1)) 0.5 1e-9)) true :id :y)
                                [before (world)]))))
-        run (fn [likely?] (mapv (comp m/get-value first)
-                                (m/get-particles (b/run-infer 3 #(infer/smc-infer (model likely?) 40
-                                                                                  {:seed 1 :resample-threshold ##Inf})))))]
+        run (fn [likely? & [opts]]
+              (mapv (comp m/get-value first)
+                    (m/get-particles (b/run-infer 3 #(smc/smc (model likely?) 40
+                                                              (merge {:seed 1 :resample-threshold ##Inf} opts))))))]
     (testing "equal weights: everyone has one child"
       (is (every? (fn [[before after]] (= before after)) (run true))))
     (testing "few survive: their children run in worlds of their own"
       (let [worlds (run false)]
         (is (= 40 (count (set (map second worlds)))))
-        (is (every? (fn [[before after]] (not= before after)) worlds))))))
+        (is (every? (fn [[before after]] (not= before after)) worlds))))
+    (testing "methods that return to earlier states fork every child"
+      (doseq [opts [{:retained {:x 0.05}} {:anchors :all}]]
+        (is (every? (fn [[before after]] (not= before after)) (run true opts)) (str opts))))))
