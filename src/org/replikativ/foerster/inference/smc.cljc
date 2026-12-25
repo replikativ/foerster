@@ -9,9 +9,10 @@
   (when its ESS is below the threshold, folding the log mean weight into the
   evidence): the parked savepoints of the chosen ancestors are forked into
   the next generation's worlds, the old ones are abandoned, and the new ones
-  resume. A particle that returned early is carried along with its final
-  weight. No coordinator, no barrier thread: the barrier is the arrival of
-  the last particle.
+  resume. An ancestor chosen once goes on in its own world instead. A
+  particle that returned early is carried along with its final weight. No
+  coordinator, no barrier thread: the barrier is the arrival of the last
+  particle.
 
   Worlds are forks of savepoints, so particles are frozen, coherent worlds
   (see docs/forking.md) and inherit whatever world state the program holds."
@@ -1008,7 +1009,19 @@
                                              (weights/multinomial-resample weights (dec n)))
                                        (weights/resample resampling weights n)))
                         live? #(or (contains? parked %) (contains? streaming %))
-                        forked-slots (filterv #(live? (nth ancestors %)) slots)
+                        ;; An ancestor with one child goes on as that child, in
+                        ;; its own world. Only where nobody can return to the
+                        ;; ancestor: not under anchors, whose ownership is
+                        ;; counted per lineage, not in conditional SMC, nor
+                        ;; where every child is to be a copy. A method that
+                        ;; returns to a barrier must keep its savepoints and
+                        ;; be excluded here.
+                        offspring (frequencies ancestors)
+                        goes-on? #(and (contains? parked %) (= 1 (offspring %))
+                                       (not (or copy? anchor? retained)))
+                        {kept-slots true forked-slots false}
+                        (group-by #(boolean (goes-on? (nth ancestors %)))
+                                  (filterv #(live? (nth ancestors %)) slots))
                         source (fn [a] (or (:sp (get parked a)) (get streaming a)))]
                     ;; the children restart at equal weight: the population's
                     ;; mass becomes the normalizer
@@ -1030,15 +1043,17 @@
                                              (spindel/update-in-world! w [:inference :slot] (constantly slot))
                                              (spindel/update-in-world! w [:inference :log-weight] (constantly reset-weight))
                                              [slot child (get parked a)]))
-                                         forked-slots children)
+                                         (concat forked-slots kept-slots)
+                                         (concat children (map #(source (nth ancestors %)) kept-slots)))
                              parked' (into {} (keep (fn [[slot child p]]
                                                       (when p [slot {:sp child :value (:value p)}])))
                                            placed)
                              streaming' (into {} (keep (fn [[slot child p]] (when-not p [slot child])))
                                               placed)]
-                         ;; a copied source continues in its copies; the
-                         ;; others end here
-                         (doseq [sp (concat (map :sp (vals parked)) (vals streaming))]
+                         ;; a copied source continues in its copies, and one
+                         ;; with a single child as that child; the others end
+                         (doseq [sp (concat (keep (fn [[a {:keys [sp]}]] (when-not (goes-on? a) sp)) parked)
+                                            (vals streaming))]
                            (when (sp/pending? sp) (sp/abandon! sp))
                            ;; the worlds go back at once; anchors in them keep
                            ;; only their basis
