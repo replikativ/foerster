@@ -75,3 +75,27 @@ early and join its cleanup.
 Forking cost depends on retained state, mutations, particle count and
 trace retention. Measure the workload and dependency revisions you intend
 to use.
+
+## Programs outside the process
+
+A world forks what Spindel manages. A program in another language, with its
+processes and files, cannot be forked this way.
+[Ableger](https://github.com/replikativ/ableger) (experimental, Linux on
+x86-64) runs such a program in a gVisor sandbox, asks it for its next `sample`,
+`observe` or `factor`, and makes a Foerster model of it:
+
+```clojure
+(infer/smc-infer (ableger.foerster/model q) 100)
+```
+
+A frozen sandbox is an immutable value that worlds share. It is copied when a
+world goes on with the program, not when the world forks. Foerster itself does
+not depend on Ableger.
+
+A copy of a sandbox costs far more than a fork of a world. Keep in Clojure what
+can be there, and use a sandbox for programs that nobody wants to port, or for
+single steps such as running tests. The program decides at which addresses its
+choices are, there are no gradients through it, and what it draws without
+`sample` belongs to its own law and is not in the trace. Where the steps come
+from a language model and only a score is known, see
+[steering](algorithms.md#steering-a-process-scored-steps).
