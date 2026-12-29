@@ -57,9 +57,9 @@ keep the values the application needs.
 
 ## State and lifecycle
 
-Forked inference in this release isolates only Spindel-managed state, such
-as `sp/atom`. Registered-system forks are unavailable. Ordinary Clojure
-atoms, foreign buffers and external I/O are shared with the host. Host forks
+Forked inference isolates Spindel-managed state, such as `sp/atom`, and the
+[external stores](#external-stores) of the caller's world. Ordinary Clojure
+atoms, foreign buffers and other I/O are shared with the host. Host forks
 use the source world's snapshot behavior and executor. Foerster rejects
 every key in `:world-opts`, including `:systems`, `:rights` and
 `:snapshots`, and rejects `:executor` with `:world-policy :fork`.
@@ -75,6 +75,35 @@ early and join its cleanup.
 Forking cost depends on retained state, mutations, particle count and
 trace retention. Measure the workload and dependency revisions you intend
 to use.
+
+## External stores
+
+On the JVM, a model can use the databases and repositories that are registered
+in the caller's world (Spindel's
+[world stores](https://github.com/replikativ/spindel/blob/main/docs/world-stores.md)):
+
+```clojure
+(require '[org.replikativ.spindel.stores :as stores]
+         '[org.replikativ.spindel.stores.datahike :refer [datahike-store]])
+
+(stores/register! caller "kb" (datahike-store conn))
+
+(defn model []
+  (task
+   (let [x (sample (dist/normal 0 1) :id :x)]
+     (stores/write "kb" (fn [conn] (d/transact conn [{:item/x x}]) nil))
+     (observe (dist/normal x 1) 0.5 :id :y)
+     (stores/view "kb" (fn [db] (d/q '[:find (max ?x) . :where [_ :item/x ?x]] db))))))
+```
+
+With `:world-policy :fork`, each particle, chain or run sees the version that the caller
+had when inference started, its own writes, and those of the particle that it was
+resampled from. Forking makes no access to the store. Nothing reaches the
+caller, and the branches that a run made are removed after the run.
+
+The function that you pass can run more than once, returns plain data and draws no
+samples. A write costs a commit in the store, for every particle: measure it
+before you use many. A model that only reads makes no branches.
 
 ## Programs outside the process
 
