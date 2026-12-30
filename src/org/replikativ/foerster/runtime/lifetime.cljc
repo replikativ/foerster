@@ -22,7 +22,8 @@
             [org.replikativ.foerster.runtime.execution :as execution]
             [org.replikativ.spindel.core :as spindel]
             [org.replikativ.spindel.host :as hs]
-            [org.replikativ.spindel.savepoint :as sp]))
+            [org.replikativ.spindel.savepoint :as sp]
+            #?(:clj [org.replikativ.spindel.stores :as stores])))
 
 (defn create
   "Create a lifetime. `release!` requests release of an admitted world when
@@ -179,10 +180,15 @@
                      :options [:executor]}))))
 
 (defn fork
-  "Creates a host fork of Spindel-managed state inside the lifetime's admission."
+  "Creates a host fork of Spindel-managed state inside the lifetime's admission.
+  If `source` has external stores (`org.replikativ.spindel.stores`), the fork
+  answers for the branches made in it and below it: they are removed once it
+  has completed, so a run that is dropped keeps none until inference ends."
   [opts source]
   (check-fork-options! opts)
-  (make-owned opts #(spindel/fork! source)))
+  (make-owned opts #(if #?(:clj (stores/holder source) :cljs false)
+                      #?(:clj (stores/fork! source) :cljs nil)
+                      (spindel/fork! source))))
 
 (defn release-op
   "Releases a world and resolves once its runs and owned worlds have completed."

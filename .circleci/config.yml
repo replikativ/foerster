@@ -14,6 +14,10 @@ jobs:
             clojure -M:test:effect-compiler -d experiments
             -n org.replikativ.foerster.terminal-compiler-test
 
+      - run:
+          name: Test forked inference through Yggdrasil
+          command: clojure -M:test:world-versions -n org.replikativ.foerster.world-stores-test
+
 workflows:
   build-test-and-deploy:
     jobs:
