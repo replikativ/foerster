@@ -105,6 +105,18 @@ The function that you pass can run more than once, returns plain data and draws 
 samples. A write costs a commit in the store, for every particle: measure it
 before you use many. A model that only reads makes no branches.
 
+### Testing the Yggdrasil provider
+
+The development alias `:world-versions` runs the same
+world-store inference tests with a physical Datahike version supplied by
+Yggdrasil. It also checks particle isolation and cleanup across SMC
+resampling on a durable GSet with an in-memory backend. Foerster continues to use Spindel's `:fork` policy. The alias
+leaves the default dependencies and the inference runtime unchanged.
+
+```sh
+clojure -M:test:world-versions -n org.replikativ.foerster.world-stores-test
+```
+
 ## Programs outside the process
 
 A world forks what Spindel manages. A program in another language, with its

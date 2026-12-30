@@ -15,7 +15,13 @@
             [org.replikativ.foerster.runtime.async :refer [await-op]]
             [org.replikativ.spindel.core :as spindel :refer [task]]
             [org.replikativ.spindel.stores :as stores]
-            [org.replikativ.spindel.stores.datahike :refer [datahike-store]]))
+            [org.replikativ.spindel.stores.datahike :as native]))
+
+(defn- datahike-store [conn]
+  (if (Boolean/getBoolean "foerster.test.world-versions")
+    ((requiring-resolve 'org.replikativ.spindel.stores.yggdrasil/world-store)
+     ((requiring-resolve 'yggdrasil.adapters.datahike/create) conn))
+    (native/datahike-store conn)))
 
 (defn- values-of [db k] (into #{} (map first) (d/q '[:find ?v :in $ ?k :where [_ ?k ?v]] db k)))
 (defn- add! [k v] (fn [conn] (d/transact conn [{k v}]) nil))
@@ -142,3 +148,31 @@
       (try (with-caller {:executor pool}
              (fn [w _ _] (is (every? own-writes? (infer! w #(inference/smc-infer writer 6 {:world-policy :fork :seed 7 :resample-threshold 2.0}))))))
            (finally (.shutdown pool))))))
+
+(deftest durable-set-through-resampling
+  (when (Boolean/getBoolean "foerster.test.world-versions")
+    (let [make-set (requiring-resolve 'yggdrasil.convergent.gset/gset)
+          insert (requiring-resolve 'yggdrasil.convergent.gset/conj)
+          elements (requiring-resolve 'yggdrasil.convergent.gset/elements)
+          provider (requiring-resolve 'org.replikativ.spindel.stores.yggdrasil/world-store)
+          store (provider (make-set "draws") {:exclusive? true})
+          world (spindel/world)
+          put (fn [x] (fn [state] (swap! state insert x) nil))
+          particle (fn []
+                     (task
+                      (let [u (sample (dist/uniform 0.0 1.0) :id :u)]
+                        (stores/write "draws" (put u))
+                        (observe (dist/normal u 1.0) 0.5 :id :y)
+                        (stores/write "draws" (put (- -1.0 u)))
+                        [u (stores/view "draws" elements)])))]
+      (stores/register! world "draws" store)
+      (try
+        (let [results (infer! world #(inference/smc-infer particle 8 {:world-policy :fork :seed 5
+                                                                      :resample-threshold 2.0}))]
+          (is (seq results))
+          (doseq [[u seen] results]
+            (is (= #{u (- -1.0 u)} seen)))
+          (is (empty? (stores/view-in world "draws" elements))))
+        (finally
+          (is (= :deleted (:status (stores/await-closed (stores/close! world) 10000))))))
+      (is (empty? (stores/leftovers store))))))

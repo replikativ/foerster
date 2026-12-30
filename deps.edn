@@ -42,7 +42,9 @@
         ;; 0.2.214 prepares resolved effect sites and accepts inline replay
         ;; decisions with world-neutral application updates (#488).
         ;; 0.2.229 shares the active trampoline across savepoint callbacks (#513).
-        org.replikativ/spindel {:mvn/version "0.2.229"}
+        ;; Pinned for review until the world stores release (spindel#529).
+        org.replikativ/spindel {:git/url "https://github.com/replikativ/spindel.git"
+                                :git/sha "d556a81d92b35decc60dd9d46876c928d5b59a15"}
         ;; Dropped callback results, including caught rejections, drain on exit.
         org.replikativ/partial-cps {:mvn/version "0.1.82"}
         ;; seeds: generator states from content hashes (`foerster.random`)
@@ -50,7 +52,14 @@
         org.replikativ/logging {:mvn/version "0.1.3"}}
 
  :aliases
- {:test {:extra-paths ["test"]
+ {;; Exercise the same inference tests through the optional Yggdrasil provider.
+  :world-versions
+  {:extra-deps {org.replikativ/yggdrasil {:git/url "https://github.com/replikativ/yggdrasil.git"
+                                         :git/sha "f98604a6609ae4c77fcaba5f7c334e63a6e2b633"
+                                         :exclusions [is.simm/partial-cps]}}
+   :jvm-opts ["-Dfoerster.test.world-versions=true"]}
+
+  :test {:extra-paths ["test"]
          ;; An access to a runtime atom, deferred or mailbox from a world that
          ;; has no state for it fails the test instead of warning.
          :jvm-opts ["-Dspindel.missing-state=throw"]
