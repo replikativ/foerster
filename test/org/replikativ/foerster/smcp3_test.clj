@@ -4,10 +4,11 @@
   walk (checked against the Kalman filter), and a data-driven independent
   proposal equal to the posterior, whose weights stay equal."
   (:require [org.replikativ.foerster.random :as random]
+            [org.replikativ.foerster.runtime.trace :as itrace]
             [clojure.test :refer [deftest is]]
             [org.replikativ.foerster.benchmark-test :as b]
             [org.replikativ.foerster.dist :as dist]
-            [org.replikativ.foerster.effects :refer [observe sample]]
+            [org.replikativ.foerster.effects :refer [observe sample factor]]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.inference.smc :as smc]
             [org.replikativ.foerster.core :as infer]
@@ -191,3 +192,172 @@
                {:mu 0.0} nil)
               nil
               (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))))
+
+;; Exact bridge checks. The reverse law scores the state *before* the
+;; observation, so the entire incremental weight is constant.
+(defn- sensor [error]
+  (task (let [x (sample (dist/bernoulli 0.5) :id :x)]
+          (observe (dist/bernoulli (if (= x 1) (- 1.0 error) error)) 1 :id :y)
+          x)))
+
+(defn- refresh-bit [error]
+  (pair/pair
+   (fn [{x :x} _]
+     (let [q (dist/bernoulli (- 1.0 error)) v (dist/draw q)]
+       {:updates {:x v} :log-q (dist/logpdf q v) :reverse x :log-jacobian 0.0}))
+   (fn [_ x] (dist/logpdf (dist/bernoulli 0.5) x))))
+
+(defn- run-bridge [model move & [opts]]
+  (b/run-infer 333 #(infer/smc-infer model 64 (merge {:anchors :all :smcp3 move :resample-threshold 0.0} opts))))
+
+(defn- constant-mass! [measure expected]
+  (is (< (Math/abs (- (m/log-marginal measure) expected)) 1e-10))
+  (is (every? #(< (Math/abs (- (second %) expected)) 1e-10) (m/get-particles measure))))
+
+(def ^:private rewrite
+  (pair/pair (fn [x _] {:updates x :log-q 0.0 :log-jacobian 0.0}) (constantly 0.0)))
+
+(deftest a-perfect-sensor-is-the-limit-of-a-noisy-one
+  (doseq [error [0.1 1e-12 0.0]]
+    (constant-mass! (run-bridge #(sensor error) (refresh-bit error)) (Math/log 0.5)))
+  (let [ps (m/get-particles (run-bridge #(sensor 0.0) rewrite))]
+    (is (= #{0.0 ##-Inf} (set (map second ps))))
+    (is (every? (fn [[s w]] (= w (if (= 1 (m/get-value s)) 0.0 ##-Inf))) ps))))
+
+(deftest dead-ancestors-stay-dead
+  (let [model (fn [] (task (let [x (sample (dist/bernoulli 0.5) :id :x)]
+                             (observe (dist/bernoulli x) 1 :id :y)
+                             (observe (dist/bernoulli 0.5) 1 :id :z)
+                             x)))
+        ps (m/get-particles (run-bridge model rewrite))]
+    (is (= #{(Math/log 0.5) ##-Inf} (set (map second ps))))))
+
+(deftest posterior-bridge-has-constant-total-weights
+  (let [posterior (fn [n] (dist/normal (/ (reduce + (take n ys)) (inc n))
+                                       (Math/sqrt (/ 1.0 (inc n)))))
+        move (pair/pair
+              (fn [{mu :mu} t]
+                (let [n (count (filter #(get-in % [:note :observed?]) (vals (:trace/entries t))))
+                      q (posterior n) v (dist/draw q)]
+                  {:updates {:mu v} :log-q (dist/logpdf q v) :reverse [(dec n) mu] :log-jacobian 0.0}))
+              (fn [_ [n mu]] (dist/logpdf (posterior n) mu)))]
+    (constant-mass! (run-bridge static-model move) log-evidence)
+    (is (< (Math/abs (- (m/log-marginal (run-bridge static-model move {:resample-threshold 2.0}))
+                        log-evidence)) 1e-10))))
+
+(deftest score-the-actual-provisional-draw-even-outside-model-support
+  ;; q draws either bit, while p puts all mass on 1. K maps the bit to 1
+  ;; and sends the original draw to L. The factor precedes the replay.
+  (let [model (fn [] (task (factor (Math/log 0.25))
+                           (let [x (sample (dist/bernoulli 1.0) :id :x :proposal (dist/bernoulli 0.5))]
+                             (factor (if (= x 1) 0.0 ##-Inf) :barrier true)
+                             x)))]
+    (constant-mass! (run-bridge model (refresh-bit 0.0)) (Math/log 0.25))))
+
+(defn- refusal? [reason f]
+  (try (f) false
+       (catch Throwable error
+         (boolean (some #(= reason (:type (ex-data %))) (take-while some? (iterate ex-cause error)))))))
+
+(deftest replay-must-use-the-target-policy
+  (let [base (itrace/policy {:temperature 0.0})
+        model #(sensor 0.1)]
+    (constant-mass! (run-bridge model rewrite {:policy base}) 0.0)
+    (doseq [opaque [(fn [s old] (base s old)) (with-meta (fn [s old] (base s old)) (meta base))]]
+      (is (refusal? ::smc/opaque-policy #(run-bridge model rewrite {:policy opaque}))))))
+
+(deftest malformed-moves-must-not-turn-into-stays
+  (doseq [[reason result] [[::smc/invalid-proposal {:log-q 1.0 :log-jacobian 0.0}]
+                           [::smc/invalid-proposal {:updates nil}]
+                           [::smc/invalid-proposal {:updates {} :log-q ##-Inf}]
+                           [::smc/invalid-proposal {:updates {:x 1} :log-q 0.0 :log-jacobian ##NaN}]
+                           [::smc/invalid-proposal {:updates {:x 1} :log-jacobian 0.0}]
+                           [::smc/unapplied-update {:updates {:x 1 :typo 1} :log-q 0.0 :log-jacobian 0.0}]]]
+    (is (refusal? reason (fn [] (run-bridge #(sensor 0.1) (assoc rewrite :forward (constantly result))))))))
+
+(defn- normal-model []
+  (task (let [x (sample (dist/normal 0.0 1.0) :id :x)]
+          (observe (dist/normal x 1.0) 1.0 :id :y)
+          x)))
+
+(deftest automatic-scores-and-affine-jacobians-match-gen
+  ;; Two ways to map a standard normal to the exact posterior N(1/2,1/2).
+  (let [sd (Math/sqrt 0.5)
+        independent (pair/program
+                     (fn [draw {x :x} _]
+                       {:updates {:x (draw :v (dist/normal 0.5 sd))}
+                        :reverse {:old x} :log-jacobian 0.0})
+                     (fn [draw {v :x}]
+                       {:updates {:x (draw :old (dist/normal 0.0 1.0))} :reverse {:v v}})
+                     {:check? true})]
+    (doseq [k [independent (pair/affine [:x] [[sd]] [0.5])]]
+      (constant-mass! (run-bridge normal-model k) (dist/logpdf (dist/normal 0.0 (Math/sqrt 2.0)) 1.0))))
+  (let [k (pair/affine [:x :y] [[0 2] [3 0]] [1 -1])
+        result ((:forward k) {:x 2 :y 3} nil)]
+    (is (= {:x 7 :y 5} (:updates result)))
+    (is (< (Math/abs (- (Math/log 6.0) (:log-jacobian result))) 1e-10)))
+  (is (refusal? ::pair/invalid-affine #(pair/affine [:x] [[0]] [0])))
+  (is (refusal? ::pair/invalid-affine #(run-bridge (fn [] (sensor 0.1)) (pair/affine [:x] [[2]] [0])))))
+
+(deftest backward-program-must-consume-every-draw-and-invert-when-checked
+  (let [forward (fn [draw {x :x} _]
+                  {:updates {:x (draw :v (dist/bernoulli 0.9))}
+                   :reverse {:old x} :log-jacobian 0.0})
+        model #(sensor 0.1)
+        check (fn [backward] (run-bridge model (pair/program forward backward {:check? true})))]
+    (is (refusal? ::pair/invalid-auxiliary #(check (fn [_ _] nil))))
+    (is (refusal? ::pair/invalid-auxiliary #(check (fn [draw _] (draw :missing (dist/bernoulli 0.5))))))
+    (is (refusal? ::pair/invalid-auxiliary #(check (fn [draw _] (dotimes [_ 2] (draw :old (dist/bernoulli 0.5)))))))
+    (is (refusal? ::pair/round-trip #(check (fn [draw {v :x}]
+                                              {:updates {:x (- 1 (draw :old (dist/bernoulli 0.5)))} :reverse {:v v}}))))
+    (is (refusal? ::pair/round-trip #(check (fn [draw {v :x}]
+                                              {:updates {:x (draw :old (dist/bernoulli 0.5))} :reverse {:v (- 1 v)}}))))))
+
+(deftest joint-proposal-over-two-provisional-latents
+  ;; Initially x~Bern(.3), z|x~Bern(.8 or .2), y|z~Bern(.9 or .1).
+  ;; P(y=1) = .3*.74 + .7*.26. L restores BOTH provisional draws.
+  (let [model (fn [] (task (let [x (sample (dist/bernoulli 0.3) :id :x)
+                                 z (sample (dist/bernoulli (if (= x 1) 0.8 0.2)) :id :z)]
+                             (observe (dist/bernoulli (if (= z 1) 0.9 0.1)) 1 :id :y)
+                             [x z])))
+        move (pair/program
+              (fn [draw old _]
+                (let [x (draw :x (dist/bernoulli (/ 0.222 0.404)))
+                      z (draw :z (dist/bernoulli (if (= x 1) (/ 0.72 0.74) (/ 0.18 0.26))))]
+                  {:updates {:x x :z z} :reverse old :log-jacobian 0.0}))
+              (fn [draw next]
+                (let [x (draw :x (dist/bernoulli 0.3))
+                      z (draw :z (dist/bernoulli (if (= x 1) 0.8 0.2)))]
+                  {:updates {:x x :z z} :reverse next}))
+              {:check? true})]
+    (constant-mass! (run-bridge model move) (Math/log 0.404))))
+
+(deftest a-branch-change-scores-fresh-and-discarded-draws
+  ;; Flipping x either creates a fresh z or drops an existing z. In both
+  ;; directions the internal proposal and the conditional prior cancel.
+  (let [model (fn [] (task (let [x (sample (dist/bernoulli 0.5) :id :x)]
+                             (when (= x 1) (sample (dist/bernoulli 0.83) :id :z))
+                             (observe (dist/bernoulli 0.5) 1 :id :y)
+                             x)))
+        move (pair/pair (fn [{x :x} _] {:updates {:x (- 1 x)} :log-q 0.0 :log-jacobian 0.0})
+                        (constantly 0.0))]
+    (constant-mass! (run-bridge model move) (Math/log 0.5))))
+
+(deftest second-step-carries-unequal-weights-and-scores-only-new-proposals
+  ;; First posterior P(x=1 | y=1) = .5, with unequal particle weights.
+  ;; The second observation identifies z exactly. K repairs z, L recovers
+  ;; its provisional value under q. The earlier weight must be paid once.
+  (let [model (fn [] (task (let [x (sample (dist/bernoulli 0.3) :id :x)]
+                             (observe (dist/bernoulli (if (= x 1) 0.7 0.3)) 1 :id :y)
+                             (let [z (sample (dist/bernoulli 0.2) :proposal (dist/bernoulli 0.8) :id :z)]
+                               (observe (dist/bernoulli z) 1 :id :w)
+                               x))))
+        move (pair/pair (fn [choices _]
+                          (if (contains? choices :z)
+                            {:updates {:z 1} :log-q 0.0 :reverse (:z choices) :log-jacobian 0.0}
+                            {:updates {}}))
+                        (fn [_ z] (if (nil? z) 0.0 (dist/logpdf (dist/bernoulli 0.8) z))))
+        ps (m/get-particles (run-bridge model move))]
+    (is (= #{0 1} (set (map (comp m/get-value first) ps))))
+    (doseq [[s w] ps]
+      (is (< (Math/abs (- w (Math/log (* 0.2 (if (= 1 (m/get-value s)) 0.7 0.3))))) 1e-10)))))

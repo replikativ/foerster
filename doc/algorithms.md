@@ -379,13 +379,66 @@ enumeration puts this construction at rounding error (`clojure
 
 ## SMCP3: move-reweight steps
 
-SMCP3 (Lew et al. 2023) generalizes resample-move: at each observation a
-particle takes a step of a forward kernel K and is reweighted by a backward
-kernel L instead of accepting or rejecting. K may change any latent site the
-particle has passed — revise the past, propose from the data just seen — and
-the weight keeps the particle properly weighted:
+[SMCP³ (Lew et al. 2023)](https://proceedings.mlr.press/v206/lew23a.html)
+lets a proposal revise earlier choices in light of a new observation.
+It runs before the resampling decision. A forward program K proposes an
+update and a backward program L scores the choices needed to reverse it.
+There is no accept/reject step.
 
-    w ← w · p(x')·L(u' | x') / (p(x)·K(u | x)) · |J|
+Suppose a fair bit `:x` is observed through a sensor that always reports
+the true value. After observing 1, we can set every particle to 1 and
+give each weight ½, including those that initially drew 0.
+
+```clojure
+(require '[org.replikativ.foerster.moves.pair :as pair]
+         '[org.replikativ.foerster.dist :as dist]
+         '[org.replikativ.foerster.effects :refer [sample observe]]
+         '[org.replikativ.spindel.core :refer [task]])
+
+(defn sensor-model []
+  (task (let [x (sample (dist/bernoulli 0.5) :id :x)]
+          (observe (dist/bernoulli x) 1 :id :y)
+          x)))
+
+(def perfect-sensor
+  (pair/program
+    (fn [draw {x :x} _trace]
+      {:updates {:x (draw :new (dist/bernoulli 1.0))}
+       :reverse {:old x} :log-jacobian 0.0})
+    (fn [draw {v :x}]
+      {:updates {:x (draw :old (dist/bernoulli 0.5))}
+       :reverse {:new v}})
+    {:check? true}))
+
+(infer/smc-infer sensor-model 100 {:anchors #{:x} :smcp3 perfect-sensor})
+```
+
+Use `draw` for every auxiliary random choice. It records the forward draws
+and their joint log density. During the backward pass it consumes each
+supplied value once and scores it without sampling. With `:check? true`
+the backward program must also reconstruct the original choice map and
+all forward draws. This diagnostic assumes fixed addresses. It checks
+the sampled round trip and cannot establish global support or invertibility.
+
+**Weight accounting.** Let x be the state at the previous barrier and z
+the provisional latent draws made since then under their actual proposal q.
+For a fixed replay structure the multiplier on the previous weight is
+
+    p_t(x') L(u' | x') |det J| / [p_{t−1}(x) q(z | x) K(u | x,z)]
+
+Here p denotes an unnormalized joint density. Only the numerator includes
+the new observations and factors. Thus, a proposal can repair a provisional
+state with zero likelihood. An ancestor already at zero weight stays at zero.
+After resampling, the next step starts at the reset weight. Replay also
+accounts for any additional draws it introduces or discards.
+
+`(pair/affine [:x] [[a]] [b])` maps a real x to a·x+b and computes the log
+absolute determinant once. The same constructor accepts a square invertible
+matrix acting on several real coordinates. For general transformations
+supply the log absolute determinant of the full map (x,z,u) → (x′,u′).
+A discrete permutation or a volume-preserving map uses zero.
+
+**Low-level pairs.** You can supply the two scores directly.
 
 ```clojure
 (def random-walk-kernel
@@ -403,13 +456,17 @@ the weight keeps the particle properly weighted:
 K draws from `foerster.random` (it runs in the particle's stream), must
 return `:log-jacobian` (the log |det| of its deterministic map; 0.0 for a
 random walk or a discrete move), and needs an
-anchor at the earliest site it updates. Sites it does not update are kept,
-and sites the replay reaches afresh are drawn from their prior. The weight's
-variance depends on how well L reverses K: a symmetric random walk as L
-multiplies the weights by π(x')/π(x), which is fine for steps small against
-the posterior's spread and heavy-tailed for large ones; an L close to the
-reversal of K under the target keeps them flat. Fresh worlds, not with
-`:retained`.
+anchor at the earliest site it updates. Other choices are reused where
+possible. A site reached afresh uses its local proposal or its own law.
+An explicit stay `{:updates {}}` needs no Jacobian. A random stay still
+needs its proposal scores. A symmetric random walk can have high weight
+variance if its steps are large relative to the posterior spread.
+
+Use fresh worlds, without `:retained`. If supplying a policy, use
+`runtime.trace/policy` directly so replay can recover the same target.
+Observed and constrained sites cannot be overwritten. Foerster rejects
+requested updates that replay fails to apply. The evidence contract remains
+`:unverified` because proposal support and scores depend on the caller.
 
 The `{:forward :backward}` map is a **pair** (`foerster.moves.pair`), the one
 shape for moves with auxiliary randomness: SMCP3 takes it, a population

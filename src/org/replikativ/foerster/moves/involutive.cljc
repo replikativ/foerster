@@ -25,6 +25,7 @@
             [org.replikativ.foerster.dist :as dist]
             [org.replikativ.foerster.runtime.trace :as itrace]
             [org.replikativ.foerster.moves.transport :as transport]
+            [org.replikativ.foerster.moves.transform :as transform]
             [org.replikativ.foerster.random :as random]
             [org.replikativ.foerster.runtime.choice :as choice]
             [org.replikativ.foerster.runtime.region :as region]
@@ -82,16 +83,6 @@
                             0.0 new-latents)]
         (- backward forward)))))
 
-(defn- same-value? [a b]
-  (cond (and (number? a) (number? b))
-        (<= (Math/abs (- (double a) (double b)))
-            (* 1e-9 (max 1.0 (Math/abs (double a)) (Math/abs (double b)))))
-        (and (map? a) (map? b))
-        (and (= (set (keys a)) (set (keys b))) (every? #(same-value? (get a %) (get b %)) (keys a)))
-        (and (sequential? a) (sequential? b))
-        (and (= (count a) (count b)) (every? true? (map same-value? a b)))
-        :else (= a b)))
-
 (defn- check-involution!
   "Apply `involution` to the new state (x', u') and require it to give back
   the old one: every address it sets must take its value in `x`, and the
@@ -101,10 +92,10 @@
         ;; an address of x must come back to its value; one only the new
         ;; state has (a site its replay drew) may pass through unchanged
         wrong (into {} (remove (fn [[a v]] (if (contains? x a)
-                                             (same-value? v (get x a))
-                                             (same-value? v (get x' a)))))
+                                             (transform/same-value? v (get x a))
+                                             (transform/same-value? v (get x' a)))))
                     x'')]
-    (when (or (seq wrong) (not (same-value? u u'')))
+    (when (or (seq wrong) (not (transform/same-value? u u'')))
       (throw (ex-info "The move is not an involution: applying it twice does not return the state"
                       {:type ::not-an-involution
                        :choices wrong
@@ -206,25 +197,6 @@
 ;; Numerical Jacobian
 ;; =============================================================================
 
-(defn- log-abs-det
-  "log |det A| by Gaussian elimination with partial pivoting."
-  [rows]
-  (let [n (count rows)]
-    (loop [a (mapv vec rows) col 0 acc 0.0]
-      (if (= col n)
-        acc
-        (let [pivot (apply max-key #(Math/abs (double (get-in a [% col]))) (range col n))
-              a (if (= pivot col) a (assoc a col (a pivot) pivot (a col)))
-              p (double (get-in a [col col]))]
-          (if (zero? p)
-            ##-Inf
-            (recur (reduce (fn [a r]
-                             (let [f (/ (get-in a [r col]) p)]
-                               (assoc a r (mapv - (a r) (mapv #(* f %) (a col))))))
-                           a (range (inc col) n))
-                   (inc col)
-                   (+ acc (Math/log (Math/abs p))))))))))
-
 (defn fd-log-jacobian
   "log |det ∂f/∂v| at `v` by central differences, for `f` from vectors of
   reals to vectors of the same length."
@@ -236,4 +208,4 @@
                          plus (f (update v j + h))
                          minus (f (update v j - h))]
                      (mapv #(/ (- %1 %2) (* 2 h)) plus minus)))]
-     (log-abs-det (apply mapv vector columns)))))
+     (transform/log-abs-det (apply mapv vector columns)))))

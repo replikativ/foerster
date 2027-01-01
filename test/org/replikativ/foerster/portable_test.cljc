@@ -7,6 +7,7 @@
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.program :as ip]
             [org.replikativ.foerster.moves.kernel :as k]
+            [org.replikativ.foerster.moves.pair :as pair]
             [org.replikativ.foerster.causal.counterfactual :as cf]
             [org.replikativ.foerster.effects :refer [sample observe]]
             [org.replikativ.foerster.measure :as m]
@@ -133,3 +134,24 @@
     (is (= (dissoc eager :z) (dissoc view :z)))
     (is (= {:k 1} (meta (with-meta view {:k 1}))))
     (is (= (pr-str eager) (pr-str view)))))
+
+(deftest a-hard-observation-can-repair-a-provisional-particle
+  (let [model (fn [] (task (let [x (sample (dist/bernoulli 0.5) :id :x)]
+                             (observe (dist/bernoulli x) 1 :id :y)
+                             x)))
+        move (pair/program (fn [draw {x :x} _]
+                             {:updates {:x (draw :new (dist/bernoulli 1.0))}
+                              :reverse {:old x} :log-jacobian 0.0})
+                           (fn [draw {v :x}]
+                             {:updates {:x (draw :old (dist/bernoulli 0.5))} :reverse {:new v}})
+                           {:check? true})
+        run #(infer/smc-infer model 32 {:anchors :all :smcp3 move :seed 333 :resample-threshold 0.0})
+        check (fn [measure]
+                (is (= 32 (count (m/get-particles measure))))
+                (is (every? (fn [[s w]] (and (= 1 (m/get-value s))
+                                             (< (Math/abs (- w (Math/log 0.5))) 1e-10)))
+                            (m/get-particles measure))))]
+    #?(:clj (let [p (promise)]
+              (run-spin run #(deliver p %) (fn []))
+              (check (deref p 30000 ::timeout)))
+       :cljs (async done (run-spin run check done)))))

@@ -166,7 +166,7 @@
   (let [owner (owner-key (meta p))]
     (and (volatile? owner) (identical? p @owner))))
 
-(defn- original-policy? [p] (original-function? p ::policy-owner))
+(defn ^:no-doc original-policy? [p] (original-function? p ::policy-owner))
 
 (defn policy-options
   "The options a `policy` was made from, or nil for another function."
@@ -778,6 +778,56 @@
                  (:moved? decision) (redraw-log-density (dissoc note :proposal) value)
                  :else (redraw-log-density note value))))))
 
+(defn- replay-log-ratio
+  "Replay proposal and target terms. A bridge may use distinct source
+  and destination scores for the same address."
+  [old new log-selection from score changed old-score]
+  (let [;; with `from`, only the suffix from the replayed address: everything
+        ;; upstream is the same entries in both and cancels, so the ratio is
+        ;; the same and costs the suffix, not the trace
+        suffix (fn [t]
+                 (loop [[a & more] (rseq (:trace/order t)) acc ()]
+                   (if (nil? a)
+                     (vec acc)
+                     (let [e (get-in t [:trace/entries a])
+                           acc (if (#{choose-site factor-site} (:site e)) (conj acc (assoc e :address a)) acc)]
+                       (if (= a from) (vec acc) (recur more acc))))))
+        only (fn [t]
+               (into [] (keep (fn [a]
+                                (let [e (get-in t [:trace/entries a])]
+                                  (when (#{choose-site factor-site} (:site e))
+                                    (assoc e :address a)))))
+                     changed))
+        old-entries (cond changed (only old) from (suffix old) :else (entries old))
+        new-entries (cond changed (only new) from (suffix new) :else (entries new))
+        log-joint (fn [es score] (transduce (map (or score (comp :log-prob :note))) + 0.0 es))
+        old-by-address (into {} (map (juxt :address identity)) old-entries)
+        new-by-address (into {} (map (juxt :address identity)) new-entries)
+        forward (reduce #(add-proposal %1 %2 (get old-by-address (:address %2)) true) 0.0 new-entries)
+        backward (reduce #(add-proposal %1 %2 (get new-by-address (:address %2)) false) 0.0 old-entries)]
+    (if (irreversible-redraw? old-by-address new-entries)
+      ##-Inf
+      (+ (- (log-joint new-entries score) (log-joint old-entries old-score))
+         (- backward forward)
+         (- (log-selection new) (log-selection old))))))
+
+(defn bridge-log-ratio
+  "SMCP³ advances from the previous target extended by the actual draws
+  between barriers. At those addresses the denominator contains q, never
+  the provisional likelihood. Include the part before the first rewrite
+  too, e.g. a factor followed by a proposed latent. Fresh and discarded
+  replay draws are accounted for separately, exactly as for trace MH."
+  [old new from previous-count]
+  (let [segment (subvec (:trace/order old) previous-count)
+        provisional (set segment)
+        start (if (contains? provisional from) (first segment) from)
+        source (fn [{:keys [address note] :as e}]
+                 (cond
+                   (not (contains? provisional address)) (:log-prob note)
+                   (not (latent? e)) 0.0
+                   :else (or (:log-proposal note) (:log-prob note))))]
+    (replay-log-ratio old new (constantly 0.0) start nil nil source)))
+
 (defn mh-log-ratio
   "Log acceptance ratio of moving from `old` to `new`, where `new` is `old`
   replayed from its earliest target with kept values elsewhere.
@@ -813,34 +863,7 @@
   ([old new log-selection from] (mh-log-ratio old new log-selection from nil))
   ([old new log-selection from score] (mh-log-ratio old new log-selection from score nil))
   ([old new log-selection from score changed]
-   (let [;; with `from`, only the suffix from the replayed address: everything
-        ;; upstream is the same entries in both and cancels, so the ratio is
-        ;; the same and costs the suffix, not the trace
-         suffix (fn [t]
-                  (loop [[a & more] (rseq (:trace/order t)) acc ()]
-                    (if (nil? a)
-                      (vec acc)
-                      (let [e (get-in t [:trace/entries a])
-                            acc (if (#{choose-site factor-site} (:site e)) (conj acc (assoc e :address a)) acc)]
-                        (if (= a from) (vec acc) (recur more acc))))))
-         only (fn [t]
-                (into [] (keep (fn [a]
-                                 (let [e (get-in t [:trace/entries a])]
-                                   (when (#{choose-site factor-site} (:site e))
-                                     (assoc e :address a)))))
-                      changed))
-         old-entries (cond changed (only old) from (suffix old) :else (entries old))
-         new-entries (cond changed (only new) from (suffix new) :else (entries new))
-         log-joint (fn [es] (transduce (map (or score (comp :log-prob :note))) + 0.0 es))
-         old-by-address (into {} (map (juxt :address identity)) old-entries)
-         new-by-address (into {} (map (juxt :address identity)) new-entries)
-         forward (reduce #(add-proposal %1 %2 (get old-by-address (:address %2)) true) 0.0 new-entries)
-         backward (reduce #(add-proposal %1 %2 (get new-by-address (:address %2)) false) 0.0 old-entries)]
-     (if (irreversible-redraw? old-by-address new-entries)
-       ##-Inf
-       (+ (- (log-joint new-entries) (log-joint old-entries))
-          (- backward forward)
-          (- (log-selection new) (log-selection old)))))))
+   (replay-log-ratio old new log-selection from score changed score)))
 
 (defn- suffix-totals [t other start score forward?]
   ;; Detached evaluation emits only plain choices and rejects duplicate

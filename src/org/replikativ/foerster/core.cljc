@@ -125,6 +125,8 @@
                          from (default the prior); the weights correct for it
     :policy              a `foerster.runtime.trace/policy` deciding the sites
                          (constraints, interventions)
+    :anchors, :smcp3      revise anchored latent choices at each observation before
+                         resampling with a scored pair (`foerster.moves.pair/program`, :fresh only)
     :anchors, :rejuvenate  resample-move: after each resampling, MH moves
                          from anchored sites (`foerster.inference.smc/smc`; :fresh only)
 

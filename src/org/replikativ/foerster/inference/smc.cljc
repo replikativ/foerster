@@ -22,6 +22,7 @@
             [org.replikativ.foerster.runtime.scope :as scope]
             [org.replikativ.foerster.runtime.cursor :as cursor]
             [org.replikativ.foerster.moves.transport :as transport]
+            [org.replikativ.foerster.moves.transform :as transform]
             [org.replikativ.spindel.savepoint :as sp]
             [org.replikativ.foerster.runtime.execution :as execution]
             [org.replikativ.spindel.core :as spindel]
@@ -378,6 +379,54 @@
   (and (= itrace/choose-site (:savepoint/site sp))
        (:stream (:options (:savepoint/payload sp)))))
 
+(defn- remember-source! [world]
+  ;; The source includes the actual post-selection weight (also after MH).
+  ;; Keeping a cursor avoids copying the trace or subtracting log zero later.
+  (spindel/assoc-in-world! world [:inference ::source]
+                           [(weight-of world)
+                            (count (spindel/get-in-world world [:savepoint/trace :trace/order]))]))
+
+(defn- smcp3-proposal! [{:keys [updates log-q reverse log-jacobian] :as proposed}]
+  (when-not (and (map? updates)
+                 (or (transform/finite-number? log-q)
+                     (and (empty? updates) (not (contains? proposed :log-q)) (nil? reverse)))
+                 (or (not (contains? proposed :log-jacobian)) (transform/finite-number? log-jacobian)))
+    (throw (ex-info "SMCP3 needs an :updates map and finite proposal and Jacobian scores"
+                    {:type ::invalid-proposal})))
+  (transport/require-jacobian! proposed "An SMCP3 forward kernel"))
+
+(defn- replay-policy [base t0 updates]
+  (let [move (itrace/policy
+              (assoc base
+                     :keep? true
+                     :constraints (merge (:constraints base) (constrained-values t0))
+                     :draw (fn [s _]
+                             (when-let [entry (find updates (:savepoint/address s))]
+                               ;; The pair scores its own draws, once.
+                               {:value (val entry) :symmetric? true}))))]
+    (fn [s old]
+      (if (stream-site? s)
+        ;; A pushed datum is an observation on every subsequent replay.
+        (if (:observed? (:note old))
+          (move (update s :savepoint/payload assoc :observed? true :value (:value old)) old)
+          (throw (ex-info "SMCP3 reached a stream site without a supplied observation"
+                          {:type ::missing-observation :address (:savepoint/address s)})))
+        (move s old)))))
+
+(defn- check-updates! [t updates applied?]
+  (doseq [[a v] updates]
+    (let [e (get-in t [:trace/entries a])
+          note (:note e)]
+      (when (or (:observed? note) (:constrained? note))
+        (throw (ex-info "An SMCP3 update changes an observed or constrained site"
+                        {:type ::fixed-site :address a})))
+      (when (dist/law-identity? (:dist note))
+        (throw (ex-info "SMCP3 cannot change a site without a density"
+                        {:type ::unscored-site :address a})))
+      (when (and applied? (not (and (itrace/latent? e) (:moved? note) (= v (:value e)))))
+        (throw (ex-info "SMCP3 replay did not apply a requested latent update"
+                        {:type ::unapplied-update :address a}))))))
+
 (defn- verified-proposal?
   "Whether `p` is a `foerster.proposal` whose density is right by
   construction (`proposal/verified?`)."
@@ -513,7 +562,11 @@
   (when (and smcp3 (not anchors))
     (throw (ex-info ":smcp3 needs :anchors to replay from"
                     {:type ::smcp3-without-anchors})))
-  (when smcp3 (pair/check! smcp3 ":smcp3"))
+  (when smcp3
+    (pair/check! smcp3 ":smcp3")
+    (when (and policy (not (itrace/original-policy? policy)))
+      (throw (ex-info ":smcp3 needs a policy made by foerster.runtime.trace/policy"
+                      {:type ::opaque-policy}))))
   (when (and smcp3 retained)
     (throw (ex-info ":smcp3 is not supported in conditional SMC (:retained)"
                     {:type ::smcp3-with-retained})))
@@ -840,6 +893,12 @@
                     go! #(random/with-stream* seed [::barrier k] (fn [] (barrier-at! k)))]
                 (if smcp3 (smcp3-all! go!) (go!))))
 
+            (resume-parked! [parked]
+              (when smcp3
+                (doseq [{:keys [sp]} (vals parked)]
+                  (remember-source! (:savepoint/world sp))))
+              (resume-all! (map (fn [[_ {:keys [sp value]}]] [sp value]) (sort-by key parked)) fail!))
+
             (smcp3-all! [continue!]
               ;; every parked particle takes its SMCP3 step, then the barrier
               ;; resamples on the updated weights
@@ -850,24 +909,28 @@
                 (if (empty? slots)
                   (continue!)
                   (doseq [slot slots]
-                    (smcp3-particle! slot (get parked slot)
-                                     (fn [entry]
-                                       (swap! results assoc slot entry)
-                                       (when (zero? (swap! remaining dec))
-                                         (swap! state assoc :parked @results)
-                                         (continue!))))))))
+                    (let [entry (get parked slot)
+                          world (:savepoint/world (:sp entry))
+                          [incoming cursor] (or (spindel/get-in-world world [:inference ::source]) [0.0 0])
+                          complete (fn [result]
+                                     (swap! results assoc slot result)
+                                     (when (zero? (swap! remaining dec))
+                                       (swap! state assoc :parked @results)
+                                       (continue!)))]
+                      (if (= incoming ##-Inf)
+                        (complete entry)
+                        (smcp3-particle! slot entry incoming cursor complete)))))))
 
-            (smcp3-particle! [slot {:keys [sp value] :as entry} done]
+            (smcp3-particle! [slot {:keys [sp value] :as entry} incoming cursor done]
               (try
                 (let [world0 (:savepoint/world sp)
                       k (spindel/get-in-world world0 [:inference :barriers])
                       w0 (weight-of world0)
                       t0 (assoc (particle-trace session world0) :trace/pending sp :trace/pending-value value)
                       {:keys [updates log-q reverse log-jacobian]}
-                      (transport/require-jacobian!
+                      (smcp3-proposal!
                        (random/in-world-stream world0 [::smcp3 k]
-                                               #((:forward smcp3) (itrace/choices t0) t0))
-                       "An SMCP3 forward kernel")]
+                                               #((:forward smcp3) (itrace/choices t0) t0)))]
                   (if (empty? updates)
                     ;; staying is a move too: its densities still weigh
                     (do (spindel/update-in-world! world0 [:inference :log-weight]
@@ -876,42 +939,31 @@
                                                                                           log-jacobian))))
                         (done entry))
                     (let [from (trace/earliest t0 (keys updates))
-                          _ (when-let [fixed (seq (filter #(let [n (:note (get-in t0 [:trace/entries %]))]
-                                                             (or (:observed? n) (:constrained? n)))
-                                                          (keys updates)))]
-                              (throw (ex-info "An SMCP3 update changes an observed or constrained site"
-                                              {:type ::fixed-site :addresses (vec fixed)})))
+                          _ (check-updates! t0 updates false)
                           _ (when-not (get-in t0 [:trace/entries from :savepoint])
                               (throw (ex-info "An SMCP3 update changes a site without an anchor"
                                               {:type ::no-anchor :address from})))
                           base (itrace/policy-options (policy-of slot))
-                          move (itrace/policy
-                                (assoc base
-                                       :keep? true
-                                       :constraints (merge (:constraints base) (constrained-values t0))
-                                       :draw (fn [s _]
-                                               (let [a (:savepoint/address s)]
-                                                 (when (contains? updates a)
-                                                   ;; K's value; its density is
-                                                   ;; in K's log-q, not here
-                                                   {:value (get updates a) :symmetric? true})))))]
+                          move (replay-policy base t0 updates)]
                       ((itrace/replay-sound t0 from move {:anchor? anchor?
                                                           :until (until-barrier k)
                                                           :seed (sp/derive-seed (sp/seed world0) ::smcp3 k)})
                        (fn [t1]
                          (try
-                           (if (or (:trace/error t1) (not (:trace/pending t1)))
+                           (when-let [error (:trace/error t1)] (throw error))
+                           (if-not (:trace/pending t1)
                              ;; K proposed a state the program cannot reach:
                              ;; the particle stays, with no weight
                              (do (trace/release! t1 t0)
                                  (spindel/update-in-world! world0 [:inference :log-weight] (constantly ##-Inf))
                                  (done entry))
-                             (let [increment (transport/correction (itrace/mh-log-ratio t0 t1 (constantly 0.0) from)
+                             (let [_ (check-updates! t1 updates true)
+                                   increment (transport/correction (itrace/bridge-log-ratio t0 t1 from cursor)
                                                                    log-q ((:backward smcp3) (itrace/choices t1) reverse)
                                                                    log-jacobian)
                                    w1 (:trace/world t1)]
                                (spindel/update-in-world! w1 [:inference :slot] (constantly slot))
-                               (spindel/update-in-world! w1 [:inference :log-weight] (constantly (+ w0 increment)))
+                               (spindel/update-in-world! w1 [:inference :log-weight] (constantly (+ incoming increment)))
                                (sp/install-handlers! w1 @handler-table)
                                (swap! registry merge (anchors-of t1 k lag))
                                ;; the particle continues in t1's world
@@ -999,7 +1051,7 @@
                 (if-not resample?
                   (do (when lag (gc! parked streaming))
                       (swap! state assoc :parked {} :in-barrier? false)
-                      (resume-all! (map (fn [[_ {:keys [sp value]}]] [sp value]) (sort-by key parked)) fail!))
+                      (resume-parked! parked))
                   (let [ancestors (random/with-stream*
                                     seed [::resample k]
                                     #(if retained
@@ -1042,6 +1094,11 @@
                                                  w (:savepoint/world child)]
                                              (spindel/update-in-world! w [:inference :slot] (constantly slot))
                                              (spindel/update-in-world! w [:inference :log-weight] (constantly reset-weight))
+                                             ;; An idle stream can be resampled alongside an
+                                             ;; observation. Its provisional weight was folded
+                                             ;; into the normalizer at this resampling too.
+                                             (when (and smcp3 (contains? streaming a))
+                                               (remember-source! w))
                                              [slot child (get parked a)]))
                                          (concat forked-slots kept-slots)
                                          (concat children (map #(source (nth ancestors %)) kept-slots)))
@@ -1065,9 +1122,7 @@
                                         :in-barrier? false)
                                  (if (empty? parked')
                                    (arrived!)
-                                   (resume-all! (map (fn [[_ {:keys [sp value]}]] [sp value])
-                                                     (sort-by key parked'))
-                                                fail!)))]
+                                   (resume-parked! parked')))]
                            (if (and rejuvenate (seq parked'))
                              (rejuvenate! parked' continue!)
                              (continue! parked')))))
@@ -1326,8 +1381,7 @@
 
   SMCP3 (Lew et al. 2023): `:smcp3` a pair (`foerster.moves.pair`: {:forward
   K :backward L}, or an involutive move made one by `pair/from-involution`)
-  gives every
-  particle parked at a barrier a move-reweight step before the resampling
+  gives each live particle parked at a barrier a move before the resampling
   decision. `(K choices trace)` — the particle's `foerster.runtime.trace/choices` and
   its partial trace — returns `{:updates {address value} :log-q lq :reverse
   u' :log-jacobian lj}`: new values for some latent sites (earlier ones
@@ -1337,10 +1391,14 @@
   or volume-preserving move such as a random walk). `(L choices'
   u')` is the log density of that reverse draw given the new choices. The
   particle is replayed from the earliest updated site (it needs an anchor
-  there, `:anchors`) to its barrier, and its weight multiplied by
-  p(x')·L(u'|x') / (p(x)·K(u|x)) · |J|. K draws from `foerster.random` (it
-  runs in the particle's stream). Sites K does not update are kept, and those
-  the replay reaches afresh are drawn from their prior, as in a move.
+  there, `:anchors`) to its barrier. For a fixed set of sites the previous
+  weight is multiplied by p_t(x')·L(u'|x')·|J| / (p_{t-1}(x)·q(z|x)·K(u|x,z)).
+  z denotes any provisional draws between barriers under their actual
+  proposal q. Replay also scores fresh and discarded draws. A zero likelihood
+  at the provisional state does not preclude a valid move. K draws in the
+  particle's stream. See `pair/program` for automatically scored proposals
+  and optional round-trip checks, and `pair/affine` for fixed affine maps.
+  Use `:fresh` worlds and a policy made with `foerster.runtime.trace/policy`.
 
   `:enumerate plan` (`foerster.analysis.derive/plan` of the model's site graph) sums
   out the finite latent sites the plan names where they are drawn: the

@@ -261,3 +261,20 @@
         (finally
           (spindel/release-world! root)
           (is (spindel/await-complete root 15000 false)))))))
+
+(deftest smcp3-replays-supplied-values-as-observations
+  (let [model (fn [] (task (let [x (sample (dist/bernoulli 0.5) :id :x)
+                                 y (sample (dist/bernoulli x) :id :y :stream true)
+                                 z (sample (dist/bernoulli 0.25) :id :z :stream true)]
+                             [x y z])))
+        move {:forward (fn [{x :x} t]
+                         (if (get-in t [:trace/entries :z])
+                           {:updates {:x x} :log-q 0.0 :log-jacobian 0.0}
+                           {:updates {:x 1} :log-q 0.0 :reverse x :log-jacobian 0.0}))
+              :backward (fn [_ old] (if (some? old) (Math/log 0.5) 0.0))}
+        start (await-cps (smc/stream model 32 {:anchors :all :smcp3 move :seed 333}))
+        first-step (await-cps ((:push start) 1))
+        final (await-cps ((:push first-step) 0))]
+    (is (:done? final))
+    (is (< (Math/abs (- (m/log-marginal (:measure final)) (Math/log (* 0.5 0.75)))) 1e-10))
+    (is (every? #(= [1 1 0] (m/get-value (first %))) (m/get-particles (:measure final))))))
